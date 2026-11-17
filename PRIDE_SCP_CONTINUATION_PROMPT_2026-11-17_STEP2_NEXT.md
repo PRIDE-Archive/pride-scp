@@ -30,3 +30,4 @@ Do not change science rules, the frozen source, the 12-bash cap, or the v88 sema
   - (a) Owner decision on the lexical residual hole (replicate=1 matches plate_number).
   - (b) Step 2b on another column and accession.
   - (c) Tool-error audit fails now dominate the negative control (5/8). This is the same owner decision as before: should recovered errors fail the audit?
+- CORRECTION 13:21Z: the v99c value-in-quote guard rule never fired on GPU. The negative-control 0/8 is model abstention, and the guard protection is proven only by ledger replay. Do not count string-grep hits as guard executions. Parse tool_start/tool_input/tool_done instead.

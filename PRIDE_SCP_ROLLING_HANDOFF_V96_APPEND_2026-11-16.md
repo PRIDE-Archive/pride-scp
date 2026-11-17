@@ -194,3 +194,9 @@ New local artifacts (not committed; `PRIDE_SCP_V96_*` dirs are untracked):
     - 1 clean abstain (50). 0 wrong edits.
     - v99b was 6/8 (5 PASS), so the stricter guard did not hurt.
 - **Known residual hole (probed locally, not observed on GPU):** the check is lexical. A replicate=`1` proposal quoting the same CSV line passes the guard, because `1` appears there as `plate_number`. The guard cannot tell which column a token belongs to. Closing this needs either a column-aware evidence map per contract or human review. That is an owner decision.
+- 13:21Z **CORRECTION to the 13:17Z entry.** The claim "the guard blocked attempts in 7/8 negative runs" is FALSE.
+  - It came from grepping for the string `EVIDENCE_QUOTE_DOES_NOT_STATE_NEW_VALUE`. That string appears in AGENTS.md, in reads of the guard source and in the agent's own reports.
+  - A tool-call-level trace parse (pairing tool_start, tool_input and tool_done) shows that no v99c negative run (32609937-44) wrote proposals.tsv or ran the guard. All 8 abstained before proposing anything.
+  - So the 0/8 comes from model behaviour, possibly helped by the new AGENTS line, and not from the guard.
+  - 1/8 (v99b) vs 0/8 (v99c) is not statistically distinguishable (Fisher p=1.0). The guard rule's protection is shown only by replaying the real 32563647 ledger row, not live on GPU.
+  - Positive v99c guard executions: every edit run reached PREFLIGHT=PASS after earlier blocks for OLD_VALUE_MISMATCH (x4), EXACT_EVIDENCE_QUOTE_NOT_FOUND (x1) and wrong-cwd bash (x2). The new value rule did not fire on any positive run.
