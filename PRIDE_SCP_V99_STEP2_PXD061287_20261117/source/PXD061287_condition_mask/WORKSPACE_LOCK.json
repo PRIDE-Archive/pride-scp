@@ -1,0 +1,13 @@
+{
+  "accession": "PXD061287",
+  "candidate_initial_sha256": "8402b086f881403ffcfbadf85babd2d98c3eb7e42a01f11558a8041a64ec2a51",
+  "immutable_files_sha256": {
+    "candidate.original.sdrf.tsv": "8402b086f881403ffcfbadf85babd2d98c3eb7e42a01f11558a8041a64ec2a51",
+    "evidence/files.json": "22ff76c14104f2f272e2683eb22b1383df706b2bbce168d532433a74d7c7da4c",
+    "evidence/metadata_PRIDE.csv": "3f06faf5491ce35b84cd21151a267a35f9314e161ff8884bffd15267bf79cbe8",
+    "evidence/projects.json": "fa736850670027947582622243e7389f329510e8b51b1d060404446347bff78f"
+  },
+  "positive_control": "one masked characteristics[condition] cell; answer held outside the workspace",
+  "science_approved": false,
+  "submission_allowed": false
+}

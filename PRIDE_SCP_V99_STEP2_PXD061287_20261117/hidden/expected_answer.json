@@ -1,0 +1,15 @@
+{
+  "accession": "PXD061287",
+  "row_number_data_1based": 42,
+  "column_index_1based": 6,
+  "field": "characteristics[condition]",
+  "old_value": "not available",
+  "expected_new_value": "troponin_disease",
+  "source_name": "Trop2_Prot_S1F4",
+  "raw": "20220826_PRI_TIMS4_PRIEvo4_P0008_R0562_21min_PepSep8cm_DIA_S48_S2-C7_1_5549.d.rar",
+  "evidence_path": "evidence/metadata_PRIDE.csv",
+  "evidence_line": "31,S48,Trop2_Prot_S1F4,C7,1,muscle_disease,troponin_disease,D:\\Roger\\Rob_SMFs\\20220826_PRI_TIMS4_PRIEvo4_P0008_R0562_21min_PepSep8cm_DIA_S48_S2-C7_1_5549.d",
+  "source_review_candidate_sha256": "cc8b71297f67a320de4986631fa338fb71c9a86a3bee41938f51d8554720e0e1",
+  "evidence_origin": "https://ftp.pride.ebi.ac.uk/pride/data/archive/2025/06/PXD061287/metadata_PRIDE.csv",
+  "science_approved": false
+}

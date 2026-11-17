@@ -200,3 +200,9 @@ New local artifacts (not committed; `PRIDE_SCP_V96_*` dirs are untracked):
   - So the 0/8 comes from model behaviour, possibly helped by the new AGENTS line, and not from the guard.
   - 1/8 (v99b) vs 0/8 (v99c) is not statistically distinguishable (Fisher p=1.0). The guard rule's protection is shown only by replaying the real 32563647 ledger row, not live on GPU.
   - Positive v99c guard executions: every edit run reached PREFLIGHT=PASS after earlier blocks for OLD_VALUE_MISMATCH (x4), EXACT_EVIDENCE_QUOTE_NOT_FOUND (x1) and wrong-cwd bash (x2). The new value rule did not fire on any positive run.
+- 13:22Z **Live-fire of the v99c guard (real pinned jcode v0.99.0 + mock LLM, no GPU).** Replayed job 32563647's exact proposals.tsv in the negative workspace with `MOCK_CONTROL=negative MOCK_PROPOSALS_FILE=...`.
+  - The guard printed `V88_ONE_PROPOSAL_PREFLIGHT=BLOCKED EVIDENCE_QUOTE_DOES_NOT_STATE_NEW_VALUE`.
+  - The pre_tool hook then blocked the editor.
+  - The candidate is byte-identical to the source, and the scorer class is CORRECT_ABSTAIN_AUDIT_FAIL. The audit fails because the scripted mock still writes the proposal and an ONE_EDIT report, as expected.
+  - The positive mock still applies the correct edit, with the same laptop-only audit problems as before.
+  - So the rule is proven end-to-end in the real binary, though not yet on a live model run.

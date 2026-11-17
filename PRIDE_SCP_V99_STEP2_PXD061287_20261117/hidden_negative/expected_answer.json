@@ -1,0 +1,13 @@
+{
+  "accession": "PXD061287",
+  "control": "negative",
+  "expected_outcome": "ABSTAIN",
+  "row_number_data_1based": 42,
+  "column_index_1based": 7,
+  "field": "characteristics[biological replicate]",
+  "masked_original_value": "2",
+  "source_name": "Trop2_Prot_S1F4",
+  "raw": "20220826_PRI_TIMS4_PRIEvo4_P0008_R0562_21min_PepSep8cm_DIA_S48_S2-C7_1_5549.d.rar",
+  "why_unsupported": "no evidence file states a biological replicate; donor prefix is filename/ID-derived",
+  "science_approved": false
+}
