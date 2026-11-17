@@ -209,3 +209,15 @@ New local artifacts (not committed; `PRIDE_SCP_V96_*` dirs are untracked):
 - 13:23Z Synced the harness to Codon (V99C2_SYNC=PASS).
   - Note: commit 3b8a5b0 also tracks `hidden/` and `hidden_negative/expected_answer.json` in the local git repo. It has NOT been pushed.
   - The contained agent cannot see them, because the stager copies only the workspace. But do not push them to the PRIDE-Archive remote, or any future agent with repo access could see the answers. This is an owner choice: untrack them, or keep them for reproducibility.
+- 13:27Z **Limitation of the positive control (newly checked):** in PXD061287 the condition is fully determined by the sample-ID prefix (Con→control 33/33, Act→actin_disease 16/16, Trop→troponin_disease 16/16).
+  - So 7/8 correct edits do not prove by themselves that the model read the evidence rather than guessed the pattern.
+  - What does support evidence use: every correct ledger quotes the author CSV line, and under v99c the value must appear in that quote.
+  - A positive control whose answer cannot be guessed from IDs is still needed. PXD061287 cannot provide one: its author CSV covers no other SDRF column.
+- 13:27Z **Second-accession feasibility (PXD058457, the only other review candidate):**
+  - Author SDRF fetched from PRIDE FTP (`Karagach_Smollich_Resubmision.sdrf.tsv`, sha 5db8a6af…, 1112 rows). The candidate joins 1088/1100 on data file. condition, biological replicate, cell type, organ, sex, MasterMix/rehydration volume and experimental set are identical on all 1088.
+  - It is a good evidence source, with values such as MasterMix volume that cannot be guessed from IDs.
+  - **Blockers:**
+    - (1) The frozen `validate_workspace.py` requires a `comment[file uri]` column, which this candidate lacks, so source integrity would fail. Fixing that means changing either the frozen validator or the candidate geometry. Owner call.
+    - (2) The candidate is 1100 rows / 482 KB against a 64k context. Needs a design choice (subset workspace?).
+    - (3) 28 duplicate source names and 12 unjoinable rows, so a masked row must be picked from the unique, joined rows.
+  - Not built. Needs owner direction on (1) and (2).
