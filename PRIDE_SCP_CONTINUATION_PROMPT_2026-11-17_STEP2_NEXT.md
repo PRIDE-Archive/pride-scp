@@ -31,3 +31,13 @@ Do not change science rules, the frozen source, the 12-bash cap, or the v88 sema
   - (b) Step 2b on another column and accession.
   - (c) Tool-error audit fails now dominate the negative control (5/8). This is the same owner decision as before: should recovered errors fail the audit?
 - CORRECTION 13:21Z: the v99c value-in-quote guard rule never fired on GPU. The negative-control 0/8 is model abstention, and the guard protection is proven only by ledger replay. Do not count string-grep hits as guard executions. Parse tool_start/tool_input/tool_done instead.
+- 13:28Z state:
+  - Live-fire mock proves the v99c rule end-to-end: replaying 32563647 gets BLOCKED and the candidate is unchanged. Mock usage: `MOCK_CONTROL=negative MOCK_PROPOSALS_FILE=...`.
+  - The PXD061287 positive answer can be guessed from the ID prefix, so a non-guessable positive control is still needed.
+  - PXD058457 author SDRF is a good evidence source but is blocked on owner decisions: the frozen validator needs `comment[file uri]`, and 1100 rows vs 64k context.
+  - Owner decisions pending:
+    - v99c rule approval
+    - lexical hole
+    - recovered-error audit policy
+    - hidden answers in local git (commit 3b8a5b0, not pushed)
+    - PXD058457 design
