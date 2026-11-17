@@ -206,3 +206,6 @@ New local artifacts (not committed; `PRIDE_SCP_V96_*` dirs are untracked):
   - The candidate is byte-identical to the source, and the scorer class is CORRECT_ABSTAIN_AUDIT_FAIL. The audit fails because the scripted mock still writes the proposal and an ONE_EDIT report, as expected.
   - The positive mock still applies the correct edit, with the same laptop-only audit problems as before.
   - So the rule is proven end-to-end in the real binary, though not yet on a live model run.
+- 13:23Z Synced the harness to Codon (V99C2_SYNC=PASS).
+  - Note: commit 3b8a5b0 also tracks `hidden/` and `hidden_negative/expected_answer.json` in the local git repo. It has NOT been pushed.
+  - The contained agent cannot see them, because the stager copies only the workspace. But do not push them to the PRIDE-Archive remote, or any future agent with repo access could see the answers. This is an owner choice: untrack them, or keep them for reproducibility.
