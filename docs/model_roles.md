@@ -45,6 +45,33 @@ analysis but are not part of the maintained production decision path unless
 explicitly reintroduced and revalidated. Their run artifacts belong in local
 archives or development documentation rather than the repository front page.
 
+## General prompt boundary
+
+The user-facing request may be broad, for example `generate/correct/fill-in this SDRF for this PRIDE project`, but the runtime contract is narrower:
+
+```text
+PRIDE project + candidate SDRF + content-addressed evidence
+    -> bounded model proposals/deltas
+    -> deterministic provenance and semantic adjudication
+    -> Rust-owned SDRF construction or enrichment
+    -> validation and explicit abstention/review state
+```
+
+The model returns proposals or `WorkspaceDelta` mutations, never a replacement TSV. Missing evidence is a terminal abstention or human-review state, not permission to infer from filenames, neighboring rows, or project patterns.
+
+## Release gate for a generic SDRF lane
+
+A lane is not released from the pilot until a frozen multi-accession suite shows:
+
+- zero wrong edits on tempting unsupported and ambiguous cases;
+- every accepted value has row-specific, field-specific evidence and provenance;
+- deterministic validation passes after application;
+- abstention leaves the candidate unchanged and is auditable;
+- reruns are reproducible from content-addressed inputs;
+- reports keep `SCIENCE_APPROVED=NO` and `SUBMISSION_ALLOWED=NO` unless a separate human workflow authorizes otherwise.
+
+PXD061287 is a smoke test, not sufficient generic evidence, because its condition is guessable from sample-ID prefixes.
+
 ## Evaluation rule
 
 Frozen GT/reference annotations may score model outputs after a run. They may
