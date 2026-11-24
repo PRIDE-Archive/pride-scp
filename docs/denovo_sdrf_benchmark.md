@@ -20,10 +20,12 @@ The model never writes a replacement TSV. Multiple supported edits are allowed
 because the Rust workspace agent applies a sequence of typed claims and branches,
 not raw text patches. Missing evidence remains unresolved or routes to review.
 
-An identity-only skeleton is not treated as an existing deposited SDRF. When it
-is supplied through `resolved_sdrf_dir`, Rust does not fall back to a snapshot
-SDRF, which prevents a hidden deposited reference from entering the evidence
-packet.
+An identity-only skeleton is not treated as an existing deposited SDRF. When it is
+supplied through `resolved_sdrf_dir`, Rust uses it only as visible row identity input
+while still excluding any snapshot SDRF from the evidence packet. The merge path
+preserves protected `source name` and `comment[data file]` values, does not infer a
+single-cell relation from one-file-per-row cardinality, and does not add single-cell-only
+columns or a forced single-cell template to an identity-only skeleton.
 
 ## Reference invocation
 
@@ -85,3 +87,8 @@ while treating the URI column as optional. Codon job `42034581` completed with
 recovered blind comparison matched all 144 join keys with no extra rows, but found 2,160
 cell mismatches and 8 candidate-only columns. The candidate is fail-closed and is not a
 positive gate.
+
+The first patched rerun was staged as package
+`PRIDE_SCP_DENOVO_PXD000136_BIGBIO_ED9F745E_V4_FIX1` and submitted as Codon job
+`42128611`. Its result is intentionally not recorded here until the output is fetched
+and compared blind.
