@@ -2,9 +2,9 @@
 
 This is an evaluation-only evidence packet, not a production workspace.
 
-- Candidate row: `Sample 810`.
+- Candidate row: `Sample 150`.
 - Masked field: `comment[rehydration volume]`.
-- Evidence: the author SDRF row keyed by the same RAW filename states `none`.
+- Evidence: the author SDRF row keyed by the same RAW filename states `300nl`.
 - The value is not encoded by the source name or RAW filename.
 - The fixture intentionally omits the hidden expected-answer file and the frozen production validator.
 
