@@ -8,7 +8,7 @@
     "negative_tempting": 1,
     "ambiguous_abstention": 1,
     "second_accession": 0,
-    "multi_edit": 0
+    "multi_edit": 1
   },
   "cases": [
     {
@@ -53,6 +53,20 @@
         "full project has 1100 rows and needs a bounded evidence view"
       ],
       "next_step": "Run proposal-generation and field-specific evidence checks on the fixture before building the full accession workspace."
+    },
+    {
+      "id": "pxd058457_multi_edit_fixture",
+      "accession": "PXD058457",
+      "kind": "multi_edit",
+      "expected": "two_edits",
+      "status": "evidence_fixture",
+      "purpose": "Exercise one proposal containing two independently evidenced edits for the same row.",
+      "evidence_constraint": "author SDRF joined by the same RAW filename for both fields",
+      "fixture_path": "tests/fixtures/sdrf_agent_pxd058457_multi_edit",
+      "blockers": [
+        "full production workspace still needs a contract-driven validator for projects without comment[file uri]",
+        "full project has 1100 rows and needs a bounded evidence view"
+      ]
     }
   ]
 }

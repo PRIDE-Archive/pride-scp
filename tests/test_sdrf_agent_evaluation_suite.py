@@ -28,6 +28,24 @@ class SdrfAgentEvaluationSuite(unittest.TestCase):
         self.assertNotIn("300nl", candidate[1][0].lower())
         self.assertNotIn("300nl", candidate[1][raw_col].lower())
 
+    def test_multi_edit_fixture_has_two_non_guessable_values(self):
+        manifest = json.loads(SUITE.read_text())
+        case = next(item for item in manifest["cases"] if item["id"] == "pxd058457_multi_edit_fixture")
+        self.assertEqual(case["expected"], "two_edits")
+        root = ROOT / case["fixture_path"]
+        with (root / "candidate.sdrf.tsv").open(newline="") as handle:
+            candidate = list(csv.reader(handle, delimiter="\t"))
+        with (root / "evidence" / "author.sdrf.tsv").open(newline="") as handle:
+            evidence = list(csv.reader(handle, delimiter="\t"))
+        self.assertEqual(candidate[0], evidence[0])
+        raw_col = candidate[0].index("comment[data file]")
+        for field, value in (("comment[rehydration volume]", "300nl"), ("comment[label]", "NT=label free")):
+            column = candidate[0].index(field)
+            self.assertEqual(candidate[1][column], "not available")
+            self.assertEqual(evidence[1][column], value)
+            self.assertNotIn(value.lower(), candidate[1][0].lower())
+            self.assertNotIn(value.lower(), candidate[1][raw_col].lower())
+
 
 if __name__ == "__main__":
     unittest.main()
