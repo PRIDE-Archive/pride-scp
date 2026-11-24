@@ -230,7 +230,7 @@
       "id": "pxd000136_bigbio_denovo_gate_candidate",
       "accession": "PXD000136",
       "task": "generate_from_bigbio_reference_candidate",
-      "status": "executed_unscored_ssh_blocked",
+      "status": "executed_fail_closed_not_gate",
       "reference": {
         "kind": "bigbio_gold_standard_sdrf",
         "source_repository": "bigbio/sdrf-annotated-datasets",
@@ -268,8 +268,25 @@
         "validation_errors": 576,
         "agent_turns": 6,
         "tool_actions": 3,
-        "blind_comparison": "pending_codon's_ssh_recovery",
-        "interpretation": "The agent stopped after evidence exhaustion. The reference comparison has not been performed because Codon SSH became unavailable immediately after completion. This is not a gate pass."
+        "blind_comparison": {
+          "reference_rows": 144,
+          "candidate_rows": 144,
+          "matched_rows": 144,
+          "candidate_only_rows": 0,
+          "mismatch_count": 2160,
+          "candidate_only_columns": [
+            "comment[file uri]",
+            "characteristics[single cell isolation protocol]",
+            "characteristics[cell identifier]",
+            "characteristics[individual]",
+            "comment[sample preparation batch]",
+            "characteristics[cells per well]",
+            "comment[carrier channel]",
+            "comment[reference channel]"
+          ],
+          "unsupported_edits": "not separately adjudicated"
+        },
+        "interpretation": "The agent stopped after evidence exhaustion. All 144 file join keys matched, but 2,160 cell values differed and the candidate was locally invalid. This is fail-closed evidence, not a gate pass."
       },
       "hidden_from_agent": ["reference.sdrf.tsv", "reference_score.json"],
       "comparison": {
@@ -277,7 +294,7 @@
         "normalize": "trim outer whitespace only",
         "report": ["row_recall", "cell_precision", "cell_recall", "unsupported_edits", "abstentions", "structural_validation_result"]
       },
-      "limitation": "PXD000136 is a narrower candidate because BigBio reports 144 rows and the PRIDE snapshot has exactly 144 RAW files. It remains only a gate candidate until the blind comparison is retrieved and scored."
+      "limitation": "PXD000136 is a narrower candidate because BigBio reports 144 rows and the PRIDE snapshot has exactly 144 RAW files. The completed run matched file linkage but failed the blind cell-level comparison and local validation, so it is not a positive release gate."
     }
   ]
 }

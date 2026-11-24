@@ -81,5 +81,7 @@ for 141 reference rows, and had 2,115 shared-cell mismatches. It is not a positi
 144 rows and the local PRIDE snapshot has exactly 144 RAW files. Its SDRF has no
 `comment[file uri]`, so the stager now preserves `source name` and `comment[data file]`
 while treating the URI column as optional. Codon job `42034581` completed with
-`evidence_exhausted` after 6 turns, 3 tool actions, and 576 validation errors. The blind
-comparison is pending recovery of Codon SSH output and is not a gate pass.
+`evidence_exhausted` after 6 turns, 3 tool actions, and 576 validation errors. The
+recovered blind comparison matched all 144 join keys with no extra rows, but found 2,160
+cell mismatches and 8 candidate-only columns. The candidate is fail-closed and is not a
+positive gate.
