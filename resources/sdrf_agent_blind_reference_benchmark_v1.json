@@ -46,6 +46,35 @@
         ]
       },
       "limitation": "PXD061287 is a smoke benchmark: the target condition is partly guessable from the source-name prefix, so it must not be the sole positive release gate."
+    },
+    {
+      "id": "pxd061287_deposited_sdrf_denovo",
+      "accession": "PXD061287",
+      "task": "generate_from_project_evidence",
+      "status": "stager_ready",
+      "reference": {
+        "kind": "deposited_author_sdrf",
+        "path": "work/PRIDE_SCP_SDRF_REVIEW_ONLY_NOT_READY/PXD061287.sdrf.tsv",
+        "sha256": "cc8b71297f67a320de4986631fa338fb71c9a86a3bee41938f51d8554720e0e1",
+        "visibility": "harness_only"
+      },
+      "visible_candidate": {
+        "stager": "tools/stage_denovo_sdrf.py",
+        "protected_columns": ["source name", "comment[data file]", "comment[file uri]"],
+        "all_other_values": "not available"
+      },
+      "visible_evidence": [
+        "work/codex_curation_batch_v1/workspaces/PXD061287/inputs/snapshot_refresh/projects/PXD061287.json",
+        "work/codex_curation_batch_v1/workspaces/PXD061287/inputs/snapshot_refresh/files/PXD061287.json",
+        "PRIDE_SCP_V99_STEP2_PXD061287_20261117/source/PXD061287_condition_mask/metadata_PRIDE.csv"
+      ],
+      "hidden_from_agent": ["reference.sdrf.tsv", "reference_score.json"],
+      "comparison": {
+        "join_key": "comment[data file]",
+        "normalize": "trim outer whitespace only",
+        "report": ["row_recall", "cell_precision", "cell_recall", "unsupported_edits", "abstentions", "structural_validation_result"]
+      },
+      "limitation": "This case tests de novo reconstruction from a file-identity skeleton; it is not a release gate until the agent has a generation-capable apply path and a second non-guessable accession."
     }
   ]
 }

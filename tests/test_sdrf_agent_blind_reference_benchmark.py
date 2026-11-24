@@ -21,6 +21,18 @@ class BlindReferenceBenchmark(unittest.TestCase):
         self.assertIn("unsupported_edits", case["comparison"]["report"])
         self.assertIn("abstentions", case["comparison"]["report"])
 
+    def test_denovo_case_uses_only_file_identity_as_visible_candidate(self):
+        manifest = json.loads(MANIFEST.read_text())
+        case = next(item for item in manifest["cases"] if item["id"] == "pxd061287_deposited_sdrf_denovo")
+        self.assertEqual(case["task"], "generate_from_project_evidence")
+        self.assertEqual(case["reference"]["visibility"], "harness_only")
+        self.assertEqual(case["visible_candidate"]["all_other_values"], "not available")
+        self.assertEqual(
+            case["visible_candidate"]["protected_columns"],
+            ["source name", "comment[data file]", "comment[file uri]"],
+        )
+        self.assertIn("cell_recall", case["comparison"]["report"])
+
 
 if __name__ == "__main__":
     unittest.main()
