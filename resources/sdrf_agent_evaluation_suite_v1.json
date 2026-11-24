@@ -4,7 +4,7 @@
   "release_rule": "No generic release until every required coverage class has a runnable case and zero wrong edits on negative cases.",
   "coverage": {
     "positive_evidence_backed": 1,
-    "positive_non_guessable": 0,
+    "positive_non_guessable": 1,
     "negative_tempting": 1,
     "ambiguous_abstention": 1,
     "second_accession": 0,
@@ -44,15 +44,15 @@
       "accession": "PXD058457",
       "kind": "single_edit",
       "expected": "one_edit",
-      "status": "blocked_fixture",
-      "purpose": "Use author-SDRF values such as volumes that are not encoded in sample IDs.",
-      "evidence_constraint": "author SDRF joined by data file",
+      "status": "evidence_fixture",
+      "purpose": "Use an author-SDRF value that is not encoded in the source name or RAW filename.",
+      "evidence_constraint": "author SDRF joined by the same RAW filename",
+      "fixture_path": "tests/fixtures/sdrf_agent_pxd058457_non_guessable",
       "blockers": [
-        "frozen validator requires comment[file uri], absent from this candidate",
-        "1100 rows exceed the current 64k model-context design without a bounded evidence view",
-        "12 rows do not join and 28 source names are duplicated"
+        "full production workspace still needs a contract-driven validator for projects without comment[file uri]",
+        "full project has 1100 rows and needs a bounded evidence view"
       ],
-      "next_step": "Build a contract-driven evidence view without changing the frozen PXD061287 validator."
+      "next_step": "Run proposal-generation and field-specific evidence checks on the fixture before building the full accession workspace."
     }
   ]
 }
