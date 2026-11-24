@@ -88,7 +88,17 @@ recovered blind comparison matched all 144 join keys with no extra rows, but fou
 cell mismatches and 8 candidate-only columns. The candidate is fail-closed and is not a
 positive gate.
 
-The first patched rerun was staged as package
-`PRIDE_SCP_DENOVO_PXD000136_BIGBIO_ED9F745E_V4_FIX1` and submitted as Codon job
-`42128611`. Its result is intentionally not recorded here until the output is fetched
-and compared blind.
+The patched rerun used package
+`PRIDE_SCP_DENOVO_PXD000136_BIGBIO_ED9F745E_V4_FIX1` and Codon job `42128611`.
+It preserved all 144 row/file links and removed the prior `run_000N` source-name
+substitution and forced single-cell columns/template. The run still stopped
+fail-closed with 288 validation errors and `locally_valid=false`. Blind comparison
+found 4,464 shared-cell mismatches and only `comment[file uri]` as a candidate-only
+column. The raw mismatch count is not directly comparable with job `42034581` because
+V4 retained the full masked skeleton header, whereas V3 omitted many reference-only
+columns. The meaningful regression changes were source identity preservation and a
+validation-error reduction from 576 to 288. This remains not a positive gate.
+
+A follow-up code-only fix now fills a deterministic project-level instrument for a
+fully masked identity skeleton. It is covered by the Rust test suite but has not yet
+had a second GPU rerun.
