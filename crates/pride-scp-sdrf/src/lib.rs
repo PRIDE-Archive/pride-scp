@@ -8328,17 +8328,27 @@ fn row_explicit_non_single_cell_role(index: &HashMap<&str, usize>, row: &[String
         return true;
     }
     if sample_type == "not available" {
-        let cells_not_applicable = index
+        let cells_unresolved = index
             .get(SC_CELLS_PER_WELL)
             .and_then(|&j| row.get(j))
-            .map(|v| v.trim().eq_ignore_ascii_case("not applicable"))
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "not applicable" | "not available"
+                )
+            })
             .unwrap_or(false);
-        let cell_identifier_not_applicable = index
+        let cell_identifier_unresolved = index
             .get(SC_CELL_IDENTIFIER)
             .and_then(|&j| row.get(j))
-            .map(|v| v.trim().eq_ignore_ascii_case("not applicable"))
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "not applicable" | "not available"
+                )
+            })
             .unwrap_or(false);
-        if cells_not_applicable && cell_identifier_not_applicable {
+        if cells_unresolved && cell_identifier_unresolved {
             return true;
         }
     }
@@ -8964,12 +8974,33 @@ fn validate_draft_with_policy(
             if let Some(&j) = index.get(column) {
                 let v = row[j].trim();
                 if !v.chars().all(|c| c.is_ascii_digit()) {
+                    let unresolved_reserved = non_single_role
+                        && matches!(
+                            v.to_ascii_lowercase().as_str(),
+                            "not available" | "not applicable"
+                        );
                     issues.push(ValidationIssue {
-                        level: "error".into(),
-                        code: "required_integer_invalid".into(),
+                        level: if unresolved_reserved {
+                            "warning"
+                        } else {
+                            "error"
+                        }
+                        .into(),
+                        code: if unresolved_reserved {
+                            "required_integer_unresolved"
+                        } else {
+                            "required_integer_invalid"
+                        }
+                        .into(),
                         row: ri + 1,
                         column: column.into(),
-                        message: format!("{column} must be an integer in the core MS profile: {v}"),
+                        message: if unresolved_reserved {
+                            format!(
+                                "{column} is unresolved for this non-single-cell scaffold row: {v}"
+                            )
+                        } else {
+                            format!("{column} must be an integer in the core MS profile: {v}")
+                        },
                     });
                 }
             }
@@ -12181,6 +12212,73 @@ mod tests {
                 x.code.as_str(),
                 "single_cell_isolation_unresolved" | "cell_identifier_invalid_or_unresolved"
             )));
+    }
+
+    #[test]
+    fn unresolved_non_single_scaffold_allows_reserved_replicate_values() {
+        let headers = vec![
+            "source name".into(),
+            "characteristics[organism]".into(),
+            "assay name".into(),
+            "technology type".into(),
+            "comment[proteomics data acquisition method]".into(),
+            "comment[label]".into(),
+            "comment[instrument]".into(),
+            "comment[cleavage agent details]".into(),
+            "comment[fraction identifier]".into(),
+            "comment[technical replicate]".into(),
+            "comment[data file]".into(),
+            SC_SAMPLE_TYPE.into(),
+            SC_ISOLATION_METHOD.into(),
+            SC_CELL_IDENTIFIER.into(),
+            SC_CELLS_PER_WELL.into(),
+        ];
+        let rows = vec![vec![
+            "run_0001".into(),
+            "homo sapiens".into(),
+            "run_0001".into(),
+            "proteomic profiling by mass spectrometry".into(),
+            "data-dependent acquisition".into(),
+            "not available".into(),
+            "not available".into(),
+            "not available".into(),
+            "not available".into(),
+            "not available".into(),
+            "run_0001.raw".into(),
+            "not available".into(),
+            "not available".into(),
+            "not available".into(),
+            "not available".into(),
+        ]];
+        let evidence = DatasetEvidence {
+            accession: "PXD999998".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![RawFile {
+                file_name: "run_0001.raw".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            }],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let issues = validate_draft_with_policy(
+            &headers,
+            &rows,
+            &evidence,
+            DataFileValidationPolicy::EnforceSnapshotInventory,
+        );
+        assert!(
+            issues.iter().all(|issue| issue.level != "error"),
+            "unresolved scaffold must remain reviewable: {issues:?}"
+        );
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "required_integer_unresolved"));
     }
 
     #[test]
