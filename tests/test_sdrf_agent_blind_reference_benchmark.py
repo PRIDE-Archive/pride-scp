@@ -32,6 +32,11 @@ class BlindReferenceBenchmark(unittest.TestCase):
             ["source name", "comment[data file]", "comment[file uri]"],
         )
         self.assertIn("cell_recall", case["comparison"]["report"])
+        execution = case["execution"]
+        self.assertEqual(execution["entrypoint"], "pride-scp sdrf-agent")
+        self.assertEqual(execution["candidate_role"], "resolved_sdrf_dir")
+        self.assertEqual(execution["model_output"], "WorkspaceDelta_or_abstention")
+        self.assertFalse(execution["legacy_one_edit_cap_applies"])
 
 
 if __name__ == "__main__":

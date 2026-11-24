@@ -51,7 +51,7 @@
       "id": "pxd061287_deposited_sdrf_denovo",
       "accession": "PXD061287",
       "task": "generate_from_project_evidence",
-      "status": "stager_ready",
+      "status": "runner_ready",
       "reference": {
         "kind": "deposited_author_sdrf",
         "path": "work/PRIDE_SCP_SDRF_REVIEW_ONLY_NOT_READY/PXD061287.sdrf.tsv",
@@ -68,6 +68,14 @@
         "work/codex_curation_batch_v1/workspaces/PXD061287/inputs/snapshot_refresh/files/PXD061287.json",
         "PRIDE_SCP_V99_STEP2_PXD061287_20261117/source/PXD061287_condition_mask/metadata_PRIDE.csv"
       ],
+      "execution": {
+        "entrypoint": "pride-scp sdrf-agent",
+        "candidate_role": "resolved_sdrf_dir",
+        "candidate_is_file_identity_skeleton": true,
+        "model_output": "WorkspaceDelta_or_abstention",
+        "application": "Rust_owned_multi_edit_compile_validate",
+        "legacy_one_edit_cap_applies": false
+      },
       "hidden_from_agent": ["reference.sdrf.tsv", "reference_score.json"],
       "comparison": {
         "join_key": "comment[data file]",

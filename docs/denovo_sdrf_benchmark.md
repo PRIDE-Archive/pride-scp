@@ -1,0 +1,41 @@
+# De novo SDRF benchmark path
+
+The de novo lane uses the maintained scientific-agent path. It does not use the
+legacy v99 one-cell editor or its one-edit audit.
+
+## Contract
+
+1. Stage a candidate SDRF that preserves only file identity and sets all other
+   cells to `not available`.
+2. Put that candidate in a `resolved_sdrf_dir` as `{PXD}.sdrf.tsv`.
+3. Pass the PRIDE project/file snapshots and bounded evidence sources to
+   `pride-scp sdrf-agent`.
+4. Let the model return typed workspace commands. Rust reduces those commands,
+   projects supported branch/row claims, writes the TSV, and validates it.
+5. Compare the resulting TSV with the hidden deposited reference only after the
+   run.
+
+The model never writes a replacement TSV. Multiple supported edits are allowed
+because the Rust workspace agent applies a sequence of typed claims and branches,
+not raw text patches. Missing evidence remains unresolved or routes to review.
+
+## Reference invocation
+
+```sh
+pride-scp sdrf-agent \
+  --accession PXD061287 \
+  --snapshot work/codex_curation_batch_v1/workspaces/PXD061287/inputs/snapshot_refresh \
+  --resolved-sdrf-dir <staged-candidate-dir> \
+  --manuscript-text PRIDE_SCP_V99_STEP2_PXD061287_20261117/source/PXD061287_condition_mask/metadata_PRIDE.csv \
+  --output <run-output-dir> \
+  --model qwen3.6:27b-t02 \
+  --max-agent-turns 12 \
+  --max-tool-actions 20 \
+  --max-validator-cycles 3
+```
+
+The deposited reference must stay outside the staged candidate, evidence packet,
+and model-visible output tree. The benchmark scorer reads it only after the run.
+
+This is an evaluation path, not a science or submission approval path:
+`SCIENCE_APPROVED=NO` and `SUBMISSION_ALLOWED=NO`.
