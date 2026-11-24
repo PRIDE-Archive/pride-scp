@@ -19,6 +19,11 @@ The model never writes a replacement TSV. Multiple supported edits are allowed
 because the Rust workspace agent applies a sequence of typed claims and branches,
 not raw text patches. Missing evidence remains unresolved or routes to review.
 
+An identity-only skeleton is not treated as an existing deposited SDRF. When it
+is supplied through `resolved_sdrf_dir`, Rust does not fall back to a snapshot
+SDRF, which prevents a hidden deposited reference from entering the evidence
+packet.
+
 ## Reference invocation
 
 ```sh

@@ -1061,6 +1061,28 @@ fn existing_sdrf_is_usable(path: &Path) -> bool {
     existing_sdrf_status(path) == "usable"
 }
 
+fn is_identity_skeleton_sdrf(path: &Path) -> bool {
+    let Ok((headers, rows)) = read_existing_sdrf_table(path) else {
+        return false;
+    };
+    if rows.is_empty()
+        || header_first_index(&headers, "comment[data file]").is_none()
+        || header_first_index(&headers, "source name").is_none()
+    {
+        return false;
+    }
+    let protected = ["source name", "comment[data file]", "comment[file uri]"];
+    rows.iter().all(|row| {
+        headers.iter().enumerate().all(|(index, header)| {
+            protected.contains(&header.as_str())
+                || row
+                    .get(index)
+                    .map(|value| is_missing_cell_value(value))
+                    .unwrap_or(true)
+        })
+    })
+}
+
 fn fnv1a64_hex(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for &b in bytes {
@@ -3258,14 +3280,18 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
     // may be a historical or partial subset (for example, 39 mapped files while the
     // current repository exposes 326 RAW files), so usability alone must not activate
     // the locked existing-SDRF path.
-    let existing_sdrf = resolved_sdrf
+    let resolved_repository_sdrf = resolved_sdrf
         .as_ref()
-        .filter(|p| existing_sdrf_has_bidirectional_repository_coverage(p, &raw_files))
-        .cloned()
-        .or_else(|| {
-            existing_sdrf_has_bidirectional_repository_coverage(&snapshot_sdrf, &raw_files)
-                .then(|| snapshot_sdrf.clone())
-        });
+        .filter(|p| existing_sdrf_has_bidirectional_repository_coverage(p, &raw_files));
+    let existing_sdrf = match resolved_repository_sdrf {
+        // An identity-only candidate is an instruction to generate from project
+        // evidence. Never fall back to the snapshot SDRF, which could be the
+        // hidden deposited reference used by a blind benchmark.
+        Some(path) if is_identity_skeleton_sdrf(path) => None,
+        Some(path) => Some(path.clone()),
+        None => existing_sdrf_has_bidirectional_repository_coverage(&snapshot_sdrf, &raw_files)
+            .then(|| snapshot_sdrf.clone()),
+    };
 
     let mut manuscript_paths = Vec::new();
     if let Some(manifest) = &opts.publication_manifest {
@@ -10423,6 +10449,31 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("pride_scp_sdrf_test_{stamp}"))
+    }
+
+    #[test]
+    fn identity_skeleton_is_not_a_deposited_sdrf() {
+        let root = tmp();
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("candidate.sdrf.tsv");
+        fs::write(
+            &path,
+            "source name\tcomment[data file]\tcomment[file uri]\tcharacteristics[condition]\n"
+                .to_string()
+                + "sample_1\trun_1.raw\tftp://example/run_1.raw\tnot available\n",
+        )
+        .unwrap();
+        assert!(is_identity_skeleton_sdrf(&path));
+
+        fs::write(
+            &path,
+            "source name\tcomment[data file]\tcomment[file uri]\tcharacteristics[condition]\n"
+                .to_string()
+                + "sample_1\trun_1.raw\tftp://example/run_1.raw\tcontrol\n",
+        )
+        .unwrap();
+        assert!(!is_identity_skeleton_sdrf(&path));
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
