@@ -38,6 +38,18 @@ class BlindReferenceBenchmark(unittest.TestCase):
         self.assertEqual(execution["model_output"], "WorkspaceDelta_or_abstention")
         self.assertFalse(execution["legacy_one_edit_cap_applies"])
 
+    def test_second_accession_smoke_case_is_explicitly_fail_closed(self):
+        manifest = json.loads(MANIFEST.read_text())
+        case = next(
+            item for item in manifest["cases"] if item["id"] == "pxd020586_validated_sdrf_denovo_smoke"
+        )
+        self.assertEqual(case["accession"], "PXD020586")
+        self.assertEqual(case["status"], "staged_smoke_case")
+        self.assertEqual(case["reference"]["visibility"], "harness_only")
+        self.assertTrue(case["visible_candidate"]["candidate_is_file_identity_skeleton"])
+        self.assertIn("reference_only_columns", case["comparison"]["report"])
+        self.assertIn("partial output or abstention", case["limitation"])
+
 
 if __name__ == "__main__":
     unittest.main()

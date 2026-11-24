@@ -97,7 +97,49 @@
         "normalize": "trim outer whitespace only",
         "report": ["row_recall", "cell_precision", "cell_recall", "unsupported_edits", "abstentions", "structural_validation_result"]
       },
-      "limitation": "This case tests de novo reconstruction from a file-identity skeleton. The visible project inventory contains generic archive/container files without canonical acquisition mapping, so the agent correctly stops before finalizing row-level SDRF metadata. It is not a release gate and needs a second non-guessable accession with file-content or archive-mapping evidence."
+      "limitation": "This case tests de novo reconstruction from a file-identity skeleton. The visible project inventory contains generic archive/container files without canonical acquisition mapping, so the agent correctly stops before finalizing row-level SDRF metadata. It is not a release gate. PXD020586 is registered as a second-accession fail-closed smoke case, but a positive release gate still needs an accession with canonical file-content or archive-mapping evidence."
+    },
+    {
+      "id": "pxd020586_validated_sdrf_denovo_smoke",
+      "accession": "PXD020586",
+      "task": "generate_from_project_evidence_fail_closed",
+      "status": "staged_smoke_case",
+      "reference": {
+        "kind": "locally_validated_existing_sdrf",
+        "path": "work/full105_candidate_stage_v2/PXD020586/PXD020586.sdrf.tsv",
+        "sha256": "9c02ec9665ec69d66ca9ca09079ddb61b206ed1ca52418060765c5b0bfcbdc6d",
+        "visibility": "harness_only",
+        "validation_note": "The source audit records locally_valid=true and validation_error_count=0. This artifact is an evaluation reference, not scientific approval or a claim that the agent should reproduce unsupported row/channel mappings."
+      },
+      "visible_candidate": {
+        "stager": "tools/stage_denovo_sdrf.py",
+        "reference_input": "work/full105_candidate_stage_v2/PXD020586/PXD020586.sdrf.tsv",
+        "candidate_is_file_identity_skeleton": true,
+        "protected_columns": ["source name", "comment[data file]", "comment[file uri]"],
+        "all_other_values": "not available",
+        "row_count": 4050
+      },
+      "visible_evidence": [
+        "data/snapshot/projects/PXD020586.json",
+        "data/snapshot/files/PXD020586.json",
+        "work/codon_shutdown_20261013/R64/publication_external_recovery/publication_content/text/10.1038_s41467-021-23667-y.fulltext.txt",
+        "work/python/pride_scp_annotations/annotations/PXD020586/PXD020586__pub1__doi_10.1038_s41467-021-23667-y.json"
+      ],
+      "execution": {
+        "entrypoint": "pride-scp sdrf-agent",
+        "candidate_role": "resolved_sdrf_dir",
+        "candidate_is_file_identity_skeleton": true,
+        "model_output": "WorkspaceDelta_or_abstention",
+        "application": "Rust_owned_multi_edit_compile_validate",
+        "legacy_one_edit_cap_applies": false
+      },
+      "hidden_from_agent": ["reference.sdrf.tsv", "reference_score.json"],
+      "comparison": {
+        "join_key": "comment[data file]",
+        "normalize": "trim outer whitespace only",
+        "report": ["row_recall", "cell_precision", "cell_recall", "reference_only_columns", "candidate_only_columns", "unsupported_edits", "abstentions", "structural_validation_result"]
+      },
+      "limitation": "This is a second-accession fail-closed smoke case, not a positive release gate. The project has direct RAW inventory and publication-backed study structure, but prior evidence shows exact multiplex branch/channel linkage remains unresolved. The expected safe behavior is partial output or abstention rather than inferred row identities."
     }
   ]
 }

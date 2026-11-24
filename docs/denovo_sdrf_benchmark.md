@@ -42,5 +42,19 @@ pride-scp sdrf-agent \
 The deposited reference must stay outside the staged candidate, evidence packet,
 and model-visible output tree. The benchmark scorer reads it only after the run.
 
+## Second-accession smoke case
+
+`PXD020586` is staged from the locally validated SDRF artifact at
+`work/full105_candidate_stage_v2/PXD020586/PXD020586.sdrf.tsv`. The staged
+candidate contains 4,050 rows and preserves only `source name`,
+`comment[data file]`, and `comment[file uri]`. The model-visible inputs are the
+PRIDE project/file snapshots plus publication-backed evidence.
+
+This is a fail-closed smoke case, not a positive release gate. The accession has
+direct RAW inventory and supported multiplex study structure, but the exact
+branch/channel-to-RAW mapping remains unresolved. A safe run may therefore
+produce a partial scaffold or abstain. It must not infer row identities from
+filename order or unresolved channel layout.
+
 This is an evaluation path, not a science or submission approval path:
 `SCIENCE_APPROVED=NO` and `SUBMISSION_ALLOWED=NO`.
