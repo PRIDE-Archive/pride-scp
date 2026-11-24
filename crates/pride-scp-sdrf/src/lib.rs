@@ -1065,9 +1065,13 @@ fn is_identity_skeleton_sdrf(path: &Path) -> bool {
     let Ok((headers, rows)) = read_existing_sdrf_table(path) else {
         return false;
     };
+    rows_are_identity_skeleton(&headers, &rows)
+}
+
+fn rows_are_identity_skeleton(headers: &[String], rows: &[Vec<String>]) -> bool {
     if rows.is_empty()
-        || header_first_index(&headers, "comment[data file]").is_none()
-        || header_first_index(&headers, "source name").is_none()
+        || header_first_index(headers, "comment[data file]").is_none()
+        || header_first_index(headers, "source name").is_none()
     {
         return false;
     }
@@ -1898,6 +1902,9 @@ pub async fn acquire_sdrf_evidence(
 }
 
 fn existing_sdrf_relation_hint(headers: &[String], rows: &[Vec<String>]) -> String {
+    if rows_are_identity_skeleton(headers, rows) {
+        return "uncertain".into();
+    }
     let Some(data_idx) = header_first_index(headers, "comment[data file]") else {
         return "uncertain".into();
     };
@@ -3284,10 +3291,10 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         .as_ref()
         .filter(|p| existing_sdrf_has_bidirectional_repository_coverage(p, &raw_files));
     let existing_sdrf = match resolved_repository_sdrf {
-        // An identity-only candidate is an instruction to generate from project
-        // evidence. Never fall back to the snapshot SDRF, which could be the
-        // hidden deposited reference used by a blind benchmark.
-        Some(path) if is_identity_skeleton_sdrf(path) => None,
+        // An identity-only candidate is visible input, not a deposited reference.
+        // Preserve its protected row identity while still excluding the snapshot
+        // SDRF from blind generation.
+        Some(path) if is_identity_skeleton_sdrf(path) => Some(path.clone()),
         Some(path) => Some(path.clone()),
         None => existing_sdrf_has_bidirectional_repository_coverage(&snapshot_sdrf, &raw_files)
             .then(|| snapshot_sdrf.clone()),
@@ -7101,34 +7108,60 @@ fn enrich_existing_sdrf_rows(
     }
     let original_header_count = headers.len();
     let original_headers = headers.iter().cloned().collect::<BTreeSet<_>>();
+    let identity_skeleton = rows_are_identity_skeleton(&headers, &rows);
 
-    for required in [
-        "source name",
-        "characteristics[organism]",
-        "characteristics[organism part]",
-        "characteristics[disease]",
-        "characteristics[cell type]",
-        "characteristics[biological replicate]",
-        "assay name",
-        "technology type",
-        "comment[proteomics data acquisition method]",
-        "comment[label]",
-        "comment[instrument]",
-        "comment[cleavage agent details]",
-        "comment[fraction identifier]",
-        "comment[technical replicate]",
-        "comment[data file]",
-        SC_SAMPLE_TYPE,
-        SC_ISOLATION_METHOD,
-        SC_CELL_IDENTIFIER,
-        SC_INDIVIDUAL,
-        SC_PREP_BATCH,
-        SC_CELLS_PER_WELL,
-        SC_CARRIER_CHANNEL,
-        SC_REFERENCE_CHANNEL,
-        "comment[sdrf version]",
-        "comment[sdrf annotation tool]",
-    ] {
+    let required: &[&str] = if identity_skeleton {
+        &[
+            "source name",
+            "characteristics[organism]",
+            "characteristics[organism part]",
+            "characteristics[disease]",
+            "characteristics[cell type]",
+            "characteristics[biological replicate]",
+            "assay name",
+            "technology type",
+            "comment[proteomics data acquisition method]",
+            "comment[label]",
+            "comment[instrument]",
+            "comment[cleavage agent details]",
+            "comment[fraction identifier]",
+            "comment[technical replicate]",
+            "comment[data file]",
+            "comment[sdrf version]",
+            "comment[sdrf template]",
+            "comment[sdrf annotation tool]",
+        ]
+    } else {
+        &[
+            "source name",
+            "characteristics[organism]",
+            "characteristics[organism part]",
+            "characteristics[disease]",
+            "characteristics[cell type]",
+            "characteristics[biological replicate]",
+            "assay name",
+            "technology type",
+            "comment[proteomics data acquisition method]",
+            "comment[label]",
+            "comment[instrument]",
+            "comment[cleavage agent details]",
+            "comment[fraction identifier]",
+            "comment[technical replicate]",
+            "comment[data file]",
+            SC_SAMPLE_TYPE,
+            SC_ISOLATION_METHOD,
+            SC_CELL_IDENTIFIER,
+            SC_INDIVIDUAL,
+            SC_PREP_BATCH,
+            SC_CELLS_PER_WELL,
+            SC_CARRIER_CHANNEL,
+            SC_REFERENCE_CHANNEL,
+            "comment[sdrf version]",
+            "comment[sdrf annotation tool]",
+        ]
+    };
+
+    for required in required {
         append_header(&mut headers, &mut rows, required);
     }
 
@@ -7139,7 +7172,7 @@ fn enrich_existing_sdrf_rows(
                     .map_or(false, |v| v.to_ascii_lowercase().contains("single-cell"))
             })
     });
-    let sc_template_idx = if existing_has_sc_template {
+    let sc_template_idx = if identity_skeleton || existing_has_sc_template {
         None
     } else {
         headers.push("comment[sdrf template]".to_string());
@@ -7171,6 +7204,10 @@ fn enrich_existing_sdrf_rows(
     let cells_idx = idx(SC_CELLS_PER_WELL);
 
     for row in rows.iter_mut() {
+        let assay_from_data = data_idx
+            .and_then(|j| row.get(j))
+            .map(|value| safe_identifier_from_file(&data_file_basename(value)));
+        set_missing(row, idx("assay name"), assay_from_data);
         set_missing(
             row,
             idx("characteristics[organism]"),
@@ -8364,21 +8401,39 @@ fn validate_draft_with_policy(
             message: "SDRF contains a header but no sample/data rows".into(),
         });
     }
-    let required = [
-        "source name",
-        "characteristics[organism]",
-        "assay name",
-        "technology type",
-        "comment[proteomics data acquisition method]",
-        "comment[label]",
-        "comment[instrument]",
-        "comment[cleavage agent details]",
-        "comment[fraction identifier]",
-        "comment[technical replicate]",
-        "comment[data file]",
-        SC_ISOLATION_METHOD,
-        SC_CELL_IDENTIFIER,
-    ];
+    let identity_skeleton = !evidence.existing_sdrf_path.is_empty()
+        && is_identity_skeleton_sdrf(Path::new(&evidence.existing_sdrf_path));
+    let required: &[&str] = if identity_skeleton {
+        &[
+            "source name",
+            "characteristics[organism]",
+            "assay name",
+            "technology type",
+            "comment[proteomics data acquisition method]",
+            "comment[label]",
+            "comment[instrument]",
+            "comment[cleavage agent details]",
+            "comment[fraction identifier]",
+            "comment[technical replicate]",
+            "comment[data file]",
+        ]
+    } else {
+        &[
+            "source name",
+            "characteristics[organism]",
+            "assay name",
+            "technology type",
+            "comment[proteomics data acquisition method]",
+            "comment[label]",
+            "comment[instrument]",
+            "comment[cleavage agent details]",
+            "comment[fraction identifier]",
+            "comment[technical replicate]",
+            "comment[data file]",
+            SC_ISOLATION_METHOD,
+            SC_CELL_IDENTIFIER,
+        ]
+    };
     let index: HashMap<&str, usize> = headers
         .iter()
         .enumerate()
@@ -8405,7 +8460,7 @@ fn validate_draft_with_policy(
         (header, values)
     })
     .collect();
-    for h in &required {
+    for h in required {
         if !index.contains_key(h) {
             issues.push(ValidationIssue {
                 level: "error".into(),
@@ -8458,7 +8513,7 @@ fn validate_draft_with_policy(
             continue;
         }
         let non_single_role = row_explicit_non_single_cell_role(&index, row);
-        for h in &required {
+        for h in required {
             let Some(&j) = index.get(h) else { continue };
             let v = row[j].trim();
             if v.is_empty() {
@@ -11067,6 +11122,65 @@ mod tests {
         assert_eq!(rows[0][cell], "cell_A");
         assert_eq!(rows[0][iso], "cellenONE");
         assert_eq!(rows[0][frac], "1");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn identity_skeleton_merge_preserves_identity_without_single_cell_defaults() {
+        let root = tmp();
+        fs::create_dir_all(&root).unwrap();
+        let existing = root.join("identity.sdrf.tsv");
+        fs::write(
+            &existing,
+            "source name\tcharacteristics[organism]\tassay name\ttechnology type\tcomment[proteomics data acquisition method]\tcomment[label]\tcomment[instrument]\tcomment[cleavage agent details]\tcomment[fraction identifier]\tcomment[technical replicate]\tcomment[data file]\tcomment[file uri]\tcomment[sdrf version]\tcomment[sdrf template]\tcomment[sdrf annotation tool]\nchloroplast_pool\tnot available\tnot available\tnot available\tnot available\tnot available\tnot available\tnot available\tnot available\tnot available\tEUJU561.RAW\tftp://example/EUJU561.RAW\tnot available\tnot available\tnot available\n",
+        )
+        .unwrap();
+        let evidence = DatasetEvidence {
+            accession: "PXD000136".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: existing.display().to_string(),
+            raw_files: vec![RawFile {
+                file_name: "EUJU561.RAW".into(),
+                file_uri: "ftp://example/EUJU561.RAW".into(),
+                category: "RAW".into(),
+            }],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let proposal = SdrfProposal {
+            relation_mode: "one_cell_per_data_file".into(),
+            organism: "Arabidopsis thaliana".into(),
+            proteomics_data_acquisition_method: "NT=data-dependent acquisition;AC=PRIDE:0000627"
+                .into(),
+            instrument: "LTQ FT".into(),
+            cleavage_agent_details: "NT=Trypsin;AC=MS:1001251".into(),
+            ..Default::default()
+        };
+        let (initial_headers, initial_rows) = read_existing_sdrf_table(&existing).unwrap();
+        assert_eq!(
+            existing_sdrf_relation_hint(&initial_headers, &initial_rows),
+            "uncertain"
+        );
+        let (headers, rows, _) = merge_existing_sdrf(&proposal, &evidence).unwrap();
+        let at = |name: &str| header_first_index(&headers, name).unwrap();
+        assert_eq!(rows[0][at("source name")], "chloroplast_pool");
+        assert_eq!(rows[0][at("assay name")], "EUJU561");
+        assert_eq!(
+            rows[0][at("characteristics[organism]")],
+            "Arabidopsis thaliana"
+        );
+        assert_eq!(
+            rows[0][at("comment[proteomics data acquisition method]")],
+            "NT=data-dependent acquisition;AC=PRIDE:0000627"
+        );
+        assert_eq!(rows[0][at("comment[sdrf template]")], "not available");
+        assert!(header_first_index(&headers, SC_SAMPLE_TYPE).is_none());
+        assert!(header_first_index(&headers, SC_ISOLATION_METHOD).is_none());
+        assert!(header_first_index(&headers, SC_CELL_IDENTIFIER).is_none());
         let _ = fs::remove_dir_all(root);
     }
 
