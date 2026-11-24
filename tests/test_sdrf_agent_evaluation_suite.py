@@ -15,8 +15,10 @@ class SdrfAgentEvaluationSuite(unittest.TestCase):
         self.assertEqual(manifest["coverage"]["positive_non_guessable"], 1)
 
         root = ROOT / cases["pxd058457_author_sdrf"]["fixture_path"]
-        candidate = list(csv.reader((root / "candidate.sdrf.tsv").open(), delimiter="\t"))
-        evidence = list(csv.reader((root / "evidence" / "author.sdrf.tsv").open(), delimiter="\t"))
+        with (root / "candidate.sdrf.tsv").open(newline="") as handle:
+            candidate = list(csv.reader(handle, delimiter="\t"))
+        with (root / "evidence" / "author.sdrf.tsv").open(newline="") as handle:
+            evidence = list(csv.reader(handle, delimiter="\t"))
         self.assertEqual(candidate[0], evidence[0])
         field = "comment[rehydration volume]"
         value_col = candidate[0].index(field)
