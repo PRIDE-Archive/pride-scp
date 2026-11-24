@@ -7238,6 +7238,11 @@ fn enrich_existing_sdrf_rows(
             idx("comment[cleavage agent details]"),
             concrete_proposal_value(&proposal.cleavage_agent_details),
         );
+        if identity_skeleton {
+            let instrument = concrete_proposal_value(&proposal.instrument)
+                .map(|value| serialized_instrument_value(&value));
+            set_missing(row, idx("comment[instrument]"), instrument);
+        }
         if proposal
             .fraction_identifier
             .trim()
@@ -11177,6 +11182,7 @@ mod tests {
             rows[0][at("comment[proteomics data acquisition method]")],
             "NT=data-dependent acquisition;AC=PRIDE:0000627"
         );
+        assert_eq!(rows[0][at("comment[instrument]")], "LTQ FT");
         assert_eq!(rows[0][at("comment[sdrf template]")], "not available");
         assert!(header_first_index(&headers, SC_SAMPLE_TYPE).is_none());
         assert!(header_first_index(&headers, SC_ISOLATION_METHOD).is_none());
