@@ -28,7 +28,10 @@ def stage(reference_path, output_dir, protected=DEFAULT_PROTECTED):
     if not table:
         raise ValueError("reference SDRF is empty")
     headers = table[0]
-    indexes = {name: headers.index(name) for name in protected}
+    protected = tuple(name for name in protected if name in headers)
+    if "comment[data file]" not in protected:
+        raise ValueError("reference SDRF must contain comment[data file]")
+    indexes = set(protected)
     candidate = [headers]
     for row in table[1:]:
         if len(row) != len(headers):

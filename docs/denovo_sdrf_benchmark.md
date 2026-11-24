@@ -5,7 +5,8 @@ legacy v99 one-cell editor or its one-edit audit.
 
 ## Contract
 
-1. Stage a candidate SDRF that preserves only file identity and sets all other
+1. Stage a candidate SDRF that preserves file identity (`source name` and
+   `comment[data file]`; `comment[file uri]` is preserved when present) and sets all other
    cells to `not available`.
 2. Put that candidate in a `resolved_sdrf_dir` as `{PXD}.sdrf.tsv`.
 3. Pass the PRIDE project/file snapshots and bounded evidence sources to

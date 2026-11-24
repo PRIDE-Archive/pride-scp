@@ -13,6 +13,22 @@ spec.loader.exec_module(module)
 
 
 class StageDenovoSdrf(unittest.TestCase):
+    def test_allows_missing_optional_file_uri(self):
+        headers = ["source name", "comment[data file]", "characteristics[condition]"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "reference.tsv"
+            output = root / "visible"
+            with reference.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+                writer.writerow(headers)
+                writer.writerow(["pooled", "one.raw", "normal"])
+            lock = module.stage(reference, output)
+            with (output / "candidate.sdrf.tsv").open(newline="", encoding="utf-8") as handle:
+                rows = list(csv.reader(handle, delimiter="\t"))
+        self.assertEqual(lock["protected_columns"], ["source name", "comment[data file]"])
+        self.assertEqual(rows[1], ["pooled", "one.raw", "not available"])
+
     def test_preserves_identity_and_masks_metadata(self):
         headers = ["source name", "comment[data file]", "comment[file uri]", "characteristics[condition]"]
         with tempfile.TemporaryDirectory() as directory:
