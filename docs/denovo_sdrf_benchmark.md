@@ -65,3 +65,21 @@ error.
 
 This is an evaluation path, not a science or submission approval path:
 `SCIENCE_APPROVED=NO` and `SUBMISSION_ALLOWED=NO`.
+
+## BigBio gate candidates
+
+The current `bigbio/sdrf-annotated-datasets` checkout was retrieved at commit
+`ed9f745e50c3cb58357fff36244df0d163d15f72`. Its gold-standard list identifies
+`PXD008012` as a small smoke dataset and `PXD000136` as a complete plant-proteomics
+dataset.
+
+`PXD008012` was run blind on Codon job `42012617` using the repository SDRF as a
+post-run-only reference. The agent stopped at `evidence_exhausted`, produced 143 rows
+for 141 reference rows, and had 2,115 shared-cell mismatches. It is not a positive gate.
+
+`PXD000136` was selected as the narrower follow-up candidate because its BigBio SDRF has
+144 rows and the local PRIDE snapshot has exactly 144 RAW files. Its SDRF has no
+`comment[file uri]`, so the stager now preserves `source name` and `comment[data file]`
+while treating the URI column as optional. Codon job `42034581` completed with
+`evidence_exhausted` after 6 turns, 3 tool actions, and 576 validation errors. The blind
+comparison is pending recovery of Codon SSH output and is not a gate pass.

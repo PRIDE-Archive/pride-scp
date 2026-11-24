@@ -160,6 +160,124 @@
         "report": ["row_recall", "cell_precision", "cell_recall", "reference_only_columns", "candidate_only_columns", "unsupported_edits", "abstentions", "structural_validation_result"]
       },
       "limitation": "This is a second-accession fail-closed smoke case, not a positive release gate. The Codon run completed in 4m48s with evidence_exhausted, locally_valid=false, 10,290 validation errors, 4,050/4,050 reference rows matched, and 15 extra candidate rows. The expected safe behavior is partial output or abstention rather than inferred row identities."
+    },
+    {
+      "id": "pxd008012_bigbio_denovo_gate_candidate",
+      "accession": "PXD008012",
+      "task": "generate_from_bigbio_reference_candidate",
+      "status": "executed_fail_closed_not_gate",
+      "reference": {
+        "kind": "bigbio_gold_standard_sdrf",
+        "source_repository": "bigbio/sdrf-annotated-datasets",
+        "source_commit": "ed9f745e50c3cb58357fff36244df0d163d15f72",
+        "path": "datasets/PXD008012/PXD008012.sdrf.tsv",
+        "sha256": "9ecb9faf0324b2017d0c5011b42ac75a37881c25b98cddc06be861542c63a681",
+        "visibility": "harness_only",
+        "validation_note": "BigBio lists this file as a gold-standard SDRF. This comparison is evaluation-only and is not scientific approval."
+      },
+      "visible_candidate": {
+        "stager": "tools/stage_denovo_sdrf.py",
+        "candidate_is_file_identity_skeleton": true,
+        "protected_columns": ["source name", "comment[data file]", "comment[file uri]"],
+        "all_other_values": "not available",
+        "row_count": 141
+      },
+      "visible_evidence": [
+        "data/snapshot/projects/PXD008012.json",
+        "data/snapshot/files/PXD008012.json",
+        "Europe PMC PMC6115463 full text XML",
+        "BigBio gold-standard documentation"
+      ],
+      "execution": {
+        "entrypoint": "pride-scp sdrf-agent",
+        "platform": "Codon A100",
+        "job_id": "42012617",
+        "generator_version": "pride-scp-sdrf-v0.5.5",
+        "harness_version": "pride-scp-scientific-workspace-agent-v1.4.5",
+        "model": "qwen3.6:27b-t02",
+        "temperature": 0.2
+      },
+      "run": {
+        "terminal_status": "evidence_exhausted",
+        "locally_valid": false,
+        "validation_errors": 572,
+        "reference_rows": 141,
+        "candidate_rows": 143,
+        "matched_rows": 141,
+        "candidate_only_rows": 2,
+        "shared_cell_mismatch_count": 2115,
+        "candidate_only_columns": [
+          "characteristics[sample type]",
+          "characteristics[single cell isolation protocol]",
+          "characteristics[cell identifier]",
+          "comment[sample preparation batch]",
+          "characteristics[cells per well]",
+          "comment[carrier channel]",
+          "comment[reference channel]",
+          "comment[sdrf annotation tool]"
+        ],
+        "interpretation": "The agent preserved most file linkage but generated two extra rows and could not reconstruct the curated row metadata. This is a fail-closed candidate failure, not a positive release-gate pass."
+      },
+      "hidden_from_agent": ["reference.sdrf.tsv", "reference_score.json"],
+      "comparison": {
+        "join_key": "comment[data file]",
+        "normalize": "trim outer whitespace only",
+        "report": ["row_recall", "cell_precision", "cell_recall", "unsupported_edits", "abstentions", "structural_validation_result"]
+      },
+      "limitation": "The BigBio SDRF is a suitable evaluation reference but its curated sample metadata is not fully recoverable from the visible PRIDE project, file inventory, and publication evidence. It must not be called a positive gate."
+    },
+    {
+      "id": "pxd000136_bigbio_denovo_gate_candidate",
+      "accession": "PXD000136",
+      "task": "generate_from_bigbio_reference_candidate",
+      "status": "executed_unscored_ssh_blocked",
+      "reference": {
+        "kind": "bigbio_gold_standard_sdrf",
+        "source_repository": "bigbio/sdrf-annotated-datasets",
+        "source_commit": "ed9f745e50c3cb58357fff36244df0d163d15f72",
+        "path": "datasets/PXD000136/PXD000136.sdrf.tsv",
+        "visibility": "harness_only",
+        "validation_note": "BigBio lists this file as a gold-standard SDRF. This comparison is evaluation-only and is not scientific approval."
+      },
+      "visible_candidate": {
+        "stager": "tools/stage_denovo_sdrf.py",
+        "candidate_is_file_identity_skeleton": true,
+        "protected_columns": ["source name", "comment[data file]"],
+        "optional_columns_absent": ["comment[file uri]"],
+        "all_other_values": "not available",
+        "row_count": 144
+      },
+      "visible_evidence": [
+        "data/snapshot/projects/PXD000136.json",
+        "data/snapshot/files/PXD000136.json filtered to RAW files",
+        "BigBio gold-standard documentation",
+        "public PRIDE project metadata evidence"
+      ],
+      "execution": {
+        "entrypoint": "pride-scp sdrf-agent",
+        "platform": "Codon A100",
+        "job_id": "42034581",
+        "generator_version": "pride-scp-sdrf-v0.5.5",
+        "harness_version": "pride-scp-scientific-workspace-agent-v1.4.5",
+        "model": "qwen3.6:27b-t02",
+        "temperature": 0.2
+      },
+      "run": {
+        "terminal_status": "evidence_exhausted",
+        "locally_valid": false,
+        "validation_errors": 576,
+        "agent_turns": 6,
+        "tool_actions": 3,
+        "blind_comparison": "pending_codon's_ssh_recovery",
+        "interpretation": "The agent stopped after evidence exhaustion. The reference comparison has not been performed because Codon SSH became unavailable immediately after completion. This is not a gate pass."
+      },
+      "hidden_from_agent": ["reference.sdrf.tsv", "reference_score.json"],
+      "comparison": {
+        "join_key": "comment[data file]",
+        "normalize": "trim outer whitespace only",
+        "report": ["row_recall", "cell_precision", "cell_recall", "unsupported_edits", "abstentions", "structural_validation_result"]
+      },
+      "limitation": "PXD000136 is a narrower candidate because BigBio reports 144 rows and the PRIDE snapshot has exactly 144 RAW files. It remains only a gate candidate until the blind comparison is retrieved and scored."
     }
   ]
 }
