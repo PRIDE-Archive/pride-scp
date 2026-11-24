@@ -2954,6 +2954,12 @@ fn infer_deterministic_metadata_scaffold(
     ) {
         metadata_scaffold_insert(&mut out, "organism", value, refs);
     }
+    if let Some((value, refs)) = structured_project_value(
+        evidence,
+        &["organismparts.name", "organism part", "organismparts"],
+    ) {
+        metadata_scaffold_insert(&mut out, "organism_part", value, refs);
+    }
     if let Some((value, refs)) =
         structured_project_value(evidence, &["instrument.name", "instruments", "instrument"])
     {
@@ -6814,6 +6820,14 @@ fn apply_deterministic_metadata_scaffold(
     apply_metadata_scaffold_field_with_arbitration(
         "organism",
         &mut proposal.organism,
+        &evidence.metadata_scaffold,
+        &mut proposal.evidence_refs,
+        assessment,
+        &mut issues,
+    );
+    apply_metadata_scaffold_field_with_arbitration(
+        "organism_part",
+        &mut proposal.organism_part,
         &evidence.metadata_scaffold,
         &mut proposal.evidence_refs,
         assessment,
@@ -12821,6 +12835,26 @@ mod tests {
             .template_gaps
             .iter()
             .any(|gap| gap.observed_value == "capillary-based micromanipulation"));
+    }
+
+    #[test]
+    fn structured_project_organism_part_enters_metadata_scaffold() {
+        let item = EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:organismParts[0].name".into(),
+            text: "Leaf".into(),
+        };
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&[item], &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold.values.get("organism_part").map(String::as_str),
+            Some("Leaf")
+        );
+        assert_eq!(
+            scaffold.evidence_refs.get("organism_part"),
+            Some(&vec!["E0001".to_string()])
+        );
     }
 
     #[test]
