@@ -46,6 +46,23 @@ class CompareSdrfReference(unittest.TestCase):
         self.assertEqual(result["reference_only_columns"], ["characteristics[condition]"])
         self.assertEqual(result["candidate_only_columns"], [])
 
+    def test_compares_repeated_join_keys_by_occurrence(self):
+        headers = ["comment[data file]", "characteristics[condition]"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "reference.tsv"
+            candidate = root / "candidate.tsv"
+            for path, values in ((reference, ["normal", "disease"]), (candidate, ["normal", "not available"])):
+                with path.open("w", newline="", encoding="utf-8") as handle:
+                    writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+                    writer.writerow(headers)
+                    writer.writerows([["one.raw", value] for value in values])
+            result = module.compare(reference, candidate)
+        self.assertEqual(result["matched_rows"], 2)
+        self.assertEqual(result["mismatch_count"], 1)
+        self.assertEqual(result["mismatches"][0]["join_value"], "one.raw#2")
+        self.assertEqual(result["reference_duplicate_join_keys"], ["one.raw"])
+
 
 if __name__ == "__main__":
     unittest.main()

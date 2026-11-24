@@ -33,10 +33,11 @@ def compare(reference_path, candidate_path, join_key="comment[data file]"):
             key = row[index].strip()
             if not key:
                 raise ValueError(f"blank {label} join key at row {row_number}")
-            if key in result:
-                raise ValueError(f"duplicate {label} join key: {key}")
-            result[key] = (row_number, row)
+            result.setdefault(key, []).append((row_number, row))
         return result
+
+    def row_label(key, occurrence, total):
+        return key if total == 1 else f"{key}#{occurrence}"
 
     reference = keyed(reference_rows, ref_key, "reference")
     candidate = keyed(candidate_rows, cand_key, "candidate")
@@ -57,28 +58,47 @@ def compare(reference_path, candidate_path, join_key="comment[data file]"):
                 display_name = name if occurrence == 1 else f"{name}#{occurrence}"
                 shared_columns.append((display_name, reference_index, candidate_index))
     mismatches = []
-    for key in sorted(reference.keys() & candidate.keys()):
-        ref_row_number, ref_row = reference[key]
-        cand_row_number, cand_row = candidate[key]
-        for column, reference_index, candidate_index in shared_columns:
-            ref_value = ref_row[reference_index].strip() if reference_index < len(ref_row) else ""
-            cand_value = cand_row[candidate_index].strip() if candidate_index < len(cand_row) else ""
-            if ref_value != cand_value:
-                mismatches.append({
-                    "join_value": key,
-                    "column": column,
-                    "reference_row": ref_row_number,
-                    "candidate_row": cand_row_number,
-                    "reference_value": ref_value,
-                    "candidate_value": cand_value,
-                })
+    reference_only_rows = []
+    candidate_only_rows = []
+    matched_rows = 0
+    for key in sorted(reference.keys() | candidate.keys()):
+        reference_items = reference.get(key, [])
+        candidate_items = candidate.get(key, [])
+        common = min(len(reference_items), len(candidate_items))
+        matched_rows += common
+        for occurrence, ((ref_row_number, ref_row), (cand_row_number, cand_row)) in enumerate(
+            zip(reference_items, candidate_items), 1
+        ):
+            display_key = row_label(key, occurrence, max(len(reference_items), len(candidate_items)))
+            for column, reference_index, candidate_index in shared_columns:
+                ref_value = ref_row[reference_index].strip() if reference_index < len(ref_row) else ""
+                cand_value = cand_row[candidate_index].strip() if candidate_index < len(cand_row) else ""
+                if ref_value != cand_value:
+                    mismatches.append({
+                        "join_value": display_key,
+                        "column": column,
+                        "reference_row": ref_row_number,
+                        "candidate_row": cand_row_number,
+                        "reference_value": ref_value,
+                        "candidate_value": cand_value,
+                    })
+        reference_only_rows.extend(
+            row_label(key, occurrence, len(reference_items))
+            for occurrence in range(common + 1, len(reference_items) + 1)
+        )
+        candidate_only_rows.extend(
+            row_label(key, occurrence, len(candidate_items))
+            for occurrence in range(common + 1, len(candidate_items) + 1)
+        )
 
     return {
         "reference_rows": len(reference_rows),
         "candidate_rows": len(candidate_rows),
-        "matched_rows": len(reference.keys() & candidate.keys()),
-        "reference_only_rows": sorted(reference.keys() - candidate.keys()),
-        "candidate_only_rows": sorted(candidate.keys() - reference.keys()),
+        "matched_rows": matched_rows,
+        "reference_only_rows": reference_only_rows,
+        "candidate_only_rows": candidate_only_rows,
+        "reference_duplicate_join_keys": sorted(key for key, rows in reference.items() if len(rows) > 1),
+        "candidate_duplicate_join_keys": sorted(key for key, rows in candidate.items() if len(rows) > 1),
         "reference_only_columns": [name for name in reference_headers if name not in candidate_slots],
         "candidate_only_columns": [name for name in candidate_headers if name not in reference_slots],
         "shared_columns": len(shared_columns),

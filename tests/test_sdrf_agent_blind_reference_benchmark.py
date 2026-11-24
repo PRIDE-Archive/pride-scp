@@ -44,11 +44,13 @@ class BlindReferenceBenchmark(unittest.TestCase):
             item for item in manifest["cases"] if item["id"] == "pxd020586_validated_sdrf_denovo_smoke"
         )
         self.assertEqual(case["accession"], "PXD020586")
-        self.assertEqual(case["status"], "staged_smoke_case")
+        self.assertEqual(case["status"], "executed_partial_fail_closed")
         self.assertEqual(case["reference"]["visibility"], "harness_only")
         self.assertTrue(case["visible_candidate"]["candidate_is_file_identity_skeleton"])
         self.assertIn("reference_only_columns", case["comparison"]["report"])
         self.assertIn("partial output or abstention", case["limitation"])
+        self.assertEqual(case["run"]["job_id"], "42001706")
+        self.assertEqual(case["run"]["matched_rows"], 4050)
 
 
 if __name__ == "__main__":

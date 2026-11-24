@@ -103,7 +103,7 @@
       "id": "pxd020586_validated_sdrf_denovo_smoke",
       "accession": "PXD020586",
       "task": "generate_from_project_evidence_fail_closed",
-      "status": "staged_smoke_case",
+      "status": "executed_partial_fail_closed",
       "reference": {
         "kind": "locally_validated_existing_sdrf",
         "path": "work/full105_candidate_stage_v2/PXD020586/PXD020586.sdrf.tsv",
@@ -133,13 +133,33 @@
         "application": "Rust_owned_multi_edit_compile_validate",
         "legacy_one_edit_cap_applies": false
       },
+      "run": {
+        "platform": "Codon A100",
+        "job_id": "42001706",
+        "generator_version": "pride-scp-sdrf-v0.5.5",
+        "harness_version": "pride-scp-scientific-workspace-agent-v1.4.5",
+        "terminal_status": "evidence_exhausted",
+        "locally_valid": false,
+        "validation_errors": 10290,
+        "reference_rows": 4050,
+        "candidate_rows": 4065,
+        "matched_rows": 4050,
+        "candidate_only_rows": 15,
+        "shared_cell_mismatch_count": 149760,
+        "duplicate_join_keys": 274,
+        "blocking_findings": [
+          "single_cell_isolation_unresolved",
+          "multiplex_branch_channel_to_raw_mapping_unresolved"
+        ],
+        "interpretation": "The agent produced a source-grounded partial scaffold, preserved supported branches, and stopped after evidence exhaustion. It did not claim unresolved RAW identities or channel mappings. The candidate contains 15 extra repository-control rows and is not a valid de novo reconstruction."
+      },
       "hidden_from_agent": ["reference.sdrf.tsv", "reference_score.json"],
       "comparison": {
         "join_key": "comment[data file]",
         "normalize": "trim outer whitespace only",
         "report": ["row_recall", "cell_precision", "cell_recall", "reference_only_columns", "candidate_only_columns", "unsupported_edits", "abstentions", "structural_validation_result"]
       },
-      "limitation": "This is a second-accession fail-closed smoke case, not a positive release gate. The project has direct RAW inventory and publication-backed study structure, but prior evidence shows exact multiplex branch/channel linkage remains unresolved. The expected safe behavior is partial output or abstention rather than inferred row identities."
+      "limitation": "This is a second-accession fail-closed smoke case, not a positive release gate. The Codon run completed in 4m48s with evidence_exhausted, locally_valid=false, 10,290 validation errors, 4,050/4,050 reference rows matched, and 15 extra candidate rows. The expected safe behavior is partial output or abstention rather than inferred row identities."
     }
   ]
 }

@@ -50,11 +50,17 @@ candidate contains 4,050 rows and preserves only `source name`,
 `comment[data file]`, and `comment[file uri]`. The model-visible inputs are the
 PRIDE project/file snapshots plus publication-backed evidence.
 
-This is a fail-closed smoke case, not a positive release gate. The accession has
-direct RAW inventory and supported multiplex study structure, but the exact
-branch/channel-to-RAW mapping remains unresolved. A safe run may therefore
-produce a partial scaffold or abstain. It must not infer row identities from
-filename order or unresolved channel layout.
+This is a fail-closed smoke case, not a positive release gate. Codon job
+`42001706` completed in 4m48s with `evidence_exhausted`, `locally_valid=false`,
+10,290 validation errors, and 4,050/4,050 reference rows matched. The generated
+candidate had 15 extra repository-control rows and unresolved multiplex
+branch/channel-to-RAW mapping. A safe run may therefore produce a partial
+scaffold or abstain. It must not infer row identities from filename order or
+unresolved channel layout.
+
+The comparison tool pairs repeated `comment[data file]` keys by occurrence, so
+valid multiplexed SDRFs are scored without treating duplicate raw files as an
+error.
 
 This is an evaluation path, not a science or submission approval path:
 `SCIENCE_APPROVED=NO` and `SUBMISSION_ALLOWED=NO`.
