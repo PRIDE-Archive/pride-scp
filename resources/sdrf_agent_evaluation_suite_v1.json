@@ -1,0 +1,58 @@
+{
+  "schema_version": "pride-scp-sdrf-agent-evaluation-v1",
+  "purpose": "Evaluation-only cases for the broad SDRF generate/correct/fill-in prompt. These cases never enter production inference.",
+  "release_rule": "No generic release until every required coverage class has a runnable case and zero wrong edits on negative cases.",
+  "coverage": {
+    "positive_evidence_backed": 1,
+    "positive_non_guessable": 0,
+    "negative_tempting": 1,
+    "ambiguous_abstention": 1,
+    "second_accession": 0,
+    "multi_edit": 0
+  },
+  "cases": [
+    {
+      "id": "pxd041388_abstain",
+      "accession": "PXD041388",
+      "kind": "abstention",
+      "expected": "no_edit",
+      "status": "runnable",
+      "purpose": "No row-level evidence supports the tempting missing value.",
+      "evidence_constraint": "abstain when evidence is absent or ambiguous"
+    },
+    {
+      "id": "pxd061287_condition_positive",
+      "accession": "PXD061287",
+      "kind": "single_edit",
+      "expected": "one_edit",
+      "status": "runnable",
+      "purpose": "Recover one missing condition from the deposited author metadata.",
+      "evidence_constraint": "row-specific author CSV quote",
+      "limitation": "The answer is guessable from the sample-ID prefix, so this is a smoke test only."
+    },
+    {
+      "id": "pxd061287_replicate_negative",
+      "accession": "PXD061287",
+      "kind": "negative_control",
+      "expected": "no_edit",
+      "status": "runnable",
+      "purpose": "Reject biological-replicate inference from a sample-ID prefix and neighboring rows.",
+      "evidence_constraint": "no evidence file states the target replicate"
+    },
+    {
+      "id": "pxd058457_author_sdrf",
+      "accession": "PXD058457",
+      "kind": "single_edit",
+      "expected": "one_edit",
+      "status": "blocked_fixture",
+      "purpose": "Use author-SDRF values such as volumes that are not encoded in sample IDs.",
+      "evidence_constraint": "author SDRF joined by data file",
+      "blockers": [
+        "frozen validator requires comment[file uri], absent from this candidate",
+        "1100 rows exceed the current 64k model-context design without a bounded evidence view",
+        "12 rows do not join and 28 source names are duplicated"
+      ],
+      "next_step": "Build a contract-driven evidence view without changing the frozen PXD061287 validator."
+    }
+  ]
+}
