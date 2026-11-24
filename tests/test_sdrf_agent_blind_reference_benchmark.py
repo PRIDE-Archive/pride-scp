@@ -1,0 +1,26 @@
+import json
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).parents[1]
+MANIFEST = ROOT / "resources" / "sdrf_agent_blind_reference_benchmark_v1.json"
+
+
+class BlindReferenceBenchmark(unittest.TestCase):
+    def test_reference_is_harness_only_and_not_visible_input(self):
+        manifest = json.loads(MANIFEST.read_text())
+        policy = manifest["reference_policy"]
+        self.assertTrue(policy["reference_is_hidden_from_agent"])
+        self.assertTrue(policy["reference_is_evaluation_only"])
+        self.assertTrue(policy["comparison_happens_after_run"])
+        case = manifest["cases"][0]
+        self.assertEqual(case["accession"], "PXD061287")
+        self.assertEqual(case["reference"]["visibility"], "harness_only")
+        visible = {case["visible_candidate"]["path"], *case["visible_evidence"]}
+        self.assertNotIn(case["reference"]["path"], visible)
+        self.assertIn("unsupported_edits", case["comparison"]["report"])
+        self.assertIn("abstentions", case["comparison"]["report"])
+
+
+if __name__ == "__main__":
+    unittest.main()

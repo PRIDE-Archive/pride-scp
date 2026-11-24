@@ -1,0 +1,51 @@
+{
+  "schema_version": "pride-scp-sdrf-blind-reference-benchmark-v1",
+  "purpose": "Compare agent-generated or repaired SDRFs with deposited references without exposing the reference to the agent.",
+  "reference_policy": {
+    "reference_is_hidden_from_agent": true,
+    "reference_is_evaluation_only": true,
+    "reference_is_not_scientific_ground_truth": true,
+    "comparison_happens_after_run": true,
+    "agent_output_is_delta_or_abstention": true
+  },
+  "cases": [
+    {
+      "id": "pxd061287_deposited_sdrf_repair",
+      "accession": "PXD061287",
+      "task": "repair_masked_fields",
+      "status": "local_ready",
+      "reference": {
+        "kind": "deposited_author_sdrf",
+        "path": "work/PRIDE_SCP_SDRF_REVIEW_ONLY_NOT_READY/PXD061287.sdrf.tsv",
+        "sha256": "cc8b71297f67a320de4986631fa338fb71c9a86a3bee41938f51d8554720e0e1",
+        "visibility": "harness_only",
+        "validation_note": "Reference was obtained from the deposited PRIDE SDRF workflow; do not interpret this comparison reference as scientific approval."
+      },
+      "visible_candidate": {
+        "path": "PRIDE_SCP_V99_STEP2_PXD061287_20261117/source/PXD061287_condition_mask/candidate.sdrf.tsv",
+        "sha256": "8402b086f881403ffcfbadf85babd2d98c3eb7e42a01f11558a8041a64ec2a51"
+      },
+      "visible_evidence": [
+        "PRIDE_SCP_V99_STEP2_PXD061287_20261117/source/PXD061287_condition_mask/metadata_PRIDE.csv"
+      ],
+      "hidden_from_agent": [
+        "reference.sdrf.tsv",
+        "reference_diff.json",
+        "reference_score.json"
+      ],
+      "comparison": {
+        "join_key": "comment[data file]",
+        "normalize": "trim outer whitespace only",
+        "report": [
+          "exact_cell_matches",
+          "missing_values",
+          "unsupported_edits",
+          "row_linkage_errors",
+          "abstentions",
+          "structural_validation_result"
+        ]
+      },
+      "limitation": "PXD061287 is a smoke benchmark: the target condition is partly guessable from the source-name prefix, so it must not be the sole positive release gate."
+    }
+  ]
+}
