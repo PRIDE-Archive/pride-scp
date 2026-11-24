@@ -8974,7 +8974,7 @@ fn validate_draft_with_policy(
             if let Some(&j) = index.get(column) {
                 let v = row[j].trim();
                 if !v.chars().all(|c| c.is_ascii_digit()) {
-                    let unresolved_reserved = non_single_role
+                    let unresolved_reserved = (identity_skeleton || non_single_role)
                         && matches!(
                             v.to_ascii_lowercase().as_str(),
                             "not available" | "not applicable"
@@ -11257,7 +11257,7 @@ mod tests {
             existing_sdrf_relation_hint(&initial_headers, &initial_rows),
             "uncertain"
         );
-        let (headers, rows, _) = merge_existing_sdrf(&proposal, &evidence).unwrap();
+        let (headers, mut rows, _) = merge_existing_sdrf(&proposal, &evidence).unwrap();
         let at = |name: &str| header_first_index(&headers, name).unwrap();
         assert_eq!(rows[0][at("source name")], "chloroplast_pool");
         assert_eq!(rows[0][at("assay name")], "EUJU561");
@@ -11274,6 +11274,23 @@ mod tests {
         assert!(header_first_index(&headers, SC_SAMPLE_TYPE).is_none());
         assert!(header_first_index(&headers, SC_ISOLATION_METHOD).is_none());
         assert!(header_first_index(&headers, SC_CELL_IDENTIFIER).is_none());
+        let fraction = at("comment[fraction identifier]");
+        let technical = at("comment[technical replicate]");
+        rows[0][fraction] = "not available".into();
+        rows[0][technical] = "not available".into();
+        let issues = validate_draft_with_policy(
+            &headers,
+            &rows,
+            &evidence,
+            DataFileValidationPolicy::EnforceSnapshotInventory,
+        );
+        assert!(
+            issues.iter().all(|issue| issue.level != "error"),
+            "{issues:?}"
+        );
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "required_integer_unresolved"));
         let _ = fs::remove_dir_all(root);
     }
 
