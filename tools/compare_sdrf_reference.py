@@ -79,6 +79,8 @@ def compare(reference_path, candidate_path, join_key="comment[data file]"):
         "matched_rows": len(reference.keys() & candidate.keys()),
         "reference_only_rows": sorted(reference.keys() - candidate.keys()),
         "candidate_only_rows": sorted(candidate.keys() - reference.keys()),
+        "reference_only_columns": [name for name in reference_headers if name not in candidate_slots],
+        "candidate_only_columns": [name for name in candidate_headers if name not in reference_slots],
         "shared_columns": len(shared_columns),
         "mismatch_count": len(mismatches),
         "mismatches": mismatches,

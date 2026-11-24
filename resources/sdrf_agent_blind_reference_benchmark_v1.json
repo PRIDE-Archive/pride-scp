@@ -51,7 +51,7 @@
       "id": "pxd061287_deposited_sdrf_denovo",
       "accession": "PXD061287",
       "task": "generate_from_project_evidence",
-      "status": "runner_ready",
+      "status": "executed_partial_fail_closed",
       "reference": {
         "kind": "deposited_author_sdrf",
         "path": "work/PRIDE_SCP_SDRF_REVIEW_ONLY_NOT_READY/PXD061287.sdrf.tsv",
@@ -76,13 +76,28 @@
         "application": "Rust_owned_multi_edit_compile_validate",
         "legacy_one_edit_cap_applies": false
       },
+      "run": {
+        "platform": "Codon A100",
+        "job_id": "41995952",
+        "generator_version": "pride-scp-sdrf-v0.5.5",
+        "harness_version": "pride-scp-scientific-workspace-agent-v1.4.5",
+        "terminal_status": "partial_no_active_scientific_task",
+        "locally_valid": false,
+        "row_linkage": "66/66 rows matched by comment[data file]",
+        "shared_cell_mismatch_count": 726,
+        "mismatching_shared_columns": 11,
+        "missing_candidate_columns": ["characteristics[condition]"],
+        "candidate_only_columns": ["characteristics[sample type]"],
+        "blocking_error": "repository_archive_contents_mapping_unresolved",
+        "interpretation": "The agent generated a safe archive-container scaffold and abstained from inventing row identities. This is a fail-closed execution result, not a successful de novo reconstruction or a release-gate pass."
+      },
       "hidden_from_agent": ["reference.sdrf.tsv", "reference_score.json"],
       "comparison": {
         "join_key": "comment[data file]",
         "normalize": "trim outer whitespace only",
         "report": ["row_recall", "cell_precision", "cell_recall", "unsupported_edits", "abstentions", "structural_validation_result"]
       },
-      "limitation": "This case tests de novo reconstruction from a file-identity skeleton; it is not a release gate until the agent has a generation-capable apply path and a second non-guessable accession."
+      "limitation": "This case tests de novo reconstruction from a file-identity skeleton. The visible project inventory contains generic archive/container files without canonical acquisition mapping, so the agent correctly stops before finalizing row-level SDRF metadata. It is not a release gate and needs a second non-guessable accession with file-content or archive-mapping evidence."
     }
   ]
 }

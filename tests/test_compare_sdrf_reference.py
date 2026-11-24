@@ -29,6 +29,23 @@ class CompareSdrfReference(unittest.TestCase):
         self.assertEqual(result["mismatch_count"], 1)
         self.assertEqual(result["mismatches"][0]["column"], "characteristics[condition]")
 
+    def test_reports_structural_column_differences(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "reference.tsv"
+            candidate = root / "candidate.tsv"
+            for path, headers in (
+                (reference, ["comment[data file]", "characteristics[condition]"]),
+                (candidate, ["comment[data file]"]),
+            ):
+                with path.open("w", newline="", encoding="utf-8") as handle:
+                    writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+                    writer.writerow(headers)
+                    writer.writerow(["one.raw", "normal"][:len(headers)])
+            result = module.compare(reference, candidate)
+        self.assertEqual(result["reference_only_columns"], ["characteristics[condition]"])
+        self.assertEqual(result["candidate_only_columns"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
