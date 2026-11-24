@@ -72,6 +72,18 @@ A lane is not released from the pilot until a frozen multi-accession suite shows
 
 PXD061287 is a smoke test, not sufficient generic evidence, because its condition is guessable from sample-ID prefixes.
 
+The executable multi-accession check is:
+
+```sh
+python3 tools/check_sdrf_agent_release_gate.py
+```
+
+It requires at least two generated accessions and rejects any case with a failed
+local validation, hard validation errors, unmeasured or nonzero unsupported edits,
+incomplete row linkage, duplicate join keys, unresolved blocking findings, or an
+exposed reference. A passing evaluation gate still reports
+`SCIENCE_APPROVED=false` and `SUBMISSION_ALLOWED=false`.
+
 ## Evaluation rule
 
 Frozen GT/reference annotations may score model outputs after a run. They may

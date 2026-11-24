@@ -301,8 +301,16 @@ struct ExplicitRowMapping {
     raw_file: String,
     source_name: String,
     cell_identifier: String,
+    #[serde(default)]
+    organism_part: String,
+    #[serde(default)]
+    disease: String,
+    #[serde(default)]
+    treatment: String,
     biological_replicate: String,
     technical_replicate: String,
+    #[serde(default)]
+    fraction_identifier: String,
     sample_type: String,
     cells_per_well: String,
     label: String,
@@ -6991,6 +6999,7 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
         "characteristics[organism]".to_string(),
         "characteristics[organism part]".to_string(),
         "characteristics[disease]".to_string(),
+        "characteristics[treatment]".to_string(),
         "characteristics[cell type]".to_string(),
         "characteristics[biological replicate]".to_string(),
         "assay name".to_string(),
@@ -7527,12 +7536,31 @@ fn draft_rows_from_explicit_mappings(
         set(
             &mut row,
             "characteristics[organism part]",
-            reserved_or(&proposal.organism_part, "not available"),
+            reserved_or(
+                if mapping.organism_part.trim().is_empty() {
+                    &proposal.organism_part
+                } else {
+                    &mapping.organism_part
+                },
+                "not available",
+            ),
         );
         set(
             &mut row,
             "characteristics[disease]",
-            reserved_or(&proposal.disease, "not available"),
+            reserved_or(
+                if mapping.disease.trim().is_empty() {
+                    &proposal.disease
+                } else {
+                    &mapping.disease
+                },
+                "not available",
+            ),
+        );
+        set(
+            &mut row,
+            "characteristics[treatment]",
+            reserved_or(&mapping.treatment, "not available"),
         );
         set(
             &mut row,
@@ -7573,7 +7601,11 @@ fn draft_rows_from_explicit_mappings(
             "comment[cleavage agent details]",
             reserved_or(&proposal.cleavage_agent_details, "not available"),
         );
-        let fraction_value = proposal.fraction_identifier.trim();
+        let fraction_value = if mapping.fraction_identifier.trim().is_empty() {
+            proposal.fraction_identifier.trim()
+        } else {
+            mapping.fraction_identifier.trim()
+        };
         let fraction_identifier =
             if !fraction_value.is_empty() && fraction_value.chars().all(|c| c.is_ascii_digit()) {
                 fraction_value.to_string()
@@ -8046,6 +8078,20 @@ fn load_explicit_row_mappings(
                 accession,
                 row.raw_file,
                 row.sample_type
+            );
+        }
+        if !row.fraction_identifier.trim().is_empty()
+            && !row
+                .fraction_identifier
+                .trim()
+                .chars()
+                .all(|c| c.is_ascii_digit())
+        {
+            bail!(
+                "explicit row mapping {} RAW {} requires numeric fraction_identifier: {}",
+                accession,
+                row.raw_file,
+                row.fraction_identifier
             );
         }
         let cell_identifier_ok = if single_cell_row {
@@ -10645,9 +10691,9 @@ mod tests {
         fs::write(
             &manifest,
             concat!(
-                "accession\traw_file\tsource_name\tcell_identifier\tbiological_replicate\ttechnical_replicate\tsample_type\tcells_per_well\tlabel\tcarrier_channel\treference_channel\tdesign_source\tdesign_ref\tmapping_key\tmapping_confidence\n",
-                "PXD028040\t2018-08-27_SC02.RAW\tDA_neuron_1\tDA_neuron_1\t1\t1\tsingle cell\t1\tTMT128\tTMT131\tnot applicable\tChoi_design.xlsx\tSheet2:row15\tdate_sc_run_key\thigh\n",
-                "PXD028040\t2018-08-27_SC03_tmt_single_neurons.RAW\tDA_neuron_1\tDA_neuron_1\t1\t2\tsingle cell\t1\tTMT128\tTMT131\tnot applicable\tChoi_design.xlsx\tSheet2:row16\tdate_sc_run_key\thigh\n"
+                "accession\traw_file\tsource_name\tcell_identifier\torganism_part\tdisease\ttreatment\tbiological_replicate\ttechnical_replicate\tfraction_identifier\tsample_type\tcells_per_well\tlabel\tcarrier_channel\treference_channel\tdesign_source\tdesign_ref\tmapping_key\tmapping_confidence\n",
+                "PXD028040\t2018-08-27_SC02.RAW\tDA_neuron_1\tDA_neuron_1\tsubstantia nigra pars compacta\tnormal\tdrug_A\t1\t1\t2\tsingle cell\t1\tTMT128\tTMT131\tnot applicable\tChoi_design.xlsx\tSheet2:row15\tdate_sc_run_key\thigh\n",
+                "PXD028040\t2018-08-27_SC03_tmt_single_neurons.RAW\tDA_neuron_1\tDA_neuron_1\tsubstantia nigra pars compacta\tnormal\tdrug_B\t1\t2\t3\tsingle cell\t1\tTMT128\tTMT131\tnot applicable\tChoi_design.xlsx\tSheet2:row16\tdate_sc_run_key\thigh\n"
             ),
         )
         .unwrap();
@@ -10685,6 +10731,15 @@ mod tests {
         assert_eq!(rows[0][at("characteristics[biological replicate]")], "1");
         assert_eq!(rows[0][at("comment[technical replicate]")], "1");
         assert_eq!(rows[1][at("comment[technical replicate]")], "2");
+        assert_eq!(
+            rows[0][at("characteristics[organism part]")],
+            "substantia nigra pars compacta"
+        );
+        assert_eq!(rows[0][at("characteristics[disease]")], "normal");
+        assert_eq!(rows[0][at("characteristics[treatment]")], "drug_A");
+        assert_eq!(rows[1][at("characteristics[treatment]")], "drug_B");
+        assert_eq!(rows[0][at("comment[fraction identifier]")], "2");
+        assert_eq!(rows[1][at("comment[fraction identifier]")], "3");
         assert_eq!(rows[0][at("comment[label]")], "TMT128");
         assert_eq!(rows[0][at(SC_CARRIER_CHANNEL)], "TMT131");
         let issues = validate_draft(&headers, &rows, &evidence);
