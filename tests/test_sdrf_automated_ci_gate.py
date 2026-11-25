@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
@@ -92,7 +93,34 @@ class AutomatedCiGateTest(unittest.TestCase):
         self.assertIn("duplicate_data_file_rows", result["failures"])
         self.assertIsNone(result["validator"]["returncode"])
 
-    def test_cli_writes_automated_approval_flags(self):
+    def test_launcher_wrapper_writes_flags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            candidate, evidence, _ = self._inputs(root)
+            validator = root / "validator"
+            validator.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            validator.chmod(0o755)
+            output = root / "output"
+            completed = subprocess.run(
+                [
+                    "bash",
+                    str(ROOT / "tools/run_sdrf_automated_ci_gate.sh"),
+                    str(candidate),
+                    str(evidence),
+                    str(output),
+                ],
+                env={**os.environ, "VALIDATOR": str(validator)},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertTrue((output / "automated-ci.json").is_file())
+            self.assertIn(
+                "SUBMISSION_ALLOWED=YES",
+                (output / "SAFETY_FLAGS.txt").read_text(encoding="utf-8"),
+            )
+
         with tempfile.TemporaryDirectory() as directory:
             candidate, evidence, _ = self._inputs(Path(directory))
             flags = Path(directory) / "SAFETY_FLAGS.txt"
