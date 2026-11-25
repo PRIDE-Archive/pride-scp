@@ -96,6 +96,29 @@ def read_tsv(path: Path) -> list[dict[str, str]]:
         return [dict(x) for x in csv.DictReader(fh, delimiter="\t")]
 
 
+def publication_structured_roots(manifest: Path, accession: str) -> list[Path]:
+    """Return accession-scoped tabular publication files for structured mapping.
+
+    Text excerpts remain model evidence. Only the original structured members are
+    passed to the fail-closed row resolver, which already rejects ambiguous joins.
+    """
+    suffixes = {".csv", ".json", ".jsonl", ".tsv", ".xlsx"}
+    target = accession.strip().upper()
+    roots: set[Path] = set()
+    for row in read_tsv(manifest):
+        if row.get("accession", "").strip().upper() != target:
+            continue
+        value = row.get("publication_content_path", "").strip()
+        if not value:
+            continue
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            path = manifest.parent / path
+        if path.is_file() and path.suffix.lower() in suffixes:
+            roots.add(path)
+    return sorted(roots)
+
+
 def detect_validator_runtime(args: argparse.Namespace) -> tuple[str, str]:
     version = (args.validator_version or "").strip()
     runtime_sha = (args.validator_runtime_sha256 or "").strip()
@@ -708,6 +731,7 @@ def run_structured_mapping(
             continue
         matches = sorted({p for p in base.rglob("*") if p.exists() and acc.lower() in str(p).lower()})
         roots.extend(matches[:64])
+    roots.extend(publication_structured_roots(args.publication_manifest, acc))
     cmd = [
         args.python, str(args.mapping_script),
         "--candidate", str(candidate),
@@ -749,6 +773,21 @@ def self_test() -> None:
             w.writeheader(); w.writerow({"accession": "PXD000001", "sha256": "abc", "status": "approved"})
         row = read_tsv(manifest)[0]
         assert row == {"accession": "PXD000001", "sha256": "abc", "status": "approved"}
+        structured = root / "supplement.xlsx"
+        structured.write_text("placeholder", encoding="utf-8")
+        other = root / "other.tsv"
+        other.write_text("placeholder", encoding="utf-8")
+        publication = root / "publication.tsv"
+        with publication.open("w", newline="") as fh:
+            w = csv.DictWriter(
+                fh,
+                fieldnames=["accession", "publication_content_path"],
+                delimiter="\t",
+            )
+            w.writeheader()
+            w.writerow({"accession": "PXD000001", "publication_content_path": str(structured)})
+            w.writerow({"accession": "PXD000002", "publication_content_path": str(other)})
+        assert publication_structured_roots(publication, "PXD000001") == [structured]
     print("sdrf_batch_closure self-test: PASS")
 
 
