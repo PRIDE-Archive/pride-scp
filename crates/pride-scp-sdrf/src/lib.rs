@@ -2706,7 +2706,7 @@ fn structured_text_field_value(
             if label.trim().to_ascii_lowercase() != wanted {
                 continue;
             }
-            let value = value.trim();
+            let value = value.split(" - ").next().unwrap_or(value).trim();
             if value.is_empty() {
                 continue;
             }
@@ -2715,6 +2715,30 @@ fn structured_text_field_value(
                 .entry(key)
                 .or_insert_with(|| (value.to_string(), Vec::new()));
             entry.1.push(item.id.clone());
+        }
+
+        let lower = item.text.to_ascii_lowercase();
+        let marker = format!("- {wanted}:");
+        let mut search_from = 0;
+        while let Some(relative_start) = lower[search_from..].find(&marker) {
+            let start = search_from + relative_start + marker.len();
+            let end = [lower[start..].find(" - "), lower[start..].find("\n-")]
+                .into_iter()
+                .flatten()
+                .min()
+                .map_or(lower.len(), |offset| start + offset);
+            let value = item.text[start..end].trim();
+            if !value.is_empty() {
+                let key = value.to_ascii_lowercase();
+                let entry = values
+                    .entry(key)
+                    .or_insert_with(|| (value.to_string(), Vec::new()));
+                entry.1.push(item.id.clone());
+            }
+            search_from = end.max(start + 1);
+            if search_from >= lower.len() {
+                break;
+            }
         }
     }
     if values.len() != 1 {
@@ -12952,6 +12976,25 @@ mod tests {
         assert_eq!(
             structured_text_field_value(&evidence, "Strain or breed"),
             Some(("Wassilewskija (Ws)".into(), vec!["E0001".into()]))
+        );
+    }
+
+    #[test]
+    fn structured_project_text_fields_parse_compact_metadata_line() {
+        let evidence = vec![EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "project_metadata.txt".into(),
+            text: "Public project metadata: - Treatment: untreated - Fractionation: SDS-PAGE"
+                .into(),
+        }];
+        assert_eq!(
+            structured_text_field_value(&evidence, "Treatment"),
+            Some(("untreated".into(), vec!["E0001".into()]))
+        );
+        assert_eq!(
+            structured_text_field_value(&evidence, "Fractionation"),
+            Some(("SDS-PAGE".into(), vec!["E0001".into()]))
         );
     }
 
