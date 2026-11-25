@@ -7386,6 +7386,16 @@ fn serialized_acquisition_value(value: &str) -> String {
     v.to_string()
 }
 
+fn serialized_enrichment_process_value(value: &str) -> String {
+    let v = value.trim();
+    if v.eq_ignore_ascii_case("phosphopeptide enrichment")
+        || v.eq_ignore_ascii_case("enrichment of phosphorylated protein")
+    {
+        return "NT=enrichment of phosphorylated protein;AC=EFO:0010806".into();
+    }
+    v.to_string()
+}
+
 fn serialized_label_value(value: &str) -> String {
     let v = value.trim();
     if v.eq_ignore_ascii_case("label free") || v.eq_ignore_ascii_case("label-free") {
@@ -7423,6 +7433,7 @@ fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
 fn serialized_field_value(header: &str, value: &str) -> String {
     match header {
         "characteristics[organism]" => serialized_organism_value(value),
+        "characteristics[enrichment process]" => serialized_enrichment_process_value(value),
         "comment[proteomics data acquisition method]" => serialized_acquisition_value(value),
         "comment[label]" => serialized_label_value(value),
         "comment[instrument]" => serialized_instrument_value(value),
@@ -13790,6 +13801,13 @@ mod tests {
         assert_eq!(
             serialized_acquisition_value("data-dependent acquisition"),
             "NT=data-dependent acquisition;AC=PRIDE:0000627"
+        );
+        assert_eq!(
+            serialized_field_value(
+                "characteristics[enrichment process]",
+                "phosphopeptide enrichment"
+            ),
+            "NT=enrichment of phosphorylated protein;AC=EFO:0010806"
         );
         assert_eq!(
             serialized_label_value("label-free"),
