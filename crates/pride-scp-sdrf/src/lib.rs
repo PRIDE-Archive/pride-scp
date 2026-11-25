@@ -2275,6 +2275,19 @@ fn publication_paths_for_accession(manifest: &Path, accession: &str) -> Result<V
     Ok(out.into_iter().collect())
 }
 
+fn publication_path_priority(path: &Path) -> u8 {
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if name.contains("supplement") || name.contains("moesm") {
+        0
+    } else {
+        1
+    }
+}
+
 fn annotation_json_paths(root: &Path, accession: &str) -> Result<Vec<PathBuf>> {
     let dir = root.join(accession);
     if !dir.is_dir() {
@@ -3480,7 +3493,7 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
             .filter(|p| p.is_file())
             .cloned(),
     );
-    manuscript_paths.sort();
+    manuscript_paths.sort_by_key(|path| (publication_path_priority(path), path.clone()));
     manuscript_paths.dedup();
 
     let mut evidence = Vec::new();
@@ -12329,6 +12342,15 @@ mod tests {
         let paths = publication_paths_for_accession(&manifest, "PXD123456").unwrap();
         assert_eq!(paths, vec![text_path]);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn supplementary_publication_paths_are_prioritized() {
+        assert_eq!(publication_path_priority(Path::new("fullTextXML.txt")), 1);
+        assert_eq!(
+            publication_path_priority(Path::new("supplementaryFiles_MOESM5_ESM.txt")),
+            0
+        );
     }
 
     #[test]
