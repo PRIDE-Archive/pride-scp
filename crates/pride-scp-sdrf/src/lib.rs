@@ -7547,6 +7547,22 @@ fn enrich_existing_sdrf_rows(
     let cell_idx = idx(SC_CELL_IDENTIFIER);
     let isolation_idx = idx(SC_ISOLATION_METHOD);
     let cells_idx = idx(SC_CELLS_PER_WELL);
+    let uniformly_missing_scaffold_fields = evidence
+        .metadata_scaffold
+        .values
+        .keys()
+        .filter_map(|field| {
+            let header = metadata_scaffold_header(field)?;
+            let header_idx = idx(header)?;
+            rows.iter()
+                .all(|row| {
+                    row.get(header_idx)
+                        .map(|value| is_missing_cell_value(value))
+                        .unwrap_or(true)
+                })
+                .then(|| field.clone())
+        })
+        .collect::<BTreeSet<_>>();
 
     for row in rows.iter_mut() {
         let assay_from_data = data_idx
@@ -7583,11 +7599,14 @@ fn enrich_existing_sdrf_rows(
             idx("comment[cleavage agent details]"),
             concrete_proposal_value(&proposal.cleavage_agent_details),
         );
-        if identity_skeleton {
+        if identity_skeleton || !uniformly_missing_scaffold_fields.is_empty() {
             for (field, value) in &evidence.metadata_scaffold.values {
                 let Some(header) = metadata_scaffold_header(field) else {
                     continue;
                 };
+                if !identity_skeleton && !uniformly_missing_scaffold_fields.contains(field) {
+                    continue;
+                }
                 set_missing(
                     row,
                     idx(header),
@@ -7599,7 +7618,7 @@ fn enrich_existing_sdrf_rows(
                 );
             }
         }
-        if identity_skeleton {
+        if identity_skeleton || uniformly_missing_scaffold_fields.contains("instrument") {
             let instrument = concrete_proposal_value(&proposal.instrument)
                 .map(|value| serialized_instrument_value(&value));
             set_missing(row, idx("comment[instrument]"), instrument);
