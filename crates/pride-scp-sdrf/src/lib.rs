@@ -3009,16 +3009,22 @@ fn infer_deterministic_metadata_scaffold(
 ) -> DeterministicMetadataScaffold {
     let mut out = DeterministicMetadataScaffold::default();
 
-    if let Some((value, refs)) = structured_project_value(
-        evidence,
-        &["organism.name", "organisms", "species.name", "species"],
-    ) {
+    let organism = structured_text_field_value(evidence, "Organism").or_else(|| {
+        structured_project_value(
+            evidence,
+            &["organism.name", "organisms", "species.name", "species"],
+        )
+    });
+    if let Some((value, refs)) = organism {
         metadata_scaffold_insert(&mut out, "organism", value, refs);
     }
-    if let Some((value, refs)) = structured_project_value(
-        evidence,
-        &["organismparts.name", "organism part", "organismparts"],
-    ) {
+    let organism_part = structured_text_field_value(evidence, "Organism part").or_else(|| {
+        structured_project_value(
+            evidence,
+            &["organismparts.name", "organism part", "organismparts"],
+        )
+    });
+    if let Some((value, refs)) = organism_part {
         metadata_scaffold_insert(&mut out, "organism_part", value, refs);
     }
     for (label, field) in [
@@ -12985,8 +12991,7 @@ mod tests {
             id: "E0001".into(),
             source_kind: "manuscript_text".into(),
             source_label: "project_metadata.txt".into(),
-            text: "Public project metadata: - Treatment: untreated - Fractionation: SDS-PAGE"
-                .into(),
+            text: "Public project metadata: - Organism: Arabidopsis thaliana - Organism part: leaf - Treatment: untreated - Fractionation: SDS-PAGE".into(),
         }];
         assert_eq!(
             structured_text_field_value(&evidence, "Treatment"),
@@ -12995,6 +13000,16 @@ mod tests {
         assert_eq!(
             structured_text_field_value(&evidence, "Fractionation"),
             Some(("SDS-PAGE".into(), vec!["E0001".into()]))
+        );
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold.values.get("organism").map(String::as_str),
+            Some("Arabidopsis thaliana")
+        );
+        assert_eq!(
+            scaffold.values.get("organism_part").map(String::as_str),
+            Some("leaf")
         );
     }
 
