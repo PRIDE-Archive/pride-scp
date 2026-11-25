@@ -3160,19 +3160,22 @@ fn infer_deterministic_metadata_scaffold(
             refs,
         );
     }
-    let organism_part = structured_text_field_value(evidence, "Organism part")
+    let organism_part = publication_packet_field_value(evidence, "organism_part")
+        .or_else(|| structured_text_field_value(evidence, "Organism part"))
         .or_else(|| {
             structured_project_value(
                 evidence,
                 &["organismparts.name", "organism part", "organismparts"],
             )
-        })
-        .or_else(|| publication_packet_field_value(evidence, "organism_part"));
+        });
     if let Some((value, refs)) = organism_part {
         metadata_scaffold_insert(&mut out, "organism_part", value, refs);
     }
     if let Some((value, refs)) = publication_packet_field_value(evidence, "disease") {
         metadata_scaffold_insert(&mut out, "disease", value, refs);
+    }
+    if let Some((value, refs)) = publication_packet_field_value(evidence, "enrichment_process") {
+        metadata_scaffold_insert(&mut out, "enrichment_process", value, refs);
     }
     for (label, field) in [
         ("Strain or breed", "strain_or_breed"),
@@ -6077,6 +6080,7 @@ fn field_existing_header(field: &str) -> Option<&'static str> {
         "organism" => Some("characteristics[organism]"),
         "organism_part" => Some("characteristics[organism part]"),
         "disease" => Some("characteristics[disease]"),
+        "enrichment_process" => Some("characteristics[enrichment process]"),
         "cell_type" => Some("characteristics[cell type]"),
         "sample_type" => Some(SC_SAMPLE_TYPE),
         "single_cell_isolation_method" => Some(SC_ISOLATION_METHOD),
@@ -13364,6 +13368,12 @@ mod tests {
                 source_label: "annotation:PXD000001:sdrf_fields.organism_part".into(),
                 text: "breast".into(),
             },
+            EvidenceItem {
+                id: "E0003".into(),
+                source_kind: "existing_annotation".into(),
+                source_label: "annotation:PXD000001:sdrf_fields.enrichment_process".into(),
+                text: "phosphopeptide enrichment".into(),
+            },
         ];
         let scaffold =
             infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
@@ -13374,6 +13384,13 @@ mod tests {
         assert_eq!(
             scaffold.values.get("organism_part").map(String::as_str),
             Some("breast")
+        );
+        assert_eq!(
+            scaffold
+                .values
+                .get("enrichment_process")
+                .map(String::as_str),
+            Some("phosphopeptide enrichment")
         );
         assert_eq!(
             scaffold.evidence_refs.get("disease"),
