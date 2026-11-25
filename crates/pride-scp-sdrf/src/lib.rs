@@ -2763,6 +2763,31 @@ fn metadata_scaffold_insert(
     scaffold.evidence_refs.insert(field.to_string(), refs);
 }
 
+fn normalize_project_organism(value: String) -> String {
+    let trimmed = value.trim();
+    let Some(open) = trimmed.rfind(" (") else {
+        return trimmed.to_string();
+    };
+    if !trimmed.ends_with(')') {
+        return trimmed.to_string();
+    }
+    let prefix = trimmed[..open].trim();
+    let mut words = prefix.split_whitespace();
+    let Some(genus) = words.next() else {
+        return trimmed.to_string();
+    };
+    let Some(species) = words.next() else {
+        return trimmed.to_string();
+    };
+    if genus.chars().next().is_some_and(char::is_uppercase)
+        && species.chars().next().is_some_and(char::is_lowercase)
+    {
+        prefix.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn manual_picking_evidence(hay: &str) -> bool {
     hay.contains("manual picking")
         || hay.contains("manually dissect")
@@ -3016,7 +3041,12 @@ fn infer_deterministic_metadata_scaffold(
         )
     });
     if let Some((value, refs)) = organism {
-        metadata_scaffold_insert(&mut out, "organism", value, refs);
+        metadata_scaffold_insert(
+            &mut out,
+            "organism",
+            normalize_project_organism(value),
+            refs,
+        );
     }
     let organism_part = structured_text_field_value(evidence, "Organism part").or_else(|| {
         structured_project_value(
@@ -13010,6 +13040,14 @@ mod tests {
         assert_eq!(
             scaffold.values.get("organism_part").map(String::as_str),
             Some("leaf")
+        );
+        assert_eq!(
+            normalize_project_organism("Homo sapiens (human)".into()),
+            "Homo sapiens"
+        );
+        assert_eq!(
+            normalize_project_organism("Arabidopsis thaliana".into()),
+            "Arabidopsis thaliana"
         );
     }
 
