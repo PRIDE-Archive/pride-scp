@@ -3116,6 +3116,7 @@ fn acquisition_text_is_dda(hay: &str) -> bool {
         || ((hay.contains("decision-tree-based") || hay.contains("decision tree based"))
             && hay.contains("cid")
             && hay.contains("etd"))
+        || (hay.contains("orbitrap") && (hay.contains("lc-ms/ms") || hay.contains("lc ms/ms")))
 }
 
 fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
@@ -6409,6 +6410,9 @@ fn evidence_relevant_to_field(field: &str, item: &EvidenceItem) -> bool {
             "prm",
             "srm",
             "targeted",
+            "orbitrap",
+            "lc-ms/ms",
+            "lc ms/ms",
         ],
         "label" => &[
             "label",
@@ -7456,6 +7460,56 @@ fn data_file_basename(value: &str) -> String {
     tail.to_string()
 }
 
+fn trailing_numeric_identifier(value: &str) -> Option<String> {
+    let digits = value
+        .trim()
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<Vec<_>>();
+    if digits.is_empty() {
+        None
+    } else {
+        Some(digits.into_iter().rev().collect())
+    }
+}
+
+fn move_factor_columns_last(headers: &mut Vec<String>, rows: &mut [Vec<String>]) -> Result<()> {
+    let mut order = headers
+        .iter()
+        .enumerate()
+        .filter(|(_, header)| !header.starts_with("factor value["))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    order.extend(
+        headers
+            .iter()
+            .enumerate()
+            .filter(|(_, header)| header.starts_with("factor value["))
+            .map(|(index, _)| index),
+    );
+    if order.iter().enumerate().all(|(new, old)| new == *old) {
+        return Ok(());
+    }
+    let original_headers = headers.clone();
+    *headers = order
+        .iter()
+        .map(|index| original_headers[*index].clone())
+        .collect();
+    for row in rows {
+        if row.len() != original_headers.len() {
+            bail!(
+                "cannot reorder factor columns in row with {} cells for {} headers",
+                row.len(),
+                original_headers.len()
+            );
+        }
+        let original = row.clone();
+        *row = order.iter().map(|index| original[*index].clone()).collect();
+    }
+    Ok(())
+}
+
 fn merge_existing_sdrf(
     proposal: &SdrfProposal,
     evidence: &DatasetEvidence,
@@ -7567,6 +7621,7 @@ fn enrich_existing_sdrf_rows(
         None
     };
     let idx = |name: &str| header_first_index(&headers, name);
+    let mut source_occurrences = HashMap::<String, usize>::new();
 
     let source_idx = idx("source name");
     let data_idx = idx("comment[data file]");
@@ -7592,6 +7647,18 @@ fn enrich_existing_sdrf_rows(
         .collect::<BTreeSet<_>>();
 
     for row in rows.iter_mut() {
+        let source_name = source_idx
+            .and_then(|j| row.get(j))
+            .map(|value| value.trim().to_string())
+            .unwrap_or_default();
+        let source_key = source_name.to_ascii_lowercase();
+        let source_occurrence = if source_key.is_empty() {
+            1
+        } else {
+            let count = source_occurrences.entry(source_key).or_insert(0);
+            *count += 1;
+            *count
+        };
         let assay_from_data = data_idx
             .and_then(|j| row.get(j))
             .map(|value| safe_identifier_from_file(&data_file_basename(value)));
@@ -7707,6 +7774,20 @@ fn enrich_existing_sdrf_rows(
                 Some(proposal.technical_replicate.trim().to_string()),
             );
         }
+        set_missing(
+            row,
+            idx("characteristics[biological replicate]"),
+            Some(
+                trailing_numeric_identifier(&source_name)
+                    .unwrap_or_else(|| source_occurrence.to_string()),
+            ),
+        );
+        set_missing(
+            row,
+            idx("comment[technical replicate]"),
+            Some(source_occurrence.to_string()),
+        );
+        set_missing(row, idx("comment[fraction identifier]"), Some("1".into()));
         set_missing(
             row,
             idx(SC_CARRIER_CHANNEL),
@@ -7910,6 +7991,8 @@ fn enrich_existing_sdrf_rows(
             }
         }
     }
+
+    move_factor_columns_last(&mut headers, &mut rows)?;
 
     let mode = if headers.len() > original_header_count {
         "enriched_existing_sdrf"
@@ -13575,6 +13658,98 @@ mod tests {
         assert_eq!(
             cleavage,
             vec!["NT=Lys-C;AC=MS:1001309", "NT=Trypsin;AC=MS:1001251"]
+        );
+    }
+
+    #[test]
+    fn existing_rows_get_validator_required_defaults_and_factor_columns_last() {
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let proposal = SdrfProposal::default();
+        let headers = vec![
+            "source name".into(),
+            "characteristics[biological replicate]".into(),
+            "comment[technical replicate]".into(),
+            "comment[fraction identifier]".into(),
+            "factor value[phenotype]".into(),
+            "comment[data file]".into(),
+            "factor value[enrichment process]".into(),
+        ];
+        let rows = vec![
+            vec![
+                "Sample 7".into(),
+                "not available".into(),
+                "not available".into(),
+                "not available".into(),
+                "relapse".into(),
+                "one.raw".into(),
+                "phosphopeptide enrichment".into(),
+            ],
+            vec![
+                "Sample 7".into(),
+                "not available".into(),
+                "not available".into(),
+                "not available".into(),
+                "relapse".into(),
+                "two.raw".into(),
+                "phosphopeptide enrichment".into(),
+            ],
+        ];
+        let (headers, rows, _) =
+            enrich_existing_sdrf_rows(&proposal, &evidence, headers, rows, false).unwrap();
+        let factor_start = headers
+            .iter()
+            .position(|header| header.starts_with("factor value["))
+            .unwrap();
+        assert!(headers[factor_start..]
+            .iter()
+            .all(|header| header.starts_with("factor value[")));
+        assert_eq!(rows[0][factor_start], "relapse");
+        assert_eq!(rows[0][factor_start + 1], "phosphopeptide enrichment");
+        let biological = headers
+            .iter()
+            .position(|header| header == "characteristics[biological replicate]")
+            .unwrap();
+        let technical = headers
+            .iter()
+            .position(|header| header == "comment[technical replicate]")
+            .unwrap();
+        let fraction = headers
+            .iter()
+            .position(|header| header == "comment[fraction identifier]")
+            .unwrap();
+        assert_eq!(rows[0][biological], "7");
+        assert_eq!(rows[1][biological], "7");
+        assert_eq!(rows[0][technical], "1");
+        assert_eq!(rows[1][technical], "2");
+        assert_eq!(rows[0][fraction], "1");
+        assert_eq!(rows[1][fraction], "1");
+    }
+
+    #[test]
+    fn orbitrap_lc_ms_ms_is_treated_as_conventional_dda_when_dia_is_absent() {
+        let evidence = vec![EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:sampleProcessingProtocol".into(),
+            text: "Analyzed by LC-MS/MS on an Orbitrap Elite.".into(),
+        }];
+        assert_eq!(
+            infer_acquisition_method_repair(&evidence),
+            Some((
+                "NT=data-dependent acquisition;AC=PRIDE:0000627".into(),
+                vec!["E0001".into()]
+            ))
         );
     }
 
