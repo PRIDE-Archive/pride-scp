@@ -1,0 +1,66 @@
+# SDRF science approval and submission gate
+
+Structural validity is not scientific approval. An agent run may produce a locally
+valid SDRF while still remaining `SCIENCE_APPROVED=NO` and
+`SUBMISSION_ALLOWED=NO`.
+
+## Review sequence
+
+1. Generate a comparison with `tools/compare_sdrf_reference.py` when an evaluation
+   reference is available. The reference is evaluation-only and must remain hidden
+   from the agent.
+2. Build the field review packet:
+
+   ```bash
+   python tools/build_sdrf_field_review.py comparison.json \
+     --accession PXD008012 \
+     --candidate PXD008012.sdrf.tsv \
+     --reference evaluation-reference.sdrf.tsv \
+     --output PXD008012.field-review.json
+   ```
+
+3. Review each field against public evidence. Narrative publication evidence can
+   support study-level facts, but row-level values need a source-to-RAW mapping.
+   Record the evidence-manifest SHA and reviewer decision.
+4. Run the SDRF validator and record zero validation errors, unsupported edits,
+   candidate-only rows, and duplicate join keys.
+5. Create a tab-separated approval manifest with one row per accession. Required
+   columns are:
+
+   ```text
+   accession
+   candidate_path
+   candidate_sha256
+   review_status
+   science_approved
+   submission_allowed
+   reviewer
+   reviewed_at
+   evidence_reviewed
+   evidence_manifest_path
+   evidence_manifest_sha256
+   validation_errors
+   unsupported_edits
+   candidate_only_rows
+   duplicate_join_keys
+   ```
+
+6. Check the explicit approval manifest before freezing a release:
+
+   ```bash
+   python tools/check_sdrf_approval_manifest.py approval.tsv
+   ```
+
+   This command passes only when a reviewer explicitly records approval and all
+   mechanical checks are zero. It never changes an SDRF or infers approval.
+7. Only after that check passes should the existing exact-hash release freezer and
+   upstream PR workflow be used.
+
+## V24 PXD008012 status
+
+The V24 candidate has 141 matched rows and zero local validation errors. The
+field-review packet records 4,112 evaluation mismatches across 32 shared fields.
+The largest review targets are disease, phenotype, cell line, material type,
+individual, enrichment process, biological replicate, and technical processing
+fields. The candidate remains fail-closed until those values have evidence-backed
+review and an explicit reviewer approval manifest.
