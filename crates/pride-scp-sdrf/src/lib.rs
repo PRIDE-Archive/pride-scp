@@ -8148,6 +8148,44 @@ fn raw_inventory_aliases(raw_files: &[RawFile]) -> BTreeSet<String> {
         .collect()
 }
 
+fn resolve_explicit_raw_file<'a>(value: &str, raw_files: &'a [RawFile]) -> Result<&'a RawFile> {
+    let requested = data_file_basename(value).to_ascii_lowercase();
+    let exact: Vec<&RawFile> = raw_files
+        .iter()
+        .filter(|file| data_file_basename(&file.file_name).to_ascii_lowercase() == requested)
+        .collect();
+    if exact.len() == 1 {
+        return Ok(exact[0]);
+    }
+    if exact.len() > 1 {
+        bail!(
+            "explicit row mapping RAW is duplicated in the snapshot: {}",
+            value
+        );
+    }
+
+    let requested_aliases = normalized_data_file_aliases(value);
+    let candidates: Vec<&RawFile> = raw_files
+        .iter()
+        .filter(|file| {
+            normalized_data_file_aliases(&file.file_name)
+                .iter()
+                .any(|alias| requested_aliases.contains(alias))
+        })
+        .collect();
+    match candidates.as_slice() {
+        [file] => Ok(file),
+        [] => bail!(
+            "explicit row mapping RAW file is absent from the snapshot: {}",
+            value
+        ),
+        _ => bail!(
+            "explicit row mapping RAW alias is ambiguous in the snapshot: {}",
+            value
+        ),
+    }
+}
+
 fn load_explicit_row_mappings(
     path: &Path,
     accession: &str,
@@ -8157,10 +8195,6 @@ fn load_explicit_row_mappings(
         .delimiter(b'\t')
         .from_path(path)
         .with_context(|| format!("read explicit row-mapping manifest {}", path.display()))?;
-    let raw_inventory: BTreeSet<String> = raw_files
-        .iter()
-        .map(|f| f.file_name.trim().to_ascii_lowercase())
-        .collect();
     let cell_id = Regex::new(r"^[A-Za-z0-9_.-]+$").unwrap();
     let mut out = Vec::new();
     let mut seen_raw = BTreeSet::new();
@@ -8177,14 +8211,15 @@ fn load_explicit_row_mappings(
             continue;
         }
         row.accession = row_accession;
+        let snapshot_file =
+            resolve_explicit_raw_file(&row.raw_file, raw_files).with_context(|| {
+                format!(
+                    "resolve explicit row mapping {} RAW file in snapshot: {}",
+                    accession, row.raw_file
+                )
+            })?;
+        row.raw_file = snapshot_file.file_name.clone();
         let raw_key = row.raw_file.trim().to_ascii_lowercase();
-        if !raw_inventory.contains(&raw_key) {
-            bail!(
-                "explicit row mapping {} references RAW file absent from snapshot: {}",
-                accession,
-                row.raw_file
-            );
-        }
         if !seen_raw.insert(raw_key) {
             bail!(
                 "explicit row mapping {} assigns more than one row to RAW {}",
@@ -11077,6 +11112,62 @@ mod tests {
         )
         .unwrap();
         assert!(load_explicit_row_mappings(&manifest, "PXD028040", &raw_files).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn explicit_manifest_resolves_one_archive_path_alias() {
+        let raw_files = vec![RawFile {
+            file_name: "sample.RAW.tar.gz".into(),
+            file_uri: "ftp://example/sample.RAW.tar.gz".into(),
+            category: "RAW".into(),
+        }];
+        let root = tmp();
+        fs::create_dir_all(&root).unwrap();
+        let manifest = root.join("mapping.tsv");
+        fs::write(
+            &manifest,
+            concat!(
+                "accession\traw_file\tsource_name\tcell_identifier\tbiological_replicate\ttechnical_replicate\tsample_type\tcells_per_well\tlabel\tcarrier_channel\treference_channel\tdesign_source\tdesign_ref\tmapping_key\tmapping_confidence\n",
+                "PXD000001\thttps://example/SAMPLE.RAW\tcontrol\tnot applicable\tnot applicable\t1\tnot available\tnot applicable\tnot available\tnot applicable\tnot applicable\tdesign.tsv\trow1\texact_raw_name\thigh\n"
+            ),
+        )
+        .unwrap();
+        let mappings = load_explicit_row_mappings(&manifest, "PXD000001", &raw_files).unwrap();
+        assert_eq!(mappings.len(), 1);
+        assert_eq!(mappings[0].raw_file, "sample.RAW.tar.gz");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn explicit_manifest_rejects_ambiguous_archive_alias() {
+        let raw_files = vec![
+            RawFile {
+                file_name: "sample.RAW.tar.gz".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            },
+            RawFile {
+                file_name: "sample.RAW.zip".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            },
+        ];
+        let root = tmp();
+        fs::create_dir_all(&root).unwrap();
+        let manifest = root.join("mapping.tsv");
+        fs::write(
+            &manifest,
+            concat!(
+                "accession\traw_file\tsource_name\tcell_identifier\tbiological_replicate\ttechnical_replicate\tsample_type\tcells_per_well\tlabel\tcarrier_channel\treference_channel\tdesign_source\tdesign_ref\tmapping_key\tmapping_confidence\n",
+                "PXD000001\tsample.RAW\tcontrol\tnot applicable\tnot applicable\t1\tnot available\tnot applicable\tnot available\tnot applicable\tnot applicable\tdesign.tsv\trow1\texact_raw_name\thigh\n"
+            ),
+        )
+        .unwrap();
+        let err = load_explicit_row_mappings(&manifest, "PXD000001", &raw_files)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("resolve explicit row mapping"), "{err}");
         let _ = fs::remove_dir_all(root);
     }
 
