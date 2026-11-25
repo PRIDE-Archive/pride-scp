@@ -3236,16 +3236,28 @@ fn infer_deterministic_metadata_scaffold(
         }
     }
 
-    let trypsin_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
-        hay.contains("trypsin")
+    let sequential_cleavage_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
+        hay.contains("lys-c") && hay.contains("trypsin")
     });
-    if !trypsin_refs.is_empty() {
+    if !sequential_cleavage_refs.is_empty() {
         metadata_scaffold_insert(
             &mut out,
             "cleavage_agent_details",
-            "trypsin".into(),
-            trypsin_refs,
+            "Lys-C;trypsin".into(),
+            sequential_cleavage_refs,
         );
+    } else {
+        let trypsin_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
+            hay.contains("trypsin")
+        });
+        if !trypsin_refs.is_empty() {
+            metadata_scaffold_insert(
+                &mut out,
+                "cleavage_agent_details",
+                "trypsin".into(),
+                trypsin_refs,
+            );
+        }
     }
 
     let mut isolation_set = false;
@@ -7382,11 +7394,26 @@ fn serialized_label_value(value: &str) -> String {
 }
 
 fn serialized_cleavage_agent_value(value: &str) -> String {
+    serialized_cleavage_agent_values(value)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| value.trim().to_string())
+}
+
+fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
     let v = value.trim();
-    if v.eq_ignore_ascii_case("trypsin") {
-        return "NT=Trypsin;AC=MS:1001251".into();
+    let lower = v.to_ascii_lowercase();
+    let mut values = Vec::new();
+    if lower.contains("lys-c") {
+        values.push("NT=Lys-C;AC=MS:1001309".into());
     }
-    v.to_string()
+    if lower.contains("trypsin") {
+        values.push("NT=Trypsin;AC=MS:1001251".into());
+    }
+    if values.is_empty() && !v.is_empty() {
+        values.push(v.to_string());
+    }
+    values
 }
 
 fn serialized_field_value(header: &str, value: &str) -> String {
@@ -7594,16 +7621,14 @@ fn enrich_existing_sdrf_rows(
             idx("comment[label]"),
             concrete_proposal_value(&proposal.label),
         );
-        set_missing(
-            row,
-            idx("comment[cleavage agent details]"),
-            concrete_proposal_value(&proposal.cleavage_agent_details),
-        );
         if identity_skeleton || !uniformly_missing_scaffold_fields.is_empty() {
             for (field, value) in &evidence.metadata_scaffold.values {
                 let Some(header) = metadata_scaffold_header(field) else {
                     continue;
                 };
+                if field == "cleavage_agent_details" {
+                    continue;
+                }
                 if !identity_skeleton && !uniformly_missing_scaffold_fields.contains(field) {
                     continue;
                 }
@@ -7616,6 +7641,41 @@ fn enrich_existing_sdrf_rows(
                         value.clone()
                     }),
                 );
+            }
+        }
+        let scaffold_cleavage = if identity_skeleton
+            || uniformly_missing_scaffold_fields.contains("cleavage_agent_details")
+        {
+            evidence
+                .metadata_scaffold
+                .values
+                .get("cleavage_agent_details")
+                .cloned()
+        } else {
+            None
+        };
+        let cleavage_source =
+            scaffold_cleavage.or_else(|| concrete_proposal_value(&proposal.cleavage_agent_details));
+        let cleavage_values = cleavage_source
+            .as_deref()
+            .map(serialized_cleavage_agent_values)
+            .unwrap_or_default();
+        if !cleavage_values.is_empty() {
+            let mut cleavage_index = 0;
+            for (header_index, header) in headers.iter().enumerate() {
+                if header != "comment[cleavage agent details]"
+                    || cleavage_index >= cleavage_values.len()
+                {
+                    continue;
+                }
+                if row
+                    .get(header_index)
+                    .map(|value| is_missing_cell_value(value))
+                    .unwrap_or(true)
+                {
+                    row[header_index] = cleavage_values[cleavage_index].clone();
+                }
+                cleavage_index += 1;
             }
         }
         if identity_skeleton || uniformly_missing_scaffold_fields.contains("instrument") {
@@ -13455,6 +13515,66 @@ mod tests {
         assert_eq!(
             publication_packet_field_value(&evidence, "organism_part").map(|(value, _)| value),
             Some("breast".into())
+        );
+    }
+
+    #[test]
+    fn sequential_cleavage_evidence_populates_duplicate_sdrf_columns() {
+        let items = vec![EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:sampleProcessingProtocol".into(),
+            text: "Proteins were extracted and digested with Lys-C/trypsin.".into(),
+        }];
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&items, &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold
+                .values
+                .get("cleavage_agent_details")
+                .map(String::as_str),
+            Some("Lys-C;trypsin")
+        );
+
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: scaffold,
+            evidence: items,
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let proposal = SdrfProposal {
+            cleavage_agent_details: "not available".into(),
+            ..Default::default()
+        };
+        let headers = vec![
+            "source name".into(),
+            "comment[data file]".into(),
+            "comment[cleavage agent details]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
+        let rows = vec![vec![
+            "sample_1".into(),
+            "sample_1.raw".into(),
+            "not available".into(),
+            "not available".into(),
+        ]];
+        let (headers, rows, _) =
+            enrich_existing_sdrf_rows(&proposal, &evidence, headers, rows, false).unwrap();
+        let cleavage = headers
+            .iter()
+            .enumerate()
+            .filter(|(_, header)| *header == "comment[cleavage agent details]")
+            .map(|(index, _)| rows[0][index].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            cleavage,
+            vec!["NT=Lys-C;AC=MS:1001309", "NT=Trypsin;AC=MS:1001251"]
         );
     }
 
