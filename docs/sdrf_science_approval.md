@@ -41,8 +41,17 @@ tools/run_sdrf_automated_ci_gate.sh \
 ```
 
 It writes `output/automated-ci.json` and replaces `output/SAFETY_FLAGS.txt` with
-flags derived from the real validator result. Set `VALIDATOR` or pass a fourth
-argument for the RAW inventory when the package has one.
+flags derived from the real validator result. Pass a fourth argument for the RAW
+inventory when the package has one.
+
+For Codon, use the container adapter so the host launcher can reach the
+validator bundled in the job image:
+
+```bash
+VALIDATOR=tools/run_sdrf_container_validator.sh \
+SDRF_VALIDATOR_SIF=/path/to/pride-scp-jcode.sif \
+tools/run_sdrf_automated_ci_gate.sh ...
+```
 
 ## Review sequence
 
