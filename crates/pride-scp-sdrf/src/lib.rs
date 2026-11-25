@@ -944,11 +944,21 @@ fn relevant_sdrf_metadata_path(path: &str) -> bool {
         "species",
         "tissue",
         "organism part",
+        "organism_part",
         "disease",
         "cell type",
         "celltype",
+        "cell_type",
+        "cell line",
+        "cell_line",
         "sample type",
         "sampletype",
+        "sample_type",
+        "material type",
+        "material_type",
+        "enrichment process",
+        "enrichment_process",
+        "phenotype",
         "instrument",
         "acquisition",
         "quant",
@@ -2813,6 +2823,36 @@ fn structured_text_field_value(
     Some((value, refs))
 }
 
+fn publication_packet_field_value(
+    evidence: &[EvidenceItem],
+    field: &str,
+) -> Option<(String, Vec<String>)> {
+    let marker = format!("sdrf_fields.{field}");
+    let mut values = BTreeMap::<String, (String, Vec<String>)>::new();
+    for item in evidence {
+        if item.source_kind != "existing_annotation"
+            || !item.source_label.to_ascii_lowercase().contains(&marker)
+        {
+            continue;
+        }
+        let value = item.text.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let entry = values
+            .entry(value.to_ascii_lowercase())
+            .or_insert_with(|| (value.to_string(), Vec::new()));
+        entry.1.push(item.id.clone());
+    }
+    if values.len() != 1 {
+        return None;
+    }
+    let (_, (value, mut refs)) = values.into_iter().next()?;
+    refs.sort();
+    refs.dedup();
+    Some((value, refs))
+}
+
 fn metadata_scaffold_insert(
     scaffold: &mut DeterministicMetadataScaffold,
     field: &str,
@@ -3120,14 +3160,19 @@ fn infer_deterministic_metadata_scaffold(
             refs,
         );
     }
-    let organism_part = structured_text_field_value(evidence, "Organism part").or_else(|| {
-        structured_project_value(
-            evidence,
-            &["organismparts.name", "organism part", "organismparts"],
-        )
-    });
+    let organism_part = structured_text_field_value(evidence, "Organism part")
+        .or_else(|| {
+            structured_project_value(
+                evidence,
+                &["organismparts.name", "organism part", "organismparts"],
+            )
+        })
+        .or_else(|| publication_packet_field_value(evidence, "organism_part"));
     if let Some((value, refs)) = organism_part {
         metadata_scaffold_insert(&mut out, "organism_part", value, refs);
+    }
+    if let Some((value, refs)) = publication_packet_field_value(evidence, "disease") {
+        metadata_scaffold_insert(&mut out, "disease", value, refs);
     }
     for (label, field) in [
         ("Strain or breed", "strain_or_breed"),
@@ -11960,6 +12005,13 @@ mod tests {
         assert!(!relevant_sdrf_metadata_path("fileCategory.value"));
         assert!(relevant_sdrf_metadata_path("organisms[0].name"));
         assert!(relevant_sdrf_metadata_path("instruments[0].name"));
+        assert!(relevant_sdrf_metadata_path("sdrf_fields.disease[0].value"));
+        assert!(relevant_sdrf_metadata_path(
+            "sdrf_fields.organism_part[0].value"
+        ));
+        assert!(relevant_sdrf_metadata_path(
+            "sdrf_fields.phenotype[0].value"
+        ));
     }
 
     #[test]
@@ -13273,6 +13325,38 @@ mod tests {
         );
         assert_eq!(
             scaffold.evidence_refs.get("organism_part"),
+            Some(&vec!["E0001".to_string()])
+        );
+    }
+
+    #[test]
+    fn publication_crosswalk_project_claims_enter_metadata_scaffold() {
+        let evidence = vec![
+            EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "existing_annotation".into(),
+                source_label: "annotation:PXD000001:sdrf_fields.disease".into(),
+                text: "triple-negative breast cancer".into(),
+            },
+            EvidenceItem {
+                id: "E0002".into(),
+                source_kind: "existing_annotation".into(),
+                source_label: "annotation:PXD000001:sdrf_fields.organism_part".into(),
+                text: "breast".into(),
+            },
+        ];
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold.values.get("disease").map(String::as_str),
+            Some("triple-negative breast cancer")
+        );
+        assert_eq!(
+            scaffold.values.get("organism_part").map(String::as_str),
+            Some("breast")
+        );
+        assert_eq!(
+            scaffold.evidence_refs.get("disease"),
             Some(&vec!["E0001".to_string()])
         );
     }
