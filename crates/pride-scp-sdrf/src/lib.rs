@@ -3069,9 +3069,18 @@ fn infer_isolation_template_gap(evidence: &[EvidenceItem]) -> Option<TemplateCom
     None
 }
 
+fn acquisition_text_is_dda(hay: &str) -> bool {
+    hay.contains("data-dependent")
+        || hay.contains("data dependent")
+        || hay.contains(" dda ")
+        || ((hay.contains("decision-tree-based") || hay.contains("decision tree based"))
+            && hay.contains("cid")
+            && hay.contains("etd"))
+}
+
 fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
     let dda_refs = refs_for_predicate(evidence, "proteomics_data_acquisition_method", |hay| {
-        hay.contains("data-dependent") || hay.contains("data dependent") || hay.contains(" dda ")
+        acquisition_text_is_dda(hay)
     });
     let dia_refs = refs_for_predicate(evidence, "proteomics_data_acquisition_method", |hay| {
         hay.contains("data-independent")
@@ -3152,7 +3161,7 @@ fn infer_deterministic_metadata_scaffold(
     }
 
     let dda_refs = refs_for_predicate(evidence, "proteomics_data_acquisition_method", |hay| {
-        hay.contains("data-dependent") || hay.contains("data dependent") || hay.contains(" dda ")
+        acquisition_text_is_dda(hay)
     });
     if !dda_refs.is_empty() {
         metadata_scaffold_insert(
@@ -6306,6 +6315,10 @@ fn evidence_relevant_to_field(field: &str, item: &EvidenceItem) -> bool {
             "acquisition",
             "data-dependent",
             "data dependent",
+            "decision-tree-based",
+            "decision tree based",
+            "ion trap cid",
+            "etd fragmentation",
             "dda",
             "data-independent",
             "data independent",
@@ -12769,6 +12782,30 @@ mod tests {
         assert_eq!(design.wrapped_acquisition_files, 1);
         assert_eq!(design.generic_archive_files, 0);
         assert!(design.relation_evidence_refs.contains(&"E0001".to_string()));
+    }
+
+    #[test]
+    fn deterministic_scaffold_recognizes_decision_tree_cid_etd_as_dda() {
+        let evidence = vec![EvidenceItem {
+            id: "E_DDA".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "manuscript:methods".into(),
+            text: "Peptides were selected for subsequent decision-tree-based ion trap CID or ETD fragmentation.".into(),
+        }];
+
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
+
+        assert_eq!(
+            scaffold.values.get("proteomics_data_acquisition_method"),
+            Some(&"NT=data-dependent acquisition;AC=PRIDE:0000627".to_string())
+        );
+        assert_eq!(
+            scaffold
+                .evidence_refs
+                .get("proteomics_data_acquisition_method"),
+            Some(&vec!["E_DDA".to_string()])
+        );
     }
 
     #[test]
