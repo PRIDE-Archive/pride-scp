@@ -4,6 +4,37 @@ Structural validity is not scientific approval. An agent run may produce a local
 valid SDRF while still remaining `SCIENCE_APPROVED=NO` and
 `SUBMISSION_ALLOWED=NO`.
 
+This repository supports two release policies:
+
+- `human_review`: the explicit approval manifest below, with a named reviewer.
+- `automated_ci`: the upstream validator is the approval authority. Use
+  `tools/check_sdrf_automated_ci_gate.py` with the same `parse_sdrf` command used
+  by `sdrf-annotated-datasets`. A zero exit status, exact RAW row closure, and a
+  pinned evidence manifest produce `machine_approved`, `science_approved`, and
+  `submission_allowed` as `true` in the gate report.
+
+The automated policy does not compare against a hidden SDRF reference. It permits
+warnings and `not available` values when upstream CI accepts them. Hidden reference
+comparison remains evaluation-only.
+
+Example:
+
+```bash
+python tools/check_sdrf_automated_ci_gate.py \
+  PXD008012.sdrf.tsv evidence/PXD008012.evidence.json \
+  --validator parse_sdrf \
+  --validator-arg validate-sdrf \
+  --validator-arg=--sdrf_file \
+  --validator-arg='{candidate}' \
+  --validator-arg=--use_ols_cache_only \
+  --output PXD008012.automated-ci.json
+```
+
+The current agent launcher still writes `SCIENCE_APPROVED=NO` and
+`SUBMISSION_ALLOWED=NO` before this gate runs. A production launcher must run the
+automated gate after generation and write the gate result instead of those fixed
+values.
+
 ## Review sequence
 
 1. Generate a comparison with `tools/compare_sdrf_reference.py` when an evaluation
