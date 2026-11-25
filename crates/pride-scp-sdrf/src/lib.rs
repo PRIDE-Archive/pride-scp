@@ -2689,6 +2689,43 @@ fn structured_project_value(
     None
 }
 
+fn structured_text_field_value(
+    evidence: &[EvidenceItem],
+    field_label: &str,
+) -> Option<(String, Vec<String>)> {
+    let wanted = field_label.trim().to_ascii_lowercase();
+    let mut values = BTreeMap::<String, (String, Vec<String>)>::new();
+    for item in evidence {
+        for line in item.text.lines() {
+            let Some(rest) = line.trim().strip_prefix('-') else {
+                continue;
+            };
+            let Some((label, value)) = rest.trim().split_once(':') else {
+                continue;
+            };
+            if label.trim().to_ascii_lowercase() != wanted {
+                continue;
+            }
+            let value = value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            let key = value.to_ascii_lowercase();
+            let entry = values
+                .entry(key)
+                .or_insert_with(|| (value.to_string(), Vec::new()));
+            entry.1.push(item.id.clone());
+        }
+    }
+    if values.len() != 1 {
+        return None;
+    }
+    let (_, (value, mut refs)) = values.into_iter().next()?;
+    refs.sort();
+    refs.dedup();
+    Some((value, refs))
+}
+
 fn metadata_scaffold_insert(
     scaffold: &mut DeterministicMetadataScaffold,
     field: &str,
@@ -2959,6 +2996,16 @@ fn infer_deterministic_metadata_scaffold(
         &["organismparts.name", "organism part", "organismparts"],
     ) {
         metadata_scaffold_insert(&mut out, "organism_part", value, refs);
+    }
+    for (label, field) in [
+        ("Strain or breed", "strain_or_breed"),
+        ("Growth condition", "growth_condition"),
+        ("Treatment", "treatment"),
+        ("Fractionation", "fractionation_method"),
+    ] {
+        if let Some((value, refs)) = structured_text_field_value(evidence, label) {
+            metadata_scaffold_insert(&mut out, field, value, refs);
+        }
     }
     if let Some((value, refs)) =
         structured_project_value(evidence, &["instrument.name", "instruments", "instrument"])
@@ -3296,14 +3343,13 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         );
     }
 
-    // Preservation-first reuse is safe only when the candidate SDRF represents the
-    // complete repository RAW inventory in both directions. A parseable/usable SDRF
-    // may be a historical or partial subset (for example, 39 mapped files while the
-    // current repository exposes 326 RAW files), so usability alone must not activate
-    // the locked existing-SDRF path.
-    let resolved_repository_sdrf = resolved_sdrf
-        .as_ref()
-        .filter(|p| existing_sdrf_has_bidirectional_repository_coverage(p, &raw_files));
+    // A user-supplied resolved SDRF may be a strict repository subset. Preserve its
+    // visible row/file identities instead of inventing rows for every repository RAW.
+    // The snapshot SDRF remains eligible only when it covers the full inventory.
+    let resolved_repository_sdrf = resolved_sdrf.as_ref().filter(|p| {
+        existing_sdrf_has_bidirectional_repository_coverage(p, &raw_files)
+            || existing_sdrf_is_strict_repository_subset(p, &raw_files)
+    });
     let existing_sdrf = match resolved_repository_sdrf {
         // An identity-only candidate is visible input, not a deposited reference.
         // Preserve its protected row identity while still excluding the snapshot
@@ -7072,6 +7118,24 @@ fn concrete_proposal_value(value: &str) -> Option<String> {
     (!v.is_empty() && !internal).then(|| v.to_string())
 }
 
+fn metadata_scaffold_header(field: &str) -> Option<&'static str> {
+    match field {
+        "organism" => Some("characteristics[organism]"),
+        "organism_part" => Some("characteristics[organism part]"),
+        "disease" => Some("characteristics[disease]"),
+        "treatment" => Some("characteristics[treatment]"),
+        "cell_type" => Some("characteristics[cell type]"),
+        "strain_or_breed" => Some("characteristics[strain or breed]"),
+        "growth_condition" => Some("characteristics[growth condition]"),
+        "fractionation_method" => Some("comment[fractionation method]"),
+        "proteomics_data_acquisition_method" => Some("comment[proteomics data acquisition method]"),
+        "label" => Some("comment[label]"),
+        "instrument" => Some("comment[instrument]"),
+        "cleavage_agent_details" => Some("comment[cleavage agent details]"),
+        _ => None,
+    }
+}
+
 fn serialized_instrument_value(value: &str) -> String {
     let v = value.trim();
     if v.eq_ignore_ascii_case("NT=quadrupole orbitrap astral instrument;AC=MS:1003771") {
@@ -7262,6 +7326,14 @@ fn enrich_existing_sdrf_rows(
             idx("comment[cleavage agent details]"),
             concrete_proposal_value(&proposal.cleavage_agent_details),
         );
+        if identity_skeleton {
+            for (field, value) in &evidence.metadata_scaffold.values {
+                let Some(header) = metadata_scaffold_header(field) else {
+                    continue;
+                };
+                set_missing(row, idx(header), Some(value.clone()));
+            }
+        }
         if identity_skeleton {
             let instrument = concrete_proposal_value(&proposal.instrument)
                 .map(|value| serialized_instrument_value(&value));
@@ -12854,6 +12926,32 @@ mod tests {
         assert_eq!(
             scaffold.evidence_refs.get("organism_part"),
             Some(&vec!["E0001".to_string()])
+        );
+    }
+
+    #[test]
+    fn structured_project_text_fields_require_one_consensus_value() {
+        let evidence = vec![
+            EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "project_metadata.txt".into(),
+                text: "- Treatment: untreated\n- Strain or breed: Wassilewskija (Ws)".into(),
+            },
+            EvidenceItem {
+                id: "E0002".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:sampleProcessingProtocol".into(),
+                text: "- Treatment: untreated".into(),
+            },
+        ];
+        assert_eq!(
+            structured_text_field_value(&evidence, "Treatment"),
+            Some(("untreated".into(), vec!["E0001".into(), "E0002".into()]))
+        );
+        assert_eq!(
+            structured_text_field_value(&evidence, "Strain or breed"),
+            Some(("Wassilewskija (Ws)".into(), vec!["E0001".into()]))
         );
     }
 
