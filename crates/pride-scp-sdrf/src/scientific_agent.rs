@@ -1319,8 +1319,13 @@ fn build_scientific_tasks(
     evidence: &DatasetEvidence,
     issues: &[ValidationIssue],
 ) -> Vec<ScientificTask> {
+    let errors = issues
+        .iter()
+        .filter(|issue| issue.level == "error")
+        .cloned()
+        .collect::<Vec<_>>();
     let mut tasks = Vec::new();
-    if !issues.is_empty() {
+    if !errors.is_empty() {
         tasks.push(ScientificTask {
             id: "task:study_structure".into(),
             concept_type: "study_structure".into(),
@@ -1350,7 +1355,7 @@ fn build_scientific_tasks(
         });
     }
     tasks.extend(
-        cluster_validator_repair_tasks(issues)
+        cluster_validator_repair_tasks(&errors)
             .into_iter()
             .filter_map(|task| {
                 let concept_type = concept_for_repair_field(&task.field)?.to_string();
@@ -18752,6 +18757,22 @@ mod tests {
             .iter()
             .any(|task| task.id == "readiness:auto:cell_line"));
         assert!(tasks.iter().all(|task| task.task_source == "readiness"));
+    }
+
+    #[test]
+    fn warning_only_validation_does_not_create_study_structure_task() {
+        let evidence = evidence_with(Vec::new(), vec!["runA.raw"]);
+        let issues = vec![ValidationIssue {
+            level: "warning".into(),
+            code: "metadata_warning".into(),
+            row: 1,
+            column: "comment[instrument]".into(),
+            message: "metadata remains unresolved".into(),
+        }];
+
+        let tasks = build_scientific_tasks(&evidence, &issues);
+
+        assert!(tasks.is_empty());
     }
 
     #[test]
