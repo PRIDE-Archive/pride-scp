@@ -2244,6 +2244,7 @@ fn publication_paths_for_accession(manifest: &Path, accession: &str) -> Result<V
     let acc_idx = idx("accession");
     let content_idx = idx("publication_content_path");
     let text_idx = idx("publication_content_text_path");
+    let manifest_dir = manifest.parent().unwrap_or_else(|| Path::new("."));
     let mut out = BTreeSet::new();
     for rec in reader.records() {
         let rec = rec?;
@@ -2261,6 +2262,11 @@ fn publication_paths_for_accession(manifest: &Path, accession: &str) -> Result<V
                 continue;
             }
             let p = PathBuf::from(raw);
+            let p = if p.is_absolute() {
+                p
+            } else {
+                manifest_dir.join(p)
+            };
             if p.is_file() {
                 out.insert(p);
             }
@@ -12302,6 +12308,24 @@ mod tests {
             ),
         )
         .unwrap();
+        let paths = publication_paths_for_accession(&manifest, "PXD123456").unwrap();
+        assert_eq!(paths, vec![text_path]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn publication_manifest_resolves_relative_text_paths_beside_manifest() {
+        let root = tmp();
+        fs::create_dir_all(root.join("publication_evidence")).unwrap();
+        let text_path = root.join("publication_evidence").join("paper.txt");
+        fs::write(&text_path, "supplementary sample mapping").unwrap();
+        let manifest = root.join("manifest.tsv");
+        fs::write(
+            &manifest,
+            "accession\tpublication_content_text_path\nPXD123456\tpublication_evidence/paper.txt\n",
+        )
+        .unwrap();
+
         let paths = publication_paths_for_accession(&manifest, "PXD123456").unwrap();
         assert_eq!(paths, vec![text_path]);
         let _ = fs::remove_dir_all(root);
