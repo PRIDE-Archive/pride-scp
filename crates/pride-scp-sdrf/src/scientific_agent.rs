@@ -1255,6 +1255,26 @@ fn task_relevance_score(field: &str, item: &EvidenceItem) -> usize {
             "dda",
             "dia",
         ],
+        "cell_line" => &["cell line", "hela", "mcf-7", "mcf7", "pd x", "xenograft"],
+        "biological_replicate" => &["biological replicate", "replicate", "replicates"],
+        "sample_preparation" => &[
+            "sample preparation",
+            "protein extraction",
+            "proteins were extracted",
+            "digested",
+            "lysis",
+        ],
+        "cleavage_agent" => &["trypsin", "lys-c", "lys c", "cleavage"],
+        "labeling" => &[
+            "label-free",
+            "label free",
+            "tmt",
+            "tandem mass tag",
+            "label",
+        ],
+        "instrument" => &["orbitrap", "mass spectrometer", "instrument"],
+        "organism_part" => &["organism part", "tissue", "breast", "cell culture"],
+        "cell_type" => &["cell type", "epithelial", "fibroblast", "lymphocyte"],
         "organism" => &[
             "homo sapiens",
             "mus musculus",
@@ -1490,6 +1510,100 @@ fn load_readiness_tasks(
         });
     }
     Ok(tasks)
+}
+
+const AUTOMATIC_READINESS_FIELDS: &[(&str, &str, &str)] = &[
+    (
+        "acquisition_mode",
+        "proteomics_data_acquisition_method",
+        "comment[proteomics data acquisition method]",
+    ),
+    ("cell_line", "cell_line", "characteristics[cell line]"),
+    (
+        "biological_replicate",
+        "biological_replicate",
+        "characteristics[biological replicate]",
+    ),
+    (
+        "sample_preparation",
+        "sample_preparation",
+        "comment[sample preparation batch]",
+    ),
+    (
+        "cleavage_agent",
+        "cleavage_agent_details",
+        "comment[cleavage agent details]",
+    ),
+    ("labeling", "label", "comment[label]"),
+    ("instrument", "instrument", "comment[instrument]"),
+    (
+        "organism_part",
+        "organism_part",
+        "characteristics[organism part]",
+    ),
+    ("cell_type", "cell_type", "characteristics[cell type]"),
+    ("individual", "individual", "characteristics[individual]"),
+];
+
+fn automatic_readiness_tasks(
+    evidence: &DatasetEvidence,
+    compiled: &CompiledWorkspace,
+) -> Vec<ScientificTask> {
+    let header_index = compiled
+        .headers
+        .iter()
+        .enumerate()
+        .map(|(index, header)| (header.as_str(), index))
+        .collect::<BTreeMap<_, _>>();
+    AUTOMATIC_READINESS_FIELDS
+        .iter()
+        .filter_map(|(concept, field, header)| {
+            let index = *header_index.get(header)?;
+            let unresolved = compiled.rows.iter().any(|row| {
+                row.get(index)
+                    .map(|value| matches!(value.trim(), "" | "not available"))
+                    .unwrap_or(true)
+            });
+            if !unresolved {
+                return None;
+            }
+            let evidence_candidates = task_evidence_candidates(
+                evidence,
+                concept,
+                SCIENTIFIC_AGENT_TASK_EVIDENCE_LIMIT,
+            );
+            if evidence_candidates.is_empty() {
+                return None;
+            }
+            Some(ScientificTask {
+                id: format!("readiness:auto:{concept}"),
+                concept_type: (*concept).into(),
+                sdrf_field: (*field).into(),
+                status: "open".into(),
+                task_source: "readiness".into(),
+                completion_mode: "outer_readiness".into(),
+                error_codes: vec!["scientific_missing_evidence_enrichment".into()],
+                error_count: 1,
+                representative_rows: Vec::new(),
+                representative_messages: vec![format!(
+                    "baseline is valid but {header} remains unresolved; search trusted publication and supplement evidence before deciding"
+                )],
+                objective: format!(
+                    "Enrich {field} from trusted publication or supplement evidence without changing protected RAW identity or broadcasting row-scoped facts. If evidence is insufficient, record an unresolved observation rather than guessing."
+                ),
+                evidence_candidates,
+                evidence_reads: Vec::new(),
+                decision_required: false,
+                search_blocked: false,
+                evidence_actions_since_edit: 0,
+                material_edits: 0,
+                consecutive_no_progress_edits: 0,
+                structural_escalation_deferrals: 0,
+                attempts: 0,
+                notes: String::new(),
+            })
+        })
+        .collect()
 }
 
 fn merge_readiness_tasks(state: &mut ScientificWorkspaceState, tasks: Vec<ScientificTask>) {
@@ -11084,7 +11198,8 @@ async fn run_one_scientific_agent(
     let baseline_errors = baseline_cycle.validation_errors;
     trace.validation_history.push(baseline_cycle);
     refresh_scientific_tasks(&evidence, &mut state, &baseline.issues);
-    let readiness_tasks = load_readiness_tasks(&evidence, accession)?;
+    let mut readiness_tasks = load_readiness_tasks(&evidence, accession)?;
+    readiness_tasks.extend(automatic_readiness_tasks(&evidence, &baseline));
     merge_readiness_tasks(&mut state, readiness_tasks);
     trace.states[0] = state.clone();
     fs::write(
@@ -18600,6 +18715,43 @@ mod tests {
             assert!(concepts.contains(&concept));
             assert_eq!(concept_to_sdrf_field(concept), None);
         }
+    }
+
+    #[test]
+    fn valid_baseline_schedules_evidence_backed_enrichment_tasks() {
+        let evidence = evidence_with(
+            vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "publication_methods".into(),
+                source_label: "paper methods".into(),
+                text: "The MCF-7 cell line was analyzed by data-dependent acquisition on an Orbitrap instrument.".into(),
+            }],
+            vec!["runA.raw"],
+        );
+        let compiled = CompiledWorkspace {
+            proposal: SdrfProposal::default(),
+            headers: vec![
+                "comment[proteomics data acquisition method]".into(),
+                "characteristics[cell line]".into(),
+            ],
+            rows: vec![vec!["not available".into(), "not available".into()]],
+            generation_mode: "enriched_existing_sdrf".into(),
+            issues: Vec::new(),
+            deterministic_repairs: Vec::new(),
+            adjudications: Vec::new(),
+            fingerprint: String::new(),
+        };
+
+        let tasks = automatic_readiness_tasks(&evidence, &compiled);
+
+        assert!(tasks.iter().any(|task| {
+            task.id == "readiness:auto:acquisition_mode"
+                && task.sdrf_field == "proteomics_data_acquisition_method"
+        }));
+        assert!(tasks
+            .iter()
+            .any(|task| task.id == "readiness:auto:cell_line"));
+        assert!(tasks.iter().all(|task| task.task_source == "readiness"));
     }
 
     #[test]
