@@ -8003,6 +8003,29 @@ fn enrich_existing_sdrf_rows(
         }
     }
 
+    // Existing SDRFs are preserved, but known ontology-backed fields still need
+    // canonical OLS forms. Do this after enrichment so it also covers values
+    // that were already present and therefore skipped by `set_missing`.
+    for (header_index, header) in headers.iter().enumerate() {
+        let canonicalize = matches!(
+            header.as_str(),
+            "characteristics[organism]"
+                | "characteristics[enrichment process]"
+                | "comment[proteomics data acquisition method]"
+                | "comment[label]"
+                | "comment[instrument]"
+                | "comment[cleavage agent details]"
+        );
+        if !canonicalize {
+            continue;
+        }
+        for row in rows.iter_mut() {
+            if let Some(value) = row.get_mut(header_index) {
+                *value = serialized_field_value(header, value);
+            }
+        }
+    }
+
     move_factor_columns_last(&mut headers, &mut rows)?;
 
     let mode = if headers.len() > original_header_count {
@@ -13692,6 +13715,7 @@ mod tests {
             "characteristics[biological replicate]".into(),
             "comment[technical replicate]".into(),
             "comment[fraction identifier]".into(),
+            "characteristics[enrichment process]".into(),
             "factor value[phenotype]".into(),
             "comment[data file]".into(),
             "factor value[enrichment process]".into(),
@@ -13702,6 +13726,7 @@ mod tests {
                 "not available".into(),
                 "not available".into(),
                 "not available".into(),
+                "phosphopeptide enrichment".into(),
                 "relapse".into(),
                 "one.raw".into(),
                 "phosphopeptide enrichment".into(),
@@ -13711,6 +13736,7 @@ mod tests {
                 "not available".into(),
                 "not available".into(),
                 "not available".into(),
+                "phosphopeptide enrichment".into(),
                 "relapse".into(),
                 "two.raw".into(),
                 "phosphopeptide enrichment".into(),
@@ -13727,6 +13753,14 @@ mod tests {
             .all(|header| header.starts_with("factor value[")));
         assert_eq!(rows[0][factor_start], "relapse");
         assert_eq!(rows[0][factor_start + 1], "phosphopeptide enrichment");
+        let enrichment = headers
+            .iter()
+            .position(|header| header == "characteristics[enrichment process]")
+            .unwrap();
+        assert_eq!(
+            rows[0][enrichment],
+            "NT=enrichment of phosphorylated protein;AC=EFO:0010806"
+        );
         let biological = headers
             .iter()
             .position(|header| header == "characteristics[biological replicate]")

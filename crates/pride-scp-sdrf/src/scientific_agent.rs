@@ -15235,10 +15235,7 @@ mod tests {
             .iter()
             .find(|row| row[at("comment[data file]")] == "singlecell_fallback.raw")
             .unwrap();
-        assert_eq!(
-            fallback[at("characteristics[organism]")],
-            "Homo sapiens (human)"
-        );
+        assert_eq!(fallback[at("characteristics[organism]")], "Homo sapiens");
         assert_eq!(fallback[at(SC_CELL_IDENTIFIER)], "run_2");
         assert_eq!(fallback[at(SC_ISOLATION_METHOD)], "FACS");
 
