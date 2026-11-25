@@ -8534,7 +8534,7 @@ fn harden_factor_acquisition_project_baseline(
         .iter()
         .filter(|claim| {
             claim.concept_type == "acquisition_mode"
-                && matches!(claim.status.as_str(), "supported" | "hypothesis")
+                && claim.status == "supported"
                 && !claim.value.trim().is_empty()
         })
         .collect::<Vec<_>>();
@@ -18420,6 +18420,37 @@ mod tests {
             .contains_key("proteomics_data_acquisition_method"));
         assert!(issues.iter().any(|issue| issue.code
             == "scientific_agent_factor_acquisition_semantic_fidelity_baseline_mask"));
+    }
+
+    #[test]
+    fn hypothesis_cannot_mask_deterministic_acquisition_baseline() {
+        let mut proposal = SdrfProposal::default();
+        proposal.proteomics_data_acquisition_method = "Data-dependent acquisition".into();
+        proposal.evidence_refs.insert(
+            "proteomics_data_acquisition_method".into(),
+            vec!["E0001".into()],
+        );
+        let state = ScientificWorkspaceState {
+            harness_version: SCIENTIFIC_AGENT_FACTOR_SEMANTIC_FIDELITY_HARDENED_VERSION.into(),
+            claims: vec![ScientificClaim {
+                concept_type: "acquisition_mode".into(),
+                value: "single-shot ion trap fragmentation".into(),
+                scope: "project".into(),
+                branch_id: "project".into(),
+                status: "hypothesis".into(),
+                evidence_refs: vec!["E0001".into()],
+                confidence: "high".into(),
+                reason: "model observation".into(),
+            }],
+            ..Default::default()
+        };
+        let mut issues = Vec::new();
+        harden_factor_acquisition_project_baseline(&mut proposal, &state, &mut issues);
+        assert_eq!(
+            proposal.proteomics_data_acquisition_method,
+            "Data-dependent acquisition"
+        );
+        assert!(issues.is_empty());
     }
 
     #[test]
