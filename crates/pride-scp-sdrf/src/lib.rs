@@ -3613,6 +3613,26 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         }
 
         annotation_sources.push(path.display().to_string());
+        if let Some(fields) = value.get("sdrf_fields").and_then(Value::as_object) {
+            for (field, field_value) in fields {
+                let Some(text) = field_value.as_str() else {
+                    continue;
+                };
+                push_evidence(
+                    &mut evidence,
+                    "existing_annotation",
+                    format!(
+                        "annotation:{}:sdrf_fields.{field}",
+                        path.file_name()
+                            .and_then(|x| x.to_str())
+                            .unwrap_or("annotation.json")
+                    ),
+                    text,
+                    pre_manuscript_max_items,
+                    pre_manuscript_max_chars,
+                );
+            }
+        }
         add_json_evidence(
             &mut evidence,
             "existing_annotation",
@@ -13358,6 +13378,47 @@ mod tests {
         assert_eq!(
             scaffold.evidence_refs.get("disease"),
             Some(&vec!["E0001".to_string()])
+        );
+    }
+
+    #[test]
+    fn publication_crosswalk_fields_are_prioritized_during_json_ingestion() {
+        let packet = serde_json::json!({
+            "claim_provenance": {
+                "disease": [{"value": "triple-negative breast cancer"}]
+            },
+            "sdrf_fields": {
+                "disease": "triple-negative breast cancer",
+                "organism_part": "breast"
+            }
+        });
+        let mut evidence = Vec::new();
+        for (field, value) in packet["sdrf_fields"].as_object().unwrap() {
+            push_evidence(
+                &mut evidence,
+                "existing_annotation",
+                format!("annotation:packet.json:sdrf_fields.{field}"),
+                value.as_str().unwrap(),
+                2,
+                1_000,
+            );
+        }
+        add_json_evidence(
+            &mut evidence,
+            "existing_annotation",
+            "annotation:packet.json",
+            &packet,
+            2,
+            1_000,
+        );
+
+        assert_eq!(
+            publication_packet_field_value(&evidence, "disease").map(|(value, _)| value),
+            Some("triple-negative breast cancer".into())
+        );
+        assert_eq!(
+            publication_packet_field_value(&evidence, "organism_part").map(|(value, _)| value),
+            Some("breast".into())
         );
     }
 
