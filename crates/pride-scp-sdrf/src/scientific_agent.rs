@@ -9618,7 +9618,7 @@ fn fuse_trusted_partial_sdrf_rows(
     // names, and sanitizes empty-control biological identity without changing
     // explicit deposited channel/sample values.
     let (union_headers, mut fused_rows, _) =
-        enrich_existing_sdrf_rows(proposal, evidence, union_headers, fused_rows)?;
+        enrich_existing_sdrf_rows(proposal, evidence, union_headers, fused_rows, false)?;
 
     let data_idx = unique_named_header_index_for_trusted_partial_sdrf(
         &union_headers,

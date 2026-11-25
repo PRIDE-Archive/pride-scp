@@ -2651,6 +2651,7 @@ fn structured_project_value(
     evidence: &[EvidenceItem],
     label_terms: &[&str],
 ) -> Option<(String, Vec<String>)> {
+    let mut candidates = BTreeMap::<String, (String, Vec<String>)>::new();
     for item in evidence {
         if item.source_kind != "pride_project" {
             continue;
@@ -2684,9 +2685,52 @@ fn structured_project_value(
         {
             continue;
         }
-        return Some((value.to_string(), vec![item.id.clone()]));
+        let key = value.to_ascii_lowercase();
+        let entry = candidates
+            .entry(key)
+            .or_insert_with(|| (value.to_string(), Vec::new()));
+        if !entry.1.contains(&item.id) {
+            entry.1.push(item.id.clone());
+        }
     }
-    None
+    if candidates.is_empty() {
+        return None;
+    }
+
+    // PRIDE may expose both a generic cell-culture value and a specific tissue
+    // value for the same project. The generic value describes preparation, not
+    // organism part. Prefer the single explicit tissue value, but remain
+    // fail-closed when multiple specific parts are present.
+    if label_terms.iter().any(|term| *term == "organismparts.name") {
+        let specific = candidates
+            .values()
+            .filter(|(value, _)| !generic_organism_part_value(value))
+            .collect::<Vec<_>>();
+        if specific.len() == 1 {
+            let (value, mut refs) = specific[0].clone();
+            refs.sort();
+            refs.dedup();
+            return Some((value, refs));
+        }
+        if specific.len() > 1 {
+            return None;
+        }
+    }
+
+    if candidates.len() != 1 {
+        return None;
+    }
+    let (_, (value, mut refs)) = candidates.into_iter().next()?;
+    refs.sort();
+    refs.dedup();
+    Some((value, refs))
+}
+
+fn generic_organism_part_value(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "cell culture" | "cell line" | "cell suspension" | "cell lysate"
+    )
 }
 
 fn structured_text_field_value(
@@ -7201,7 +7245,58 @@ fn serialized_instrument_value(value: &str) -> String {
     if v.eq_ignore_ascii_case("NT=quadrupole orbitrap astral instrument;AC=MS:1003771") {
         return "NT=quadrupole orbitrap astral;AC=MS:1003771".into();
     }
+    if v.eq_ignore_ascii_case("LTQ Orbitrap Elite") || v.eq_ignore_ascii_case("Orbitrap Elite") {
+        return "NT=Orbitrap Elite;AC=MS:1001910".into();
+    }
     v.to_string()
+}
+
+fn serialized_organism_value(value: &str) -> String {
+    let v = value.trim();
+    canonical_reserved_alias(v)
+        .map(str::to_string)
+        .unwrap_or_else(|| normalize_project_organism(v.to_string()))
+}
+
+fn serialized_acquisition_value(value: &str) -> String {
+    let v = value.trim();
+    if v.eq_ignore_ascii_case("data-dependent acquisition") {
+        return "NT=data-dependent acquisition;AC=PRIDE:0000627".into();
+    }
+    if v.eq_ignore_ascii_case("data-independent acquisition") {
+        return "Data-independent acquisition".into();
+    }
+    v.to_string()
+}
+
+fn serialized_label_value(value: &str) -> String {
+    let v = value.trim();
+    if v.eq_ignore_ascii_case("label free") || v.eq_ignore_ascii_case("label-free") {
+        return "NT=label free sample;AC=MS:1002038".into();
+    }
+    if v.eq_ignore_ascii_case("label free sample") {
+        return "NT=label free sample;AC=MS:1002038".into();
+    }
+    v.to_string()
+}
+
+fn serialized_cleavage_agent_value(value: &str) -> String {
+    let v = value.trim();
+    if v.eq_ignore_ascii_case("trypsin") {
+        return "NT=Trypsin;AC=MS:1001251".into();
+    }
+    v.to_string()
+}
+
+fn serialized_field_value(header: &str, value: &str) -> String {
+    match header {
+        "characteristics[organism]" => serialized_organism_value(value),
+        "comment[proteomics data acquisition method]" => serialized_acquisition_value(value),
+        "comment[label]" => serialized_label_value(value),
+        "comment[instrument]" => serialized_instrument_value(value),
+        "comment[cleavage agent details]" => serialized_cleavage_agent_value(value),
+        _ => value.trim().to_string(),
+    }
 }
 
 fn append_header(headers: &mut Vec<String>, rows: &mut [Vec<String>], name: &str) -> usize {
@@ -7242,7 +7337,7 @@ fn merge_existing_sdrf(
     if rows.is_empty() {
         bail!("existing SDRF has no data rows: {}", path.display());
     }
-    enrich_existing_sdrf_rows(proposal, evidence, headers, rows)
+    enrich_existing_sdrf_rows(proposal, evidence, headers, rows, true)
 }
 
 fn enrich_existing_sdrf_rows(
@@ -7250,6 +7345,7 @@ fn enrich_existing_sdrf_rows(
     evidence: &DatasetEvidence,
     mut headers: Vec<String>,
     mut rows: Vec<Vec<String>>,
+    canonicalize_identity_scaffold: bool,
 ) -> Result<(Vec<String>, Vec<Vec<String>>, String)> {
     if rows.is_empty() {
         bail!("existing SDRF normalization requires at least one data row");
@@ -7391,7 +7487,15 @@ fn enrich_existing_sdrf_rows(
                 let Some(header) = metadata_scaffold_header(field) else {
                     continue;
                 };
-                set_missing(row, idx(header), Some(value.clone()));
+                set_missing(
+                    row,
+                    idx(header),
+                    Some(if canonicalize_identity_scaffold {
+                        serialized_field_value(header, value)
+                    } else {
+                        value.clone()
+                    }),
+                );
             }
         }
         if identity_skeleton {
@@ -7677,7 +7781,7 @@ fn draft_rows_from_explicit_mappings(
         set(
             &mut row,
             "characteristics[organism]",
-            reserved_or(&proposal.organism, "not available"),
+            serialized_organism_value(&reserved_or(&proposal.organism, "not available")),
         );
         set(
             &mut row,
@@ -7731,12 +7835,16 @@ fn draft_rows_from_explicit_mappings(
         set(
             &mut row,
             "comment[proteomics data acquisition method]",
-            reserved_or(
+            serialized_acquisition_value(&reserved_or(
                 &proposal.proteomics_data_acquisition_method,
                 "not available",
-            ),
+            )),
         );
-        set(&mut row, "comment[label]", mapping.label.clone());
+        set(
+            &mut row,
+            "comment[label]",
+            serialized_label_value(&mapping.label),
+        );
         set(
             &mut row,
             "comment[instrument]",
@@ -7745,7 +7853,10 @@ fn draft_rows_from_explicit_mappings(
         set(
             &mut row,
             "comment[cleavage agent details]",
-            reserved_or(&proposal.cleavage_agent_details, "not available"),
+            serialized_cleavage_agent_value(&reserved_or(
+                &proposal.cleavage_agent_details,
+                "not available",
+            )),
         );
         let fraction_value = if mapping.fraction_identifier.trim().is_empty() {
             proposal.fraction_identifier.trim()
@@ -7922,7 +8033,7 @@ fn draft_rows_with_explicit_mappings(
         set(
             &mut row,
             "characteristics[organism]",
-            reserved_or(&proposal.organism, "not available"),
+            serialized_organism_value(&reserved_or(&proposal.organism, "not available")),
         );
         set(
             &mut row,
@@ -7953,15 +8064,15 @@ fn draft_rows_with_explicit_mappings(
         set(
             &mut row,
             "comment[proteomics data acquisition method]",
-            reserved_or(
+            serialized_acquisition_value(&reserved_or(
                 &proposal.proteomics_data_acquisition_method,
                 "not available",
-            ),
+            )),
         );
         set(
             &mut row,
             "comment[label]",
-            reserved_or(&proposal.label, "not available"),
+            serialized_label_value(&reserved_or(&proposal.label, "not available")),
         );
         set(
             &mut row,
@@ -7971,7 +8082,10 @@ fn draft_rows_with_explicit_mappings(
         set(
             &mut row,
             "comment[cleavage agent details]",
-            reserved_or(&proposal.cleavage_agent_details, "not available"),
+            serialized_cleavage_agent_value(&reserved_or(
+                &proposal.cleavage_agent_details,
+                "not available",
+            )),
         );
         let fraction_value = proposal.fraction_identifier.trim();
         let fraction_identifier =
@@ -13077,6 +13191,58 @@ mod tests {
         assert_eq!(
             scaffold.evidence_refs.get("organism_part"),
             Some(&vec!["E0001".to_string()])
+        );
+    }
+
+    #[test]
+    fn structured_project_organism_part_prefers_specific_tissue_over_cell_culture() {
+        let evidence = vec![
+            EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organismParts[0].name".into(),
+                text: "Cell culture".into(),
+            },
+            EvidenceItem {
+                id: "E0002".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organismParts[1].name".into(),
+                text: "Breast".into(),
+            },
+        ];
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold.values.get("organism_part").map(String::as_str),
+            Some("Breast")
+        );
+        assert_eq!(
+            scaffold.evidence_refs.get("organism_part"),
+            Some(&vec!["E0002".to_string()])
+        );
+    }
+
+    #[test]
+    fn generated_rows_use_canonical_common_sdrf_terms() {
+        assert_eq!(
+            serialized_organism_value("Homo sapiens (human)"),
+            "Homo sapiens"
+        );
+        assert_eq!(
+            serialized_acquisition_value("data-dependent acquisition"),
+            "NT=data-dependent acquisition;AC=PRIDE:0000627"
+        );
+        assert_eq!(
+            serialized_label_value("label-free"),
+            "NT=label free sample;AC=MS:1002038"
+        );
+        assert_eq!(
+            serialized_cleavage_agent_value("trypsin"),
+            "NT=Trypsin;AC=MS:1001251"
+        );
+        assert_eq!(
+            serialized_instrument_value("LTQ Orbitrap Elite"),
+            "NT=Orbitrap Elite;AC=MS:1001910"
         );
     }
 
