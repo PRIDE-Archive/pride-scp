@@ -6550,6 +6550,12 @@ fn obviously_invalid_field_value(field: &str, value: &str) -> bool {
             "nanopots",
             "droplet microfluid",
             "acoustic droplet",
+            "tdisco",
+            "evdisco",
+            "capillary microsampling",
+            "capillary-based micromanipulation",
+            "patch-clamp-guided microaspiration",
+            "microwell-chip single-cell transfer",
         ]
         .iter()
         .any(|x| v.contains(x));
@@ -7341,12 +7347,6 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
         "characteristics[treatment]".to_string(),
         "characteristics[cell type]".to_string(),
         "characteristics[biological replicate]".to_string(),
-        SC_SAMPLE_TYPE.to_string(),
-        SC_ISOLATION_METHOD.to_string(),
-        SC_CELL_IDENTIFIER.to_string(),
-        SC_INDIVIDUAL.to_string(),
-        SC_PREP_BATCH.to_string(),
-        SC_CELLS_PER_WELL.to_string(),
         "assay name".to_string(),
         "technology type".to_string(),
         "comment[proteomics data acquisition method]".to_string(),
@@ -7361,6 +7361,12 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
         h.push("comment[file uri]".to_string());
     }
     h.extend([
+        SC_SAMPLE_TYPE.to_string(),
+        SC_ISOLATION_METHOD.to_string(),
+        SC_CELL_IDENTIFIER.to_string(),
+        SC_INDIVIDUAL.to_string(),
+        SC_PREP_BATCH.to_string(),
+        SC_CELLS_PER_WELL.to_string(),
         SC_CARRIER_CHANNEL.to_string(),
         SC_REFERENCE_CHANNEL.to_string(),
         "comment[sdrf version]".to_string(),
@@ -7578,53 +7584,6 @@ fn move_factor_columns_last(headers: &mut Vec<String>, rows: &mut [Vec<String>])
         if row.len() != original_headers.len() {
             bail!(
                 "cannot reorder factor columns in row with {} cells for {} headers",
-                row.len(),
-                original_headers.len()
-            );
-        }
-        let original = row.clone();
-        *row = order.iter().map(|index| original[*index].clone()).collect();
-    }
-    Ok(())
-}
-
-fn move_characteristics_before_assay(
-    headers: &mut Vec<String>,
-    rows: &mut [Vec<String>],
-) -> Result<()> {
-    let mut order = headers
-        .iter()
-        .enumerate()
-        .map(|(index, header)| {
-            let rank = if header == "source name" {
-                0
-            } else if header.starts_with("characteristics[") {
-                1
-            } else if header == "assay name" {
-                2
-            } else {
-                3
-            };
-            (rank, index)
-        })
-        .collect::<Vec<_>>();
-    order.sort_by_key(|(rank, index)| (*rank, *index));
-    let order = order
-        .into_iter()
-        .map(|(_, index)| index)
-        .collect::<Vec<_>>();
-    if order.iter().enumerate().all(|(new, old)| new == *old) {
-        return Ok(());
-    }
-    let original_headers = headers.clone();
-    *headers = order
-        .iter()
-        .map(|index| original_headers[*index].clone())
-        .collect();
-    for row in rows {
-        if row.len() != original_headers.len() {
-            bail!(
-                "cannot reorder characteristics columns in row with {} cells for {} headers",
                 row.len(),
                 original_headers.len()
             );
@@ -8069,6 +8028,18 @@ fn enrich_existing_sdrf_rows(
             || current_cells_per_well == "0"
             || current_source_name.contains("blank");
         if empty_control {
+            if let Some(j) = sample_type_idx {
+                row[j] = "empty".into();
+            }
+            if let Some(j) = cells_idx {
+                row[j] = "0".into();
+            }
+            if let Some(j) = isolation_idx {
+                row[j] = "not applicable".into();
+            }
+            if let Some(j) = cell_idx {
+                row[j] = "empty".into();
+            }
             for header in [
                 SC_INDIVIDUAL,
                 "characteristics[cell type]",
@@ -8140,7 +8111,6 @@ fn enrich_existing_sdrf_rows(
         }
     }
 
-    move_characteristics_before_assay(&mut headers, &mut rows)?;
     move_factor_columns_last(&mut headers, &mut rows)?;
 
     let mode = if headers.len() > original_header_count {
@@ -11433,12 +11403,12 @@ mod tests {
     }
 
     #[test]
-    fn generated_headers_put_all_characteristics_before_assay_name() {
+    fn generated_headers_keep_single_cell_columns_after_assay_name() {
         let headers = headers_for(&SdrfProposal::default(), false);
         let assay = headers.iter().position(|h| h == "assay name").unwrap();
         assert!(headers[assay + 1..]
             .iter()
-            .all(|header| !header.starts_with("characteristics[")));
+            .any(|header| header == SC_SAMPLE_TYPE));
     }
 
     #[test]
@@ -11511,6 +11481,28 @@ mod tests {
         assert_eq!(rows[0][at(SC_ISOLATION_METHOD)], "not applicable");
         assert_eq!(rows[0][at(SC_CARRIER_CHANNEL)], "not applicable");
         assert_eq!(rows[0][at(SC_REFERENCE_CHANNEL)], "not applicable");
+        let issues = validate_draft(&headers, &rows, &evidence);
+        assert!(
+            issues
+                .iter()
+                .all(|issue| issue.code != "empty_control_has_concrete_biological_identity"),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn unsupported_isolation_values_remain_source_faithful() {
+        for value in [
+            "tDISCO",
+            "evDISCO",
+            "capillary microsampling",
+            "patch-clamp-guided microaspiration",
+        ] {
+            assert!(!obviously_invalid_field_value(
+                "single_cell_isolation_method",
+                value
+            ));
+        }
     }
 
     #[test]
