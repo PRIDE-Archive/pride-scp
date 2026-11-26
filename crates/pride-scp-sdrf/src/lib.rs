@@ -6174,11 +6174,13 @@ fn cleavage_value_is_likely_lysis_reagent(value: &str) -> bool {
 fn evidence_supports_top_down_without_enzymatic_cleavage(evidence: &[EvidenceItem]) -> bool {
     evidence.iter().any(|item| {
         let hay = evidence_hay(item);
-        hay.contains("top-down")
+        (hay.contains("top-down")
             && (hay.contains("formic acid")
                 || hay.contains("on-capillary")
                 || hay.contains("no enzymatic cleavage")
-                || (hay.contains("intact") && hay.contains("lysis")))
+                || (hay.contains("intact") && hay.contains("lysis"))))
+            || (hay.contains("formic acid")
+                && (hay.contains("lyse") || hay.contains("lysis") || hay.contains("on-capillary")))
     })
 }
 
@@ -7713,6 +7715,9 @@ fn serialized_label_value(value: &str) -> String {
     if v.eq_ignore_ascii_case("label free sample") {
         return "NT=label free sample;AC=MS:1002038".into();
     }
+    if v.eq_ignore_ascii_case("unlabeled") || v.eq_ignore_ascii_case("unlabelled") {
+        return "NT=label free sample;AC=MS:1002038".into();
+    }
     v.to_string()
 }
 
@@ -7992,6 +7997,8 @@ fn enrich_existing_sdrf_rows(
         .map(|f| (f.file_name.clone(), f.file_uri.clone()))
         .collect();
     let include_uri = raw_uri.values().any(|x| !x.is_empty());
+    let evidence_no_enzymatic_cleavage =
+        evidence_supports_top_down_without_enzymatic_cleavage(&evidence.evidence);
     let uri_idx = if include_uri {
         Some(append_header(&mut headers, &mut rows, "comment[file uri]"))
     } else {
@@ -8117,8 +8124,9 @@ fn enrich_existing_sdrf_rows(
         } else {
             None
         };
-        let cleavage_source =
-            scaffold_cleavage.or_else(|| concrete_proposal_value(&proposal.cleavage_agent_details));
+        let cleavage_source = scaffold_cleavage
+            .or_else(|| concrete_proposal_value(&proposal.cleavage_agent_details))
+            .or_else(|| evidence_no_enzymatic_cleavage.then(|| "not applicable".to_string()));
         let cleavage_values = cleavage_source
             .as_deref()
             .map(serialized_cleavage_agent_values)
@@ -8407,6 +8415,7 @@ fn enrich_existing_sdrf_rows(
         let canonicalize = matches!(
             header.as_str(),
             "characteristics[organism]"
+                | "characteristics[organism part]"
                 | "characteristics[enrichment process]"
                 | "comment[proteomics data acquisition method]"
                 | "comment[label]"
@@ -14385,6 +14394,58 @@ mod tests {
     }
 
     #[test]
+    fn existing_rows_use_evidence_backed_top_down_and_canonical_cell_terms() {
+        let evidence_items = vec![EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "publication".into(),
+            source_label: "project:sampleProcessingProtocol".into(),
+            text: "Intact cells were sandwiched between plugs of 75% formic acid to lyse cells on the capillary for top-down proteomics.".into(),
+        }];
+        let evidence = DatasetEvidence {
+            accession: "PXD000002".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: evidence_items,
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let proposal = SdrfProposal::default();
+        let headers = vec![
+            "source name".into(),
+            "characteristics[organism part]".into(),
+            "comment[label]".into(),
+            "comment[cleavage agent details]".into(),
+            "comment[data file]".into(),
+        ];
+        let rows = vec![vec![
+            "1cell_HeLa_1".into(),
+            "HeLa cells and THP-1 cells".into(),
+            "unlabeled".into(),
+            "not available".into(),
+            "1cell_HeLa_1.raw".into(),
+        ]];
+        let (headers, rows, _) =
+            enrich_existing_sdrf_rows(&proposal, &evidence, headers, rows, false).unwrap();
+        let value = |header: &str| {
+            let index = headers
+                .iter()
+                .position(|candidate| candidate == header)
+                .unwrap();
+            rows[0][index].as_str()
+        };
+        assert_eq!(value("characteristics[organism part]"), "cell culture");
+        assert_eq!(
+            value("comment[label]"),
+            "NT=label free sample;AC=MS:1002038"
+        );
+        assert_eq!(value("comment[cleavage agent details]"), "not applicable");
+    }
+
+    #[test]
     fn orbitrap_lc_ms_ms_is_treated_as_conventional_dda_when_dia_is_absent() {
         let evidence = vec![EvidenceItem {
             id: "E0001".into(),
@@ -14494,6 +14555,14 @@ mod tests {
         assert_eq!(
             serialized_label_value("label-free"),
             "NT=label free sample;AC=MS:1002038"
+        );
+        assert_eq!(
+            serialized_label_value("unlabeled"),
+            "NT=label free sample;AC=MS:1002038"
+        );
+        assert_eq!(
+            serialized_organism_part_value("HeLa cells and THP-1 cells"),
+            "cell culture"
         );
         assert_eq!(
             serialized_cleavage_agent_value("trypsin"),
