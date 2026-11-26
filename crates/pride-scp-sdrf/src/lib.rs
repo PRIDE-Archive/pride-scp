@@ -6173,9 +6173,6 @@ fn cleavage_value_is_likely_lysis_reagent(value: &str) -> bool {
 
 fn evidence_supports_top_down_without_enzymatic_cleavage(evidence: &[EvidenceItem]) -> bool {
     evidence.iter().any(|item| {
-        if !evidence_relevant_to_field("cleavage_agent_details", item) {
-            return false;
-        }
         let hay = evidence_hay(item);
         hay.contains("top-down")
             && (hay.contains("formic acid")
@@ -7300,7 +7297,10 @@ fn apply_deterministic_metadata_scaffold(
     }
 
     if let Some(label) = evidence.metadata_scaffold.values.get("label") {
-        if obviously_invalid_field_value("label", &proposal.label) && concrete_table_value(label) {
+        if (obviously_invalid_field_value("label", &proposal.label)
+            || canonical_reserved_alias(&proposal.label) == Some("not available"))
+            && concrete_table_value(label)
+        {
             proposal.label = label.clone();
             if let Some(refs) = evidence.metadata_scaffold.evidence_refs.get("label") {
                 proposal.evidence_refs.insert("label".into(), refs.clone());
@@ -8483,14 +8483,14 @@ fn draft_rows_from_explicit_mappings(
         set(
             &mut row,
             "characteristics[organism part]",
-            reserved_or(
+            serialized_organism_part_value(&reserved_or(
                 if mapping.organism_part.trim().is_empty() {
                     &proposal.organism_part
                 } else {
                     &mapping.organism_part
                 },
                 "not available",
-            ),
+            )),
         );
         set(
             &mut row,
@@ -8539,10 +8539,18 @@ fn draft_rows_from_explicit_mappings(
                 "not available",
             )),
         );
+        let label_value = if (obviously_invalid_field_value("label", &mapping.label)
+            || canonical_reserved_alias(&mapping.label) == Some("not available"))
+            && label_is_clearly_nonisobaric(&proposal.label)
+        {
+            &proposal.label
+        } else {
+            &mapping.label
+        };
         set(
             &mut row,
             "comment[label]",
-            serialized_label_value(&mapping.label),
+            serialized_label_value(label_value),
         );
         set(
             &mut row,
