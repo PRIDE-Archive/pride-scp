@@ -6166,6 +6166,20 @@ fn apply_publication_compatibility_normalization(
     proposal: &mut SdrfProposal,
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
+    if cleavage_value_is_likely_lysis_reagent(&proposal.cleavage_agent_details) {
+        let old_cleavage = proposal.cleavage_agent_details.clone();
+        proposal.cleavage_agent_details = "not applicable".into();
+        proposal.evidence_refs.remove("cleavage_agent_details");
+        issues.push(ValidationIssue {
+            level: "warning".into(),
+            code: "top_down_lysis_reagent_not_serialized_as_cleavage".into(),
+            row: 0,
+            column: "cleavage_agent_details".into(),
+            message: format!(
+                "replaced source-supported lysis reagent '{old_cleavage}' with 'not applicable' because it is not an enzymatic cleavage agent"
+            ),
+        });
+    }
     let old_acq = proposal.proteomics_data_acquisition_method.clone();
     let new_acq = validator_compatible_acquisition_method(&old_acq);
     if new_acq != old_acq.trim() {
@@ -6661,6 +6675,15 @@ fn obviously_invalid_field_value(field: &str, value: &str) -> bool {
         ]
         .iter()
         .any(|x| v.contains(x));
+    }
+    if field == "organism_part" && matches!(v.as_str(), "human" | "human cells") {
+        return true;
+    }
+    if field == "label" {
+        return v.len() > 120
+            || v.contains("project description")
+            || v.contains("study utilized")
+            || v.contains("acquisition mode");
     }
     if field == "proteomics_data_acquisition_method" {
         return ![
@@ -7634,6 +7657,9 @@ fn serialized_enrichment_process_value(value: &str) -> String {
 
 fn serialized_label_value(value: &str) -> String {
     let v = value.trim();
+    if obviously_invalid_field_value("label", v) {
+        return "not available".into();
+    }
     if v.eq_ignore_ascii_case("label free") || v.eq_ignore_ascii_case("label-free") {
         return "NT=label free sample;AC=MS:1002038".into();
     }
@@ -7652,6 +7678,9 @@ fn serialized_cleavage_agent_value(value: &str) -> String {
 
 fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
     let v = value.trim();
+    if cleavage_value_is_likely_lysis_reagent(v) {
+        return vec!["not applicable".into()];
+    }
     let lower = v.to_ascii_lowercase();
     let mut values = Vec::new();
     if lower.contains("lys-c") {
