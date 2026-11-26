@@ -2891,6 +2891,24 @@ fn normalize_project_organism(value: String) -> String {
     }
 }
 
+fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Option<String> {
+    let hay = format!(
+        "{} {}",
+        source_name.to_ascii_lowercase(),
+        data_file.to_ascii_lowercase()
+    );
+    if hay.contains("xenopus") || hay.contains("xla") {
+        return Some("Xenopus laevis".into());
+    }
+    if hay.contains("ht22") || hay.contains("mouse") {
+        return Some("Mus musculus".into());
+    }
+    if hay.contains("hela") || hay.contains("human") || hay.contains("thp1") {
+        return Some("Homo sapiens".into());
+    }
+    None
+}
+
 fn manual_picking_evidence(hay: &str) -> bool {
     hay.contains("manual picking")
         || hay.contains("manually dissect")
@@ -3151,6 +3169,9 @@ fn acquisition_text_is_dda(hay: &str) -> bool {
             && hay.contains("cid")
             && hay.contains("etd"))
         || (hay.contains("orbitrap") && (hay.contains("lc-ms/ms") || hay.contains("lc ms/ms")))
+        || hay.contains("top-down proteomics")
+        || hay.contains("shotgun proteomics")
+        || hay.contains("ce-ms/ms")
 }
 
 fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
@@ -3238,13 +3259,28 @@ fn infer_deterministic_metadata_scaffold(
             .iter()
             .any(|term| hay.contains(term))
     });
-    if !label_free_refs.is_empty() && design.relation_mode_hint != "multiplexed_cells_per_data_file"
+    let inferred_label_free_refs = if label_free_refs.is_empty()
+        && design.relation_mode_hint != "multiplexed_cells_per_data_file"
     {
+        refs_for_predicate(evidence, "label", |hay| {
+            hay.contains("top-down proteomics")
+                || hay.contains("shotgun proteomics")
+                || hay.contains("ce-ms/ms")
+        })
+    } else {
+        Vec::new()
+    };
+    let label_refs = if label_free_refs.is_empty() {
+        inferred_label_free_refs
+    } else {
+        label_free_refs
+    };
+    if !label_refs.is_empty() && design.relation_mode_hint != "multiplexed_cells_per_data_file" {
         metadata_scaffold_insert(
             &mut out,
             "label",
             "NT=label free sample;AC=MS:1002038".into(),
-            label_free_refs,
+            label_refs,
         );
     }
 
@@ -3297,6 +3333,20 @@ fn infer_deterministic_metadata_scaffold(
                 "trypsin".into(),
                 trypsin_refs,
             );
+        } else {
+            let top_down_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
+                hay.contains("top-down proteomics")
+                    || hay.contains("intact protein")
+                    || hay.contains("intact proteins")
+            });
+            if !top_down_refs.is_empty() {
+                metadata_scaffold_insert(
+                    &mut out,
+                    "cleavage_agent_details",
+                    "not applicable".into(),
+                    top_down_refs,
+                );
+            }
         }
     }
 
@@ -6445,6 +6495,9 @@ fn evidence_relevant_to_field(field: &str, item: &EvidenceItem) -> bool {
             "prm",
             "srm",
             "targeted",
+            "top-down proteomics",
+            "shotgun proteomics",
+            "ce-ms/ms",
             "orbitrap",
             "lc-ms/ms",
             "lc ms/ms",
@@ -6458,6 +6511,9 @@ fn evidence_relevant_to_field(field: &str, item: &EvidenceItem) -> bool {
             "dimethyl",
             "label-free",
             "label free",
+            "top-down proteomics",
+            "shotgun proteomics",
+            "ce-ms/ms",
             "plexdia",
         ],
         "instrument" => &[
@@ -6486,6 +6542,8 @@ fn evidence_relevant_to_field(field: &str, item: &EvidenceItem) -> bool {
             "asp-n",
             "arg-c",
             "pepsin",
+            "top-down proteomics",
+            "intact protein",
         ],
         "fraction_identifier" => &["fraction", "fractionation"],
         "technical_replicate" => &["technical replicate", "replicate"],
@@ -7779,6 +7837,10 @@ fn enrich_existing_sdrf_rows(
             .and_then(|j| row.get(j))
             .map(|value| value.trim().to_string())
             .unwrap_or_default();
+        let data_file_name = data_idx
+            .and_then(|j| row.get(j))
+            .map(|value| data_file_basename(value))
+            .unwrap_or_default();
         let source_key = source_name.to_ascii_lowercase();
         let source_occurrence = if source_key.is_empty() {
             1
@@ -7791,10 +7853,11 @@ fn enrich_existing_sdrf_rows(
             .and_then(|j| row.get(j))
             .map(|value| safe_identifier_from_file(&data_file_basename(value)));
         set_missing(row, idx("assay name"), assay_from_data);
+        let row_organism = row_scoped_organism_from_identity(&source_name, &data_file_name);
         set_missing(
             row,
             idx("characteristics[organism]"),
-            concrete_proposal_value(&proposal.organism),
+            row_organism.or_else(|| concrete_proposal_value(&proposal.organism)),
         );
         set_missing(
             row,
@@ -14122,6 +14185,51 @@ mod tests {
                 "NT=data-dependent acquisition;AC=PRIDE:0000627".into(),
                 vec!["E0001".into()]
             ))
+        );
+    }
+
+    #[test]
+    fn row_identity_maps_common_mixed_species_aliases() {
+        assert_eq!(
+            row_scoped_organism_from_identity("Database_HT22_1", "Database_HT22_1.raw"),
+            Some("Mus musculus".into())
+        );
+        assert_eq!(
+            row_scoped_organism_from_identity("Xla_E1_D11_subcellular", "sample.raw"),
+            Some("Xenopus laevis".into())
+        );
+        assert_eq!(
+            row_scoped_organism_from_identity("1cell_HeLa_1", "1cell_HeLa_1.raw"),
+            Some("Homo sapiens".into())
+        );
+    }
+
+    #[test]
+    fn top_down_evidence_supplies_valid_non_digest_defaults() {
+        let evidence = vec![EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:projectDescription".into(),
+            text: "Top-down proteomics of intact proteins by CE-MS/MS.".into(),
+        }];
+        let scaffold = infer_deterministic_metadata_scaffold(
+            &evidence,
+            &StudyDesignScaffold {
+                relation_mode_hint: "one_cell_per_data_file".into(),
+                ..StudyDesignScaffold::default()
+            },
+        );
+        assert_eq!(
+            scaffold.values.get("proteomics_data_acquisition_method"),
+            Some(&"NT=data-dependent acquisition;AC=PRIDE:0000627".to_string())
+        );
+        assert_eq!(
+            scaffold.values.get("cleavage_agent_details"),
+            Some(&"not applicable".to_string())
+        );
+        assert_eq!(
+            scaffold.values.get("label"),
+            Some(&"NT=label free sample;AC=MS:1002038".to_string())
         );
     }
 
