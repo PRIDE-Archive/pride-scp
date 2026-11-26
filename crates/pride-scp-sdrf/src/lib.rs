@@ -6155,8 +6155,17 @@ fn normalize_isolation_method_value(value: &str) -> String {
 
 fn cleavage_value_is_likely_lysis_reagent(value: &str) -> bool {
     let normalized = value.trim().to_ascii_lowercase();
-    normalized.contains("formic acid")
-        && (normalized.contains('%') || normalized.contains("lysis") || normalized.contains("lyse"))
+    let has_formic_acid_lysis = normalized.contains("formic acid")
+        && (normalized.contains('%')
+            || normalized.contains("lysis")
+            || normalized.contains("lyse"));
+    let has_top_down_lysis_prose = normalized.contains("top-down")
+        && (normalized.contains("intact")
+            || normalized.contains("lysis")
+            || normalized.contains("lysed")
+            || normalized.contains("on-capillary")
+            || normalized.contains("no enzymatic cleavage"));
+    (has_formic_acid_lysis || has_top_down_lysis_prose)
         && !["trypsin", "lys-c", "chymotrypsin", "gluc", "pepsin"]
             .iter()
             .any(|enzyme| normalized.contains(enzyme))
@@ -15322,6 +15331,9 @@ mod tests {
     #[test]
     fn concentrated_formic_acid_is_not_a_cleavage_agent_for_top_down_data() {
         assert!(cleavage_value_is_likely_lysis_reagent("75% formic acid"));
+        assert!(cleavage_value_is_likely_lysis_reagent(
+            "No enzymatic cleavage; top-down proteomics analysis of intact cells lysed on-capillary"
+        ));
         assert!(!cleavage_value_is_likely_lysis_reagent("trypsin"));
         assert!(!cleavage_value_is_likely_lysis_reagent("formic acid"));
 
