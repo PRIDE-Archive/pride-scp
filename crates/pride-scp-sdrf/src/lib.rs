@@ -6133,6 +6133,26 @@ fn validator_compatible_acquisition_method(value: &str) -> String {
     }
 }
 
+fn normalize_isolation_method_value(value: &str) -> String {
+    let trimmed = value.trim();
+    let normalized = trimmed.to_ascii_lowercase();
+    match normalized.as_str() {
+        "facs" | "fluorescence-activated cell sorting" | "fluorescence activated cell sorting" => {
+            "FACS".into()
+        }
+        "cellenone" | "cellenone automated cell picking" => "cellenONE".into(),
+        "nanopots" | "nano-pots" => "nanoPOTS".into(),
+        "lcm" | "laser capture microdissection" | "laser-capture microdissection" => {
+            "laser capture microdissection".into()
+        }
+        "manual cell picking" | "manual picking" => "manual picking".into(),
+        "droplet microfluidics" => "droplet microfluidics".into(),
+        "acoustic droplet ejection" => "acoustic droplet ejection".into(),
+        "microfluidics" => "microfluidics".into(),
+        _ => trimmed.to_string(),
+    }
+}
+
 fn apply_publication_compatibility_normalization(
     proposal: &mut SdrfProposal,
 ) -> Vec<ValidationIssue> {
@@ -6161,6 +6181,21 @@ fn apply_publication_compatibility_normalization(
             row: 0,
             column: "sample_type".into(),
             message: "normalized unsupported 'study sample' to 'not available' for the maintained validator".into(),
+        });
+    }
+    let old_isolation = proposal.single_cell_isolation_method.clone();
+    let new_isolation = normalize_isolation_method_value(&old_isolation);
+    if new_isolation != old_isolation.trim() {
+        proposal.single_cell_isolation_method = new_isolation.clone();
+        issues.push(ValidationIssue {
+            level: "warning".into(),
+            code: "source_faithful_isolation_alias_normalized".into(),
+            row: 0,
+            column: "single_cell_isolation_method".into(),
+            message: format!(
+                "normalized isolation alias '{}' as '{}' without substituting an unrelated method",
+                old_isolation, new_isolation
+            ),
         });
     }
     issues
@@ -7517,6 +7552,46 @@ fn serialized_acquisition_value(value: &str) -> String {
     v.to_string()
 }
 
+fn row_scoped_acquisition_from_evidence(
+    data_file: &str,
+    evidence: &[EvidenceItem],
+) -> Option<&'static str> {
+    let file = data_file.to_ascii_lowercase();
+    let explicit_dda = Regex::new(r"(?:^|[-_.])dda(?:top[0-9]+)?(?:[-_.]|$)")
+        .expect("static DDA regex")
+        .is_match(&file);
+    let explicit_dia = Regex::new(r"(?:^|[-_.])dia(?:[-_.]|$)")
+        .expect("static DIA regex")
+        .is_match(&file);
+    if explicit_dda == explicit_dia {
+        return None;
+    }
+
+    let text = evidence
+        .iter()
+        .map(|item| item.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let supports_dda = text.contains("data-dependent acquisition")
+        || text.contains("data dependent acquisition")
+        || Regex::new(r"\bdda\b")
+            .expect("static DDA evidence regex")
+            .is_match(&text);
+    let supports_dia = text.contains("data-independent acquisition")
+        || text.contains("data independent acquisition")
+        || Regex::new(r"\bdia\b")
+            .expect("static DIA evidence regex")
+            .is_match(&text);
+    if !(supports_dda && supports_dia) {
+        return None;
+    }
+    if explicit_dia {
+        Some("data-independent acquisition")
+    } else {
+        Some("data-dependent acquisition")
+    }
+}
+
 fn serialized_enrichment_process_value(value: &str) -> String {
     let v = value.trim();
     if v.eq_ignore_ascii_case("phosphopeptide enrichment")
@@ -7869,10 +7944,24 @@ fn enrich_existing_sdrf_rows(
             idx("characteristics[disease]"),
             concrete_proposal_value(&proposal.disease),
         );
+        let row_acquisition =
+            row_scoped_acquisition_from_evidence(&data_file_name, &evidence.evidence);
+        if let (Some(j), Some(value)) = (
+            idx("comment[proteomics data acquisition method]"),
+            row_acquisition,
+        ) {
+            if is_missing_cell_value(&row[j])
+                || filename_acquisition_conflict(&data_file_name, &row[j]).is_some()
+            {
+                row[j] = serialized_acquisition_value(value);
+            }
+        }
         set_missing(
             row,
             idx("comment[proteomics data acquisition method]"),
-            concrete_proposal_value(&proposal.proteomics_data_acquisition_method),
+            row_acquisition
+                .map(str::to_string)
+                .or_else(|| concrete_proposal_value(&proposal.proteomics_data_acquisition_method)),
         );
         set_missing(
             row,
@@ -14293,6 +14382,38 @@ mod tests {
     }
 
     #[test]
+    fn row_scoped_acquisition_uses_explicit_filename_when_evidence_supports_both_modes() {
+        let evidence = vec![EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "methods".into(),
+            text: "DDA and data-independent acquisition (DIA) were used.".into(),
+        }];
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("sample_DIA_01.raw", &evidence),
+            Some("data-independent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("sample_DDA_01.raw", &evidence),
+            Some("data-dependent acquisition")
+        );
+    }
+
+    #[test]
+    fn row_scoped_acquisition_does_not_infer_from_filename_alone() {
+        let evidence = vec![EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:technology".into(),
+            text: "Proteomics experiment".into(),
+        }];
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("sample_DIA_01.raw", &evidence),
+            None
+        );
+    }
+
+    #[test]
     fn structured_project_text_fields_require_one_consensus_value() {
         let evidence = vec![
             EvidenceItem {
@@ -15089,6 +15210,27 @@ mod tests {
             .any(|x| x.code == "multiorganism_project_collapsed_to_single_candidate_organism"));
     }
 
+    #[test]
+    fn isolation_alias_normalization_is_bounded_and_source_faithful() {
+        assert_eq!(
+            normalize_isolation_method_value("fluorescence activated cell sorting"),
+            "FACS"
+        );
+        assert_eq!(normalize_isolation_method_value("Nano-POTS"), "nanoPOTS");
+        assert_eq!(normalize_isolation_method_value("tDISCO"), "tDISCO");
+        assert_eq!(
+            normalize_isolation_method_value("capillary microsampling"),
+            "capillary microsampling"
+        );
+
+        let mut proposal = SdrfProposal {
+            single_cell_isolation_method: "tDISCO".into(),
+            ..SdrfProposal::default()
+        };
+        let issues = apply_publication_compatibility_normalization(&mut proposal);
+        assert_eq!(proposal.single_cell_isolation_method, "tDISCO");
+        assert!(issues.is_empty());
+    }
     #[test]
     fn publication_compatibility_normalizes_dia_and_study_sample() {
         assert_eq!(
