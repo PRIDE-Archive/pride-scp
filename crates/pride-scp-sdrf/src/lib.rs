@@ -6171,6 +6171,20 @@ fn cleavage_value_is_likely_lysis_reagent(value: &str) -> bool {
             .any(|enzyme| normalized.contains(enzyme))
 }
 
+fn evidence_supports_top_down_without_enzymatic_cleavage(evidence: &[EvidenceItem]) -> bool {
+    evidence.iter().any(|item| {
+        if !evidence_relevant_to_field("cleavage_agent_details", item) {
+            return false;
+        }
+        let hay = evidence_hay(item);
+        hay.contains("top-down")
+            && (hay.contains("formic acid")
+                || hay.contains("on-capillary")
+                || hay.contains("no enzymatic cleavage")
+                || (hay.contains("intact") && hay.contains("lysis")))
+    })
+}
+
 fn apply_publication_compatibility_normalization(
     proposal: &mut SdrfProposal,
 ) -> Vec<ValidationIssue> {
@@ -7258,12 +7272,18 @@ fn apply_deterministic_metadata_scaffold(
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
 
-    if evidence
+    let cleavage_unresolved = proposal.cleavage_agent_details.trim().is_empty()
+        || canonical_reserved_alias(&proposal.cleavage_agent_details) == Some("not available");
+    let scaffold_declares_no_cleavage = evidence
         .metadata_scaffold
         .values
         .get("cleavage_agent_details")
-        .is_some_and(|value| value == "not applicable")
-        && cleavage_value_is_likely_lysis_reagent(&proposal.cleavage_agent_details)
+        .is_some_and(|value| value == "not applicable");
+    if (scaffold_declares_no_cleavage
+        && cleavage_value_is_likely_lysis_reagent(&proposal.cleavage_agent_details))
+        || (evidence_supports_top_down_without_enzymatic_cleavage(&evidence.evidence)
+            && (cleavage_unresolved
+                || cleavage_value_is_likely_lysis_reagent(&proposal.cleavage_agent_details)))
     {
         let original = proposal.cleavage_agent_details.clone();
         proposal.cleavage_agent_details = "not applicable".into();
@@ -7277,6 +7297,24 @@ fn apply_deterministic_metadata_scaffold(
                 "replaced source-supported lysis reagent '{original}' with 'not applicable' because top-down intact-protein evidence indicates no enzymatic cleavage"
             ),
         });
+    }
+
+    if let Some(label) = evidence.metadata_scaffold.values.get("label") {
+        if obviously_invalid_field_value("label", &proposal.label) && concrete_table_value(label) {
+            proposal.label = label.clone();
+            if let Some(refs) = evidence.metadata_scaffold.evidence_refs.get("label") {
+                proposal.evidence_refs.insert("label".into(), refs.clone());
+            }
+            issues.push(ValidationIssue {
+                level: "warning".into(),
+                code: "invalid_label_replaced_from_metadata_scaffold".into(),
+                row: 0,
+                column: "label".into(),
+                message:
+                    "replaced unsupported model label prose with the evidence-backed label scaffold"
+                        .into(),
+            });
+        }
     }
 
     apply_metadata_scaffold_field_with_arbitration(
@@ -7678,6 +7716,15 @@ fn serialized_label_value(value: &str) -> String {
     v.to_string()
 }
 
+fn serialized_organism_part_value(value: &str) -> String {
+    let v = value.trim();
+    let lower = v.to_ascii_lowercase();
+    if lower.contains(" cells and ") || lower.contains(" cell and ") {
+        return "cell culture".into();
+    }
+    v.to_string()
+}
+
 fn serialized_cleavage_agent_value(value: &str) -> String {
     serialized_cleavage_agent_values(value)
         .into_iter()
@@ -7707,6 +7754,7 @@ fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
 fn serialized_field_value(header: &str, value: &str) -> String {
     match header {
         "characteristics[organism]" => serialized_organism_value(value),
+        "characteristics[organism part]" => serialized_organism_part_value(value),
         "characteristics[enrichment process]" => serialized_enrichment_process_value(value),
         "comment[proteomics data acquisition method]" => serialized_acquisition_value(value),
         "comment[label]" => serialized_label_value(value),
