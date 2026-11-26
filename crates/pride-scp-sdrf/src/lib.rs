@@ -2900,6 +2900,12 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
     if hay.contains("xenopus") || hay.contains("xla") {
         return Some("Xenopus laevis".into());
     }
+    if hay.contains("bacillus") || hay.contains("bsubtilis") || hay.contains("b subtilis") {
+        return Some("Bacillus subtilis".into());
+    }
+    if hay.contains("escherichia") || hay.contains("e_coli") || hay.contains("ecoli") {
+        return Some("Escherichia coli".into());
+    }
     if hay.contains("ht22") || hay.contains("mouse") {
         return Some("Mus musculus".into());
     }
@@ -7659,10 +7665,11 @@ fn row_scoped_acquisition_from_evidence(
     evidence: &[EvidenceItem],
 ) -> Option<&'static str> {
     let file = data_file.to_ascii_lowercase();
-    let explicit_dda = Regex::new(r"(?:^|[-_.])dda(?:top[0-9]+)?(?:[-_.]|$)")
-        .expect("static DDA regex")
-        .is_match(&file);
-    let explicit_dia = Regex::new(r"(?:^|[-_.])dia(?:[-_.]|$)")
+    let explicit_dda =
+        Regex::new(r"(?:^|[-_.])(?:dda(?:top[0-9]+)?|ddapasef|ecoddapasef)(?:[-_.]|$)")
+            .expect("static DDA regex")
+            .is_match(&file);
+    let explicit_dia = Regex::new(r"(?:^|[-_.])(?:dia|diapasef)(?:[-_.]|$)")
         .expect("static DIA regex")
         .is_match(&file);
     if explicit_dda == explicit_dia {
@@ -14476,6 +14483,14 @@ mod tests {
             row_scoped_organism_from_identity("1cell_HeLa_1", "1cell_HeLa_1.raw"),
             Some("Homo sapiens".into())
         );
+        assert_eq!(
+            row_scoped_organism_from_identity("Bsubtilis_cell_1", "Bsubtilis_cell_1.raw"),
+            Some("Bacillus subtilis".into())
+        );
+        assert_eq!(
+            row_scoped_organism_from_identity("Ecoli_cell_1", "Ecoli_cell_1.raw"),
+            Some("Escherichia coli".into())
+        );
     }
 
     #[test]
@@ -14589,6 +14604,14 @@ mod tests {
         assert_eq!(
             row_scoped_acquisition_from_evidence("sample_DDA_01.raw", &evidence),
             Some("data-dependent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("sample_ddaPASEF_01.raw", &evidence),
+            Some("data-dependent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("sample_diaPASEF_01.raw", &evidence),
+            Some("data-independent acquisition")
         );
     }
 
