@@ -7347,6 +7347,14 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
         "characteristics[treatment]".to_string(),
         "characteristics[cell type]".to_string(),
         "characteristics[biological replicate]".to_string(),
+        SC_SAMPLE_TYPE.to_string(),
+        SC_ISOLATION_METHOD.to_string(),
+        SC_CELL_IDENTIFIER.to_string(),
+        SC_INDIVIDUAL.to_string(),
+        SC_PREP_BATCH.to_string(),
+        SC_CELLS_PER_WELL.to_string(),
+        SC_CARRIER_CHANNEL.to_string(),
+        SC_REFERENCE_CHANNEL.to_string(),
         "assay name".to_string(),
         "technology type".to_string(),
         "comment[proteomics data acquisition method]".to_string(),
@@ -7361,14 +7369,6 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
         h.push("comment[file uri]".to_string());
     }
     h.extend([
-        SC_SAMPLE_TYPE.to_string(),
-        SC_ISOLATION_METHOD.to_string(),
-        SC_CELL_IDENTIFIER.to_string(),
-        SC_INDIVIDUAL.to_string(),
-        SC_PREP_BATCH.to_string(),
-        SC_CELLS_PER_WELL.to_string(),
-        SC_CARRIER_CHANNEL.to_string(),
-        SC_REFERENCE_CHANNEL.to_string(),
         "comment[sdrf version]".to_string(),
         "comment[sdrf template]".to_string(),
         "comment[sdrf annotation tool]".to_string(),
@@ -7584,6 +7584,50 @@ fn move_factor_columns_last(headers: &mut Vec<String>, rows: &mut [Vec<String>])
         if row.len() != original_headers.len() {
             bail!(
                 "cannot reorder factor columns in row with {} cells for {} headers",
+                row.len(),
+                original_headers.len()
+            );
+        }
+        let original = row.clone();
+        *row = order.iter().map(|index| original[*index].clone()).collect();
+    }
+    Ok(())
+}
+
+fn move_characteristics_before_assay(
+    headers: &mut Vec<String>,
+    rows: &mut [Vec<String>],
+) -> Result<()> {
+    let Some(assay_index) = headers.iter().position(|header| header == "assay name") else {
+        return Ok(());
+    };
+    let mut order = headers
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            *index <= assay_index || !headers[*index].starts_with("characteristics[")
+        })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let moved = headers
+        .iter()
+        .enumerate()
+        .filter(|(index, header)| *index > assay_index && header.starts_with("characteristics["))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if moved.is_empty() {
+        return Ok(());
+    }
+    order.splice(assay_index..assay_index, moved);
+    let original_headers = headers.clone();
+    *headers = order
+        .iter()
+        .map(|index| original_headers[*index].clone())
+        .collect();
+    for row in rows {
+        if row.len() != original_headers.len() {
+            bail!(
+                "cannot reorder characteristics columns in row with {} cells for {} headers",
                 row.len(),
                 original_headers.len()
             );
@@ -8111,6 +8155,7 @@ fn enrich_existing_sdrf_rows(
         }
     }
 
+    move_characteristics_before_assay(&mut headers, &mut rows)?;
     move_factor_columns_last(&mut headers, &mut rows)?;
 
     let mode = if headers.len() > original_header_count {
@@ -11403,12 +11448,48 @@ mod tests {
     }
 
     #[test]
-    fn generated_headers_keep_single_cell_columns_after_assay_name() {
+    fn generated_headers_put_all_characteristics_before_assay_name() {
         let headers = headers_for(&SdrfProposal::default(), false);
         let assay = headers.iter().position(|h| h == "assay name").unwrap();
-        assert!(headers[assay + 1..]
+        assert!(headers[..assay]
             .iter()
             .any(|header| header == SC_SAMPLE_TYPE));
+        assert!(headers[assay + 1..]
+            .iter()
+            .all(|header| !header.starts_with("characteristics[")));
+    }
+
+    #[test]
+    fn existing_rows_move_characteristics_before_assay_without_losing_values() {
+        let mut headers = vec![
+            "source name".into(),
+            "characteristics[organism]".into(),
+            "assay name".into(),
+            "technology type".into(),
+            SC_SAMPLE_TYPE.into(),
+        ];
+        let mut rows = vec![vec![
+            "source".into(),
+            "Homo sapiens".into(),
+            "run_1".into(),
+            "MS".into(),
+            "single cell".into(),
+        ]];
+        move_characteristics_before_assay(&mut headers, &mut rows).unwrap();
+        assert_eq!(
+            headers,
+            vec![
+                "source name",
+                "characteristics[organism]",
+                SC_SAMPLE_TYPE,
+                "assay name",
+                "technology type",
+            ]
+        );
+        assert_eq!(
+            rows[0],
+            vec!["source", "Homo sapiens", "single cell", "run_1", "MS"]
+        );
     }
 
     #[test]
