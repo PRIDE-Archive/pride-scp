@@ -3008,6 +3008,38 @@ fn infer_isolation_method_scaffold(evidence: &[EvidenceItem]) -> Option<(String,
         if hay.contains("acoustic droplet") {
             observed.push(("acoustic droplet ejection", 20));
         }
+        // Preserve source-faithful methods that are not yet in the pinned
+        // single-cell value list. The downstream validator treats these as
+        // vocabulary warnings, which is safer than emitting `not available`
+        // or substituting an unrelated isolation method.
+        if hay.contains("evdisco")
+            && (hay.contains("isolation")
+                || hay.contains("isolat")
+                || hay.contains("single cell")
+                || hay.contains("single-cell"))
+        {
+            observed.push(("evDISCO", 25));
+        } else if hay.contains("tdisco")
+            && (hay.contains("isolation")
+                || hay.contains("isolat")
+                || hay.contains("single cell")
+                || hay.contains("single-cell"))
+        {
+            observed.push(("tDISCO", 25));
+        }
+        if hay.contains("capillary microsampling") || hay.contains("in situ subcellular sampling") {
+            observed.push(("capillary microsampling", 25));
+        }
+        if hay.contains("patch clamp")
+            && (hay.contains("microaspirat") || hay.contains("single cell"))
+        {
+            observed.push(("patch-clamp-guided microaspiration", 25));
+        }
+        if (hay.contains("microwell chip") || hay.contains("microwell-chip"))
+            && (hay.contains("single cell") || hay.contains("single-cell"))
+        {
+            observed.push(("microwell-chip single-cell transfer", 25));
+        }
         if hay.contains("microfluid") && !hay.contains("droplet microfluid") {
             observed.push(("microfluidics", 10));
         }
@@ -3046,6 +3078,8 @@ fn infer_isolation_method_scaffold(evidence: &[EvidenceItem]) -> Option<(String,
 
 fn infer_isolation_template_gap(evidence: &[EvidenceItem]) -> Option<TemplateCompatibilityGap> {
     let unsupported = [
+        ("tDISCO", &["tdisco"] as &[&str]),
+        ("evDISCO", &["evdisco"] as &[&str]),
         (
             "capillary-based micromanipulation",
             &[
@@ -3175,6 +3209,11 @@ fn infer_deterministic_metadata_scaffold(
     if let Some((value, refs)) = publication_packet_field_value(evidence, "disease") {
         metadata_scaffold_insert(&mut out, "disease", value, refs);
     }
+    for field in ["cell_type", "sample_type"] {
+        if let Some((value, refs)) = publication_packet_field_value(evidence, field) {
+            metadata_scaffold_insert(&mut out, field, value, refs);
+        }
+    }
     if let Some((value, refs)) = publication_packet_field_value(evidence, "enrichment_process") {
         metadata_scaffold_insert(&mut out, "enrichment_process", value, refs);
     }
@@ -3261,15 +3300,11 @@ fn infer_deterministic_metadata_scaffold(
         }
     }
 
-    let mut isolation_set = false;
     if let Some((value, refs)) = infer_isolation_method_scaffold(evidence) {
         metadata_scaffold_insert(&mut out, "single_cell_isolation_method", value, refs);
-        isolation_set = true;
     }
-    if !isolation_set {
-        if let Some(gap) = infer_isolation_template_gap(evidence) {
-            out.template_gaps.push(gap);
-        }
+    if let Some(gap) = infer_isolation_template_gap(evidence) {
+        out.template_gaps.push(gap);
     }
     out
 }
@@ -7100,6 +7135,30 @@ fn apply_deterministic_metadata_scaffold(
         &mut issues,
     );
     apply_metadata_scaffold_field_with_arbitration(
+        "disease",
+        &mut proposal.disease,
+        &evidence.metadata_scaffold,
+        &mut proposal.evidence_refs,
+        assessment,
+        &mut issues,
+    );
+    apply_metadata_scaffold_field_with_arbitration(
+        "cell_type",
+        &mut proposal.cell_type,
+        &evidence.metadata_scaffold,
+        &mut proposal.evidence_refs,
+        assessment,
+        &mut issues,
+    );
+    apply_metadata_scaffold_field_with_arbitration(
+        "sample_type",
+        &mut proposal.sample_type,
+        &evidence.metadata_scaffold,
+        &mut proposal.evidence_refs,
+        assessment,
+        &mut issues,
+    );
+    apply_metadata_scaffold_field_with_arbitration(
         "instrument",
         &mut proposal.instrument,
         &evidence.metadata_scaffold,
@@ -7282,6 +7341,12 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
         "characteristics[treatment]".to_string(),
         "characteristics[cell type]".to_string(),
         "characteristics[biological replicate]".to_string(),
+        SC_SAMPLE_TYPE.to_string(),
+        SC_ISOLATION_METHOD.to_string(),
+        SC_CELL_IDENTIFIER.to_string(),
+        SC_INDIVIDUAL.to_string(),
+        SC_PREP_BATCH.to_string(),
+        SC_CELLS_PER_WELL.to_string(),
         "assay name".to_string(),
         "technology type".to_string(),
         "comment[proteomics data acquisition method]".to_string(),
@@ -7296,12 +7361,6 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
         h.push("comment[file uri]".to_string());
     }
     h.extend([
-        SC_SAMPLE_TYPE.to_string(),
-        SC_ISOLATION_METHOD.to_string(),
-        SC_CELL_IDENTIFIER.to_string(),
-        SC_INDIVIDUAL.to_string(),
-        SC_PREP_BATCH.to_string(),
-        SC_CELLS_PER_WELL.to_string(),
         SC_CARRIER_CHANNEL.to_string(),
         SC_REFERENCE_CHANNEL.to_string(),
         "comment[sdrf version]".to_string(),
@@ -7317,6 +7376,13 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
 fn is_missing_cell_value(value: &str) -> bool {
     let v = value.trim();
     v.is_empty() || v.eq_ignore_ascii_case("not available")
+}
+
+fn is_zero_cell_control_sample_type(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "empty" | "blank" | "blank control" | "negative control" | "buffer" | "buffer control"
+    )
 }
 
 fn concrete_proposal_value(value: &str) -> Option<String> {
@@ -7346,6 +7412,7 @@ fn metadata_scaffold_header(field: &str) -> Option<&'static str> {
         "enrichment_process" => Some("characteristics[enrichment process]"),
         "treatment" => Some("characteristics[treatment]"),
         "cell_type" => Some("characteristics[cell type]"),
+        "sample_type" => Some(SC_SAMPLE_TYPE),
         "strain_or_breed" => Some("characteristics[strain or breed]"),
         "growth_condition" => Some("characteristics[growth condition]"),
         "fractionation_method" => Some("comment[fractionation method]"),
@@ -7511,6 +7578,53 @@ fn move_factor_columns_last(headers: &mut Vec<String>, rows: &mut [Vec<String>])
         if row.len() != original_headers.len() {
             bail!(
                 "cannot reorder factor columns in row with {} cells for {} headers",
+                row.len(),
+                original_headers.len()
+            );
+        }
+        let original = row.clone();
+        *row = order.iter().map(|index| original[*index].clone()).collect();
+    }
+    Ok(())
+}
+
+fn move_characteristics_before_assay(
+    headers: &mut Vec<String>,
+    rows: &mut [Vec<String>],
+) -> Result<()> {
+    let mut order = headers
+        .iter()
+        .enumerate()
+        .map(|(index, header)| {
+            let rank = if header == "source name" {
+                0
+            } else if header.starts_with("characteristics[") {
+                1
+            } else if header == "assay name" {
+                2
+            } else {
+                3
+            };
+            (rank, index)
+        })
+        .collect::<Vec<_>>();
+    order.sort_by_key(|(rank, index)| (*rank, *index));
+    let order = order
+        .into_iter()
+        .map(|(_, index)| index)
+        .collect::<Vec<_>>();
+    if order.iter().enumerate().all(|(new, old)| new == *old) {
+        return Ok(());
+    }
+    let original_headers = headers.clone();
+    *headers = order
+        .iter()
+        .map(|index| original_headers[*index].clone())
+        .collect();
+    for row in rows {
+        if row.len() != original_headers.len() {
+            bail!(
+                "cannot reorder characteristics columns in row with {} cells for {} headers",
                 row.len(),
                 original_headers.len()
             );
@@ -8026,6 +8140,7 @@ fn enrich_existing_sdrf_rows(
         }
     }
 
+    move_characteristics_before_assay(&mut headers, &mut rows)?;
     move_factor_columns_last(&mut headers, &mut rows)?;
 
     let mode = if headers.len() > original_header_count {
@@ -8058,10 +8173,12 @@ fn draft_rows_from_explicit_mappings(
     };
     let mut rows = Vec::with_capacity(mappings.len());
     for mapping in mappings {
+        let zero_cell_control = is_zero_cell_control_sample_type(&mapping.sample_type);
         let single_cell_row = mapping
             .sample_type
             .trim()
-            .eq_ignore_ascii_case("single cell");
+            .eq_ignore_ascii_case("single cell")
+            && !zero_cell_control;
         let file = evidence
             .raw_files
             .iter()
@@ -8112,7 +8229,9 @@ fn draft_rows_from_explicit_mappings(
         set(
             &mut row,
             "characteristics[cell type]",
-            if single_cell_row {
+            if zero_cell_control {
+                "not applicable".to_string()
+            } else if single_cell_row {
                 reserved_or(&proposal.cell_type, "not available")
             } else {
                 "not applicable".to_string()
@@ -8184,11 +8303,21 @@ fn draft_rows_from_explicit_mappings(
                 reserved_or(&file.file_uri, "not available"),
             );
         }
-        set(&mut row, SC_SAMPLE_TYPE, mapping.sample_type.clone());
+        set(
+            &mut row,
+            SC_SAMPLE_TYPE,
+            if zero_cell_control {
+                "empty".to_string()
+            } else {
+                mapping.sample_type.clone()
+            },
+        );
         set(
             &mut row,
             SC_ISOLATION_METHOD,
-            if single_cell_row {
+            if zero_cell_control {
+                "not applicable".to_string()
+            } else if single_cell_row {
                 reserved_or(&proposal.single_cell_isolation_method, "not available")
             } else {
                 "not applicable".to_string()
@@ -8197,12 +8326,18 @@ fn draft_rows_from_explicit_mappings(
         set(
             &mut row,
             SC_CELL_IDENTIFIER,
-            mapping.cell_identifier.clone(),
+            if zero_cell_control {
+                "empty".to_string()
+            } else {
+                mapping.cell_identifier.clone()
+            },
         );
         set(
             &mut row,
             SC_INDIVIDUAL,
-            if single_cell_row {
+            if zero_cell_control {
+                "not applicable".to_string()
+            } else if single_cell_row {
                 reserved_or(&proposal.individual, "not available")
             } else {
                 "not applicable".to_string()
@@ -8211,23 +8346,41 @@ fn draft_rows_from_explicit_mappings(
         set(
             &mut row,
             SC_PREP_BATCH,
-            if single_cell_row {
+            if zero_cell_control {
+                "not applicable".to_string()
+            } else if single_cell_row {
                 concrete_proposal_value(&proposal.sample_preparation_batch)
                     .unwrap_or_else(|| "not available".into())
             } else {
                 "not applicable".to_string()
             },
         );
-        set(&mut row, SC_CELLS_PER_WELL, mapping.cells_per_well.clone());
+        set(
+            &mut row,
+            SC_CELLS_PER_WELL,
+            if zero_cell_control {
+                "0".to_string()
+            } else {
+                mapping.cells_per_well.clone()
+            },
+        );
         set(
             &mut row,
             SC_CARRIER_CHANNEL,
-            mapping.carrier_channel.clone(),
+            if zero_cell_control {
+                "not applicable".to_string()
+            } else {
+                mapping.carrier_channel.clone()
+            },
         );
         set(
             &mut row,
             SC_REFERENCE_CHANNEL,
-            reserved_or(&mapping.reference_channel, "not applicable"),
+            if zero_cell_control {
+                "not applicable".to_string()
+            } else {
+                reserved_or(&mapping.reference_channel, "not applicable")
+            },
         );
         set(
             &mut row,
@@ -11280,6 +11433,87 @@ mod tests {
     }
 
     #[test]
+    fn generated_headers_put_all_characteristics_before_assay_name() {
+        let headers = headers_for(&SdrfProposal::default(), false);
+        let assay = headers.iter().position(|h| h == "assay name").unwrap();
+        assert!(headers[assay + 1..]
+            .iter()
+            .all(|header| !header.starts_with("characteristics[")));
+    }
+
+    #[test]
+    fn source_faithful_unsupported_isolation_method_is_scaffolded() {
+        let evidence = vec![EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "methods.txt".into(),
+            text: "Single-cell isolation was performed with tDISCO before proteomics.".into(),
+        }];
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold.values.get("single_cell_isolation_method"),
+            Some(&"tDISCO".to_string())
+        );
+        assert_eq!(
+            scaffold.evidence_refs["single_cell_isolation_method"],
+            vec!["E0001"]
+        );
+        assert_eq!(scaffold.template_gaps.len(), 1);
+    }
+
+    #[test]
+    fn explicit_blank_mapping_uses_zero_cell_validator_semantics() {
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![RawFile {
+                file_name: "blank_1.raw".into(),
+                file_uri: "ftp://example/blank_1.raw".into(),
+                category: "RAW".into(),
+            }],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let mapping = ExplicitRowMapping {
+            accession: "PXD000001".into(),
+            raw_file: "blank_1.raw".into(),
+            source_name: "blank_1".into(),
+            cell_identifier: "blank_1".into(),
+            organism_part: String::new(),
+            disease: String::new(),
+            treatment: String::new(),
+            biological_replicate: "1".into(),
+            technical_replicate: "1".into(),
+            fraction_identifier: "1".into(),
+            sample_type: "blank control".into(),
+            cells_per_well: "1".into(),
+            label: "not applicable".into(),
+            carrier_channel: "TMT126".into(),
+            reference_channel: "TMT131".into(),
+            design_source: "design.tsv".into(),
+            design_ref: "row1".into(),
+            mapping_key: "raw".into(),
+            mapping_confidence: "high".into(),
+        };
+        let (headers, rows, _) =
+            draft_rows_from_explicit_mappings(&SdrfProposal::default(), &evidence, &[mapping])
+                .unwrap();
+        let at = |name: &str| headers.iter().position(|h| h == name).unwrap();
+        assert_eq!(rows[0][at(SC_SAMPLE_TYPE)], "empty");
+        assert_eq!(rows[0][at(SC_CELL_IDENTIFIER)], "empty");
+        assert_eq!(rows[0][at(SC_CELLS_PER_WELL)], "0");
+        assert_eq!(rows[0][at(SC_ISOLATION_METHOD)], "not applicable");
+        assert_eq!(rows[0][at(SC_CARRIER_CHANNEL)], "not applicable");
+        assert_eq!(rows[0][at(SC_REFERENCE_CHANNEL)], "not applicable");
+    }
+
+    #[test]
     fn explicit_source_grounded_manifest_serializes_multiplex_rows() {
         let evidence = DatasetEvidence {
             accession: "PXD028040".into(),
@@ -13570,6 +13804,18 @@ mod tests {
                 source_label: "annotation:PXD000001:sdrf_fields.enrichment_process".into(),
                 text: "phosphopeptide enrichment".into(),
             },
+            EvidenceItem {
+                id: "E0004".into(),
+                source_kind: "existing_annotation".into(),
+                source_label: "annotation:PXD000001:sdrf_fields.cell_type".into(),
+                text: "epithelial cell".into(),
+            },
+            EvidenceItem {
+                id: "E0005".into(),
+                source_kind: "existing_annotation".into(),
+                source_label: "annotation:PXD000001:sdrf_fields.sample_type".into(),
+                text: "cell line".into(),
+            },
         ];
         let scaffold =
             infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
@@ -13587,6 +13833,14 @@ mod tests {
                 .get("enrichment_process")
                 .map(String::as_str),
             Some("phosphopeptide enrichment")
+        );
+        assert_eq!(
+            scaffold.values.get("cell_type").map(String::as_str),
+            Some("epithelial cell")
+        );
+        assert_eq!(
+            scaffold.values.get("sample_type").map(String::as_str),
+            Some("cell line")
         );
         assert_eq!(
             scaffold.evidence_refs.get("disease"),
