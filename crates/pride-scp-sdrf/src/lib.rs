@@ -6153,6 +6153,15 @@ fn normalize_isolation_method_value(value: &str) -> String {
     }
 }
 
+fn cleavage_value_is_likely_lysis_reagent(value: &str) -> bool {
+    let normalized = value.trim().to_ascii_lowercase();
+    normalized.contains("formic acid")
+        && (normalized.contains('%') || normalized.contains("lysis") || normalized.contains("lyse"))
+        && !["trypsin", "lys-c", "chymotrypsin", "gluc", "pepsin"]
+            .iter()
+            .any(|enzyme| normalized.contains(enzyme))
+}
+
 fn apply_publication_compatibility_normalization(
     proposal: &mut SdrfProposal,
 ) -> Vec<ValidationIssue> {
@@ -7216,6 +7225,27 @@ fn apply_deterministic_metadata_scaffold(
     assessment: Option<&DatasetDesignAssessment>,
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
+
+    if evidence
+        .metadata_scaffold
+        .values
+        .get("cleavage_agent_details")
+        .is_some_and(|value| value == "not applicable")
+        && cleavage_value_is_likely_lysis_reagent(&proposal.cleavage_agent_details)
+    {
+        let original = proposal.cleavage_agent_details.clone();
+        proposal.cleavage_agent_details = "not applicable".into();
+        proposal.evidence_refs.remove("cleavage_agent_details");
+        issues.push(ValidationIssue {
+            level: "warning".into(),
+            code: "top_down_lysis_reagent_not_serialized_as_cleavage".into(),
+            row: 0,
+            column: "cleavage_agent_details".into(),
+            message: format!(
+                "replaced source-supported lysis reagent '{original}' with 'not applicable' because top-down intact-protein evidence indicates no enzymatic cleavage"
+            ),
+        });
+    }
 
     apply_metadata_scaffold_field_with_arbitration(
         "organism",
@@ -15258,6 +15288,39 @@ mod tests {
         );
         assert_eq!(proposal.sample_type, "not available");
         assert_eq!(issues.len(), 2);
+    }
+
+    #[test]
+    fn concentrated_formic_acid_is_not_a_cleavage_agent_for_top_down_data() {
+        assert!(cleavage_value_is_likely_lysis_reagent("75% formic acid"));
+        assert!(!cleavage_value_is_likely_lysis_reagent("trypsin"));
+        assert!(!cleavage_value_is_likely_lysis_reagent("formic acid"));
+
+        let mut proposal = SdrfProposal {
+            cleavage_agent_details: "75% formic acid".into(),
+            ..SdrfProposal::default()
+        };
+        let mut evidence = DatasetEvidence {
+            accession: String::new(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+        };
+        evidence
+            .metadata_scaffold
+            .values
+            .insert("cleavage_agent_details".into(), "not applicable".into());
+        let issues = apply_deterministic_metadata_scaffold(&mut proposal, &evidence, None);
+        assert_eq!(proposal.cleavage_agent_details, "not applicable");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "top_down_lysis_reagent_not_serialized_as_cleavage"));
     }
 
     #[test]
