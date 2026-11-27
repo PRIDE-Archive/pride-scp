@@ -7919,7 +7919,9 @@ fn obviously_invalid_field_value(field: &str, value: &str) -> bool {
             || v == "tmt labeling"
             || v == "tmtpro or tmt6plex"
             || v == "tmtpro/tmt6plex"
-            || v == "tmt pro or tmt 6plex";
+            || v == "tmt pro or tmt 6plex"
+            || v == "tmt isobaric labeling"
+            || v == "isobaric labeling";
     }
     if field == "cleavage_agent_details" {
         // Iodoacetamide and carbamidomethylation are alkylation/modification
@@ -16442,6 +16444,10 @@ mod tests {
             "NT=label free sample;AC=MS:1002038"
         );
         assert_eq!(serialized_label_value("TMT-labeling"), "not available");
+        assert_eq!(
+            serialized_label_value("TMT isobaric labeling"),
+            "not available"
+        );
         assert_eq!(serialized_label_value("TMT labeling"), "not available");
         assert_eq!(
             serialized_label_value("TMTpro or TMT6plex"),
