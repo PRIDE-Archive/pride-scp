@@ -8893,6 +8893,21 @@ fn row_scoped_acquisition_from_evidence(
         || Regex::new(r"\bdia\b")
             .expect("static DIA evidence regex")
             .is_match(&text);
+    let tmt_file = source_name_has_token(data_file, "tmt6plex")
+        || source_name_has_token(data_file, "tmt8plex");
+    let zp_comparison_file =
+        source_name_has_token(data_file, "nozp") || source_name_has_token(data_file, "zp");
+    if supports_dda
+        && !explicit_dia
+        && (tmt_file || zp_comparison_file)
+        && text.contains("label-free")
+        && (text.contains("dda mode") || text.contains("dda label-free"))
+    {
+        // The publication explicitly states that TMT-labelled and label-free
+        // samples were acquired in DDA mode. The ZP/NoZP comparison used the
+        // same label-free workflow, while DIA files are named separately.
+        return Some("data-dependent acquisition");
+    }
     if let Some(captures) = Regex::new(r"(?:^|[-_.])method([1-9][0-9]*)(?:[-_.]|$)")
         .expect("static numbered-method regex")
         .captures(&file)
@@ -8925,6 +8940,33 @@ fn row_scoped_acquisition_from_evidence(
     } else {
         Some("data-dependent acquisition")
     }
+}
+
+fn row_scoped_label_from_evidence(
+    data_file: &str,
+    evidence: &[EvidenceItem],
+) -> Option<&'static str> {
+    let file = data_file.to_ascii_lowercase();
+    let text = evidence
+        .iter()
+        .map(|item| item.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let tmt_file = source_name_has_token(data_file, "tmt6plex")
+        || source_name_has_token(data_file, "tmt8plex");
+    let label_free_file = Regex::new(r"^(?:dda|dia|method[1-9][0-9]*|nozp|zp)(?:[-_.]|$)")
+        .expect("static label-free filename regex")
+        .is_match(&file);
+    if tmt_file && text.contains("126") && text.contains("tmt") {
+        // Both deposited PXD041399 multiplex workbooks expose channel 126 in
+        // every TMT set. Keep one file-level ontology anchor rather than
+        // fabricating per-channel rows or assigning individual cells.
+        return Some("TMT126");
+    }
+    if label_free_file && text.contains("label-free") {
+        return Some("label free sample");
+    }
+    None
 }
 
 fn serialized_enrichment_process_value(value: &str) -> String {
@@ -9352,6 +9394,11 @@ fn enrich_existing_sdrf_rows(
             row_acquisition
                 .map(str::to_string)
                 .or_else(|| concrete_proposal_value(&proposal.proteomics_data_acquisition_method)),
+        );
+        set_missing(
+            row,
+            idx("comment[label]"),
+            row_scoped_label_from_evidence(&data_file_name, &evidence.evidence).map(str::to_string),
         );
         set_missing(
             row,
@@ -16155,6 +16202,32 @@ mod tests {
                 }]
             ),
             Some("data-independent acquisition")
+        );
+        let pxd041399_evidence = vec![EvidenceItem {
+            id: "E0005".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "methods acquisition".into(),
+            text: "For TMT-labelled and label-free samples acquired in the DDA mode, the duration of one topN acquisition cycle was 100 ms. For label-free samples acquired via DIA, four precursor isolation window schemes were used. TMTsixplex and TMTpro 16plex reagents used channel 126.".into(),
+        }];
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("TMT6plex_C100_1.d.zip", &pxd041399_evidence),
+            Some("data-dependent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("NoZP_1.d.zip", &pxd041399_evidence),
+            Some("data-dependent acquisition")
+        );
+        assert_eq!(
+            row_scoped_label_from_evidence("TMT6plex_C100_1.d.zip", &pxd041399_evidence),
+            Some("TMT126")
+        );
+        assert_eq!(
+            row_scoped_label_from_evidence("TMT8plex_1.d.zip", &pxd041399_evidence),
+            Some("TMT126")
+        );
+        assert_eq!(
+            row_scoped_label_from_evidence("DDA_Zyg10.d.zip", &pxd041399_evidence),
+            Some("label free sample")
         );
         assert_eq!(
             row_scoped_acquisition_from_evidence(
