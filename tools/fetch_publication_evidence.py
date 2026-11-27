@@ -313,7 +313,42 @@ def resolve_pmcid(row: dict[str, str], session: requests.Session, timeout: float
         timeout=timeout,
         tool="pride_scp_publication_evidence",
     )
-    return text_value(record.get("pmcid")) if record else ""
+    pmcid = text_value(record.get("pmcid")) if record else ""
+    if pmcid:
+        return pmcid
+    return accession_cited_pmcid(session, text_value(row.get("accession")), timeout)
+
+
+def accession_cited_pmcid(session: requests.Session, accession: str, timeout: float) -> str:
+    """Find the one open-access article whose full text cites this PXD.
+
+    PRIDE records often lack a reference until long after publication. Europe
+    PMC full-text search on the exact accession recovers the paper that
+    deposited it. Fail closed: only a single open-access hit is accepted,
+    because several citing papers may reuse the dataset.
+    """
+    if not re.fullmatch(r"PXD\d{6}", accession.upper()):
+        return ""
+    try:
+        data = session.get(
+            "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+            params={
+                "query": f'"{accession.upper()}" AND OPEN_ACCESS:Y',
+                "format": "json",
+                "resultType": "lite",
+                "pageSize": 5,
+            },
+            headers={"Accept": "application/json"},
+            timeout=timeout,
+        ).json()
+    except Exception:
+        return ""
+    hits = [
+        text_value(item.get("pmcid"))
+        for item in (data.get("resultList", {}).get("result", []) or [])
+        if isinstance(item, dict) and text_value(item.get("pmcid"))
+    ]
+    return hits[0] if len(hits) == 1 else ""
 
 
 def process_row(

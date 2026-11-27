@@ -1,0 +1,175 @@
+import http.server
+import importlib.util
+import io
+import tempfile
+import threading
+import unittest
+import zipfile
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "tools" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+ARCHIVE = load("list_archive_members")
+ROWS = load("extract_depositor_row_metadata")
+
+
+class _RangeHandler(http.server.BaseHTTPRequestHandler):
+    payload = b""
+
+    def log_message(self, *args):
+        pass
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.payload)))
+        self.end_headers()
+
+    def do_GET(self):
+        start, _, end = self.headers["Range"].removeprefix("bytes=").partition("-")
+        body = self.payload[int(start): int(end) + 1]
+        self.send_response(206)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def zip_bytes(members: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+class ArchiveMemberListingTest(unittest.TestCase):
+    def serve(self, payload: bytes) -> str:
+        handler = type("H", (_RangeHandler,), {"payload": payload})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/a.zip"
+
+    def test_pride_urls_are_rewritten_to_plain_http(self):
+        self.assertEqual(
+            ARCHIVE.http_url("https://ftp.pride.ebi.ac.uk/pride/data/x.zip"),
+            "http://ftp.pride.ebi.ac.uk/pride/data/x.zip",
+        )
+        self.assertEqual(ARCHIVE.http_url("https://example.org/x.zip"), "https://example.org/x.zip")
+
+    def test_acquisition_units_group_bruker_directories(self):
+        units = ARCHIVE.acquisition_units(
+            [
+                "sc/cell1.d/analysis.tdf",
+                "sc/cell1.d/analysis.tdf_bin",
+                "sc/cell2.d/",
+                "runs/sample.raw",
+                "notes.txt",
+            ]
+        )
+        self.assertEqual(
+            units,
+            [("cell1.d", "sc/cell1.d"), ("cell2.d", "sc/cell2.d"), ("sample.raw", "runs/sample.raw")],
+        )
+
+    def test_central_directory_and_local_header_walk_agree(self):
+        payload = zip_bytes({"sc/cell1.d/analysis.tdf": b"x" * 100, "sc/b.raw": b"y" * 50})
+        url = self.serve(payload)
+        size = ARCHIVE.remote_size(url)
+        self.assertEqual(ARCHIVE.central_directory_names(url, size), ["sc/cell1.d/analysis.tdf", "sc/b.raw"])
+        names, status, _ = ARCHIVE.local_header_names(url, size, None, False)
+        self.assertEqual(names, ["sc/cell1.d/analysis.tdf", "sc/b.raw"])
+        self.assertEqual(status, "true")
+
+    def test_truncated_archive_drops_the_cut_off_unit(self):
+        full = zip_bytes(
+            {
+                "sc/cell1.d/analysis.tdf": b"a" * 64,
+                "sc/cell2.d/analysis.tdf": b"b" * 64,
+                "sc/cell2.d/analysis.tdf_bin": b"c" * 4096,
+            }
+        )
+        cut = full[: full.index(b"c" * 4096) + 100]
+        url = self.serve(cut)
+        size = ARCHIVE.remote_size(url)
+        self.assertIsNone(ARCHIVE.central_directory_names(url, size))
+        names, status, _ = ARCHIVE.local_header_names(url, size, None, False)
+        self.assertEqual(status, "truncated_archive")
+        self.assertEqual(names, ["sc/cell1.d/analysis.tdf"])
+
+
+def xlsx_bytes(rows: list[list[str]], merges: list[str]) -> bytes:
+    def ref(r: int, c: int) -> str:
+        return f"{chr(65 + c)}{r + 1}"
+
+    cells = "".join(
+        f"<row r=\"{r + 1}\">"
+        + "".join(
+            f"<c r=\"{ref(r, c)}\" t=\"inlineStr\"><is><t>{v}</t></is></c>" for c, v in enumerate(row) if v
+        )
+        + "</row>"
+        for r, row in enumerate(rows)
+    )
+    merge_xml = "".join(f"<mergeCell ref=\"{m}\"/>" for m in merges)
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "xl/workbook.xml",
+            f"<workbook xmlns=\"{ns}\" xmlns:r=\"{rel_ns}\"><sheets>"
+            f"<sheet name=\"Fig 1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>",
+        )
+        zf.writestr(
+            "xl/_rels/workbook.xml.rels",
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+            "<Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\" Type=\"ws\"/></Relationships>",
+        )
+        zf.writestr(
+            "xl/worksheets/sheet1.xml",
+            f"<worksheet xmlns=\"{ns}\"><sheetData>{cells}</sheetData><mergeCells>{merge_xml}</mergeCells></worksheet>",
+        )
+    return buf.getvalue()
+
+
+class DepositorRowMetadataTest(unittest.TestCase):
+    def test_xlsx_merged_organism_cells_fill_rows(self):
+        data = xlsx_bytes(
+            [["File Name", "Organism"], ["a.raw", "Ecoli"], ["b.raw", ""], ["c.raw", "Bsubtilis"]],
+            ["B2:B3"],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "map.xlsx"
+            path.write_bytes(data)
+            known = {"a.raw": "a.raw", "b.raw": "b.raw", "c.raw": "c.raw"}
+            out, conflicts = ROWS.extract("PXD000001", [path], known)
+        self.assertEqual(conflicts, [])
+        self.assertEqual(
+            [(r["data_file"], r["value"], r["source_sheet"]) for r in out],
+            [("a.raw", "Ecoli", "Fig 1"), ("b.raw", "Ecoli", "Fig 1"), ("c.raw", "Bsubtilis", "Fig 1")],
+        )
+
+    def test_conflicting_values_are_dropped_and_unknown_files_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            one = Path(tmp) / "one.tsv"
+            two = Path(tmp) / "two.csv"
+            one.write_text("raw file\torganism\na.raw\tEcoli\nzzz.raw\tEcoli\nb.raw\tHuman\n")
+            two.write_text("file name,species\nA.RAW,Bsubtilis\nb.raw,Human\n")
+            out, conflicts = ROWS.extract("PXD000001", [one, two], {"a.raw": "a.raw", "b.raw": "b.raw"})
+        self.assertEqual([(r["data_file"], r["value"]) for r in out], [("b.raw", "Human")])
+        self.assertEqual(len(conflicts), 1)
+        self.assertIn("a.raw", conflicts[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

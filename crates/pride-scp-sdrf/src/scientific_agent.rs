@@ -9160,6 +9160,31 @@ fn apply_evidence_backed_existing_sdrf_repairs(
     if previous.eq_ignore_ascii_case(canonical.trim()) {
         return Vec::new();
     }
+    if let Some((structured, structured_refs)) =
+        crate::structured_project_acquisition(&evidence.evidence)
+    {
+        let same_kind = |a: &str, b: &str| {
+            let a = a.to_ascii_lowercase();
+            let b = b.to_ascii_lowercase();
+            (a.contains("independent") && b.contains("independent"))
+                || (a.contains("dependent")
+                    && !a.contains("independent")
+                    && b.contains("dependent")
+                    && !b.contains("independent"))
+        };
+        if !same_kind(&structured, &canonical) {
+            return vec![ValidationIssue {
+                level: "warning".into(),
+                code: "scientific_agent_acquisition_override_blocked_by_structured_project".into(),
+                row: 0,
+                column: "comment[proteomics data acquisition method]".into(),
+                message: format!(
+                    "agent project acquisition '{}' was not broadcast because PRIDE experimentTypes declares '{}' (refs {:?}); kept existing '{}'",
+                    canonical, structured, structured_refs, previous
+                ),
+            }];
+        }
+    }
 
     let mut changed = 0usize;
     for row in rows.iter_mut() {
@@ -10649,6 +10674,10 @@ fn compile_workspace_with_trusted_partial_sdrf(
             }
         }
     }
+
+    issues.extend(crate::apply_depositor_row_values(
+        &headers, &mut rows, evidence,
+    ));
 
     issues.extend(apply_branch_row_selector_isolation_projection(
         &headers,
@@ -18970,5 +18999,141 @@ mod tests {
         assert!(issues.iter().any(|issue| {
             issue.code == "scientific_agent_concrete_override_requires_uniform_existing_value"
         }));
+    }
+
+    /// Offline replay harness: recompile a saved workspace without Ollama.
+    /// Usage: REPLAY_EVIDENCE=... REPLAY_STATE=... REPLAY_OUT=... cargo test -p pride-scp-sdrf replay_saved_workspace -- --ignored
+    #[test]
+    #[ignore]
+    fn replay_saved_workspace() {
+        let (Ok(ev), Ok(st), Ok(out)) = (
+            std::env::var("REPLAY_EVIDENCE"),
+            std::env::var("REPLAY_STATE"),
+            std::env::var("REPLAY_OUT"),
+        ) else {
+            return;
+        };
+        let evidence: DatasetEvidence =
+            serde_json::from_str(&fs::read_to_string(ev).unwrap()).unwrap();
+        // Optionally rebuild evidence from the original inputs so evidence-time
+        // changes (annotation tables, archive listings) are exercised.
+        let evidence = match std::env::var("REPLAY_REBUILD_SNAPSHOT") {
+            Ok(snapshot) if !snapshot.is_empty() => {
+                let opts = SdrfAnnotateOptions {
+                    snapshot_dir: PathBuf::from(snapshot),
+                    annotations_dir: PathBuf::from(
+                        std::env::var("REPLAY_ANNOTATIONS").unwrap_or_default(),
+                    ),
+                    publication_manifest: std::env::var("REPLAY_PUBLICATION_MANIFEST")
+                        .ok()
+                        .filter(|p| !p.is_empty())
+                        .map(PathBuf::from),
+                    manuscript_text_paths: Vec::new(),
+                    output_dir: PathBuf::from("."),
+                    accessions: vec![evidence.accession.clone()],
+                    accessions_file: None,
+                    resolved_sdrf_dir: std::env::var("REPLAY_RESOLVED")
+                        .ok()
+                        .filter(|p| !p.is_empty())
+                        .map(PathBuf::from),
+                    explicit_row_mapping_manifest: None,
+                    model: String::new(),
+                    ollama_url: String::new(),
+                    timeout_seconds: 1,
+                    max_evidence_items: 128,
+                    max_evidence_chars: 60000,
+                    max_files_in_prompt: 64,
+                    force: true,
+                    progress: false,
+                };
+                let mut rebuilt = crate::build_evidence(&opts, &evidence.accession).unwrap();
+                // Keep the saved evidence items (agent refs point at their ids);
+                // take the rebuilt inventory and deterministic tables, and
+                // recompute the study design against the saved items.
+                let saved_items = evidence.evidence.clone();
+                let new_items = std::mem::take(&mut rebuilt.evidence);
+                rebuilt.evidence = saved_items;
+                // Evidence items new since the saved run (newly relevant project
+                // fields, newly discovered publications) are appended with fresh
+                // ids so saved agent refs keep pointing at the same items.
+                if std::env::var("REPLAY_APPEND_NEW_PROJECT_EVIDENCE").is_ok() {
+                    for item in new_items {
+                        if !rebuilt
+                            .evidence
+                            .iter()
+                            .any(|e| e.source_label == item.source_label)
+                        {
+                            let id = format!("E{:04}", rebuilt.evidence.len() + 1);
+                            rebuilt.evidence.push(EvidenceItem { id, ..item });
+                        }
+                    }
+                }
+                rebuilt.study_design =
+                    crate::infer_study_design_scaffold(&rebuilt.raw_files, &rebuilt.evidence);
+                let row_values = std::mem::take(&mut rebuilt.metadata_scaffold.row_values);
+                let archive_members =
+                    std::mem::take(&mut rebuilt.metadata_scaffold.archive_members);
+                rebuilt.metadata_scaffold = crate::infer_deterministic_metadata_scaffold(
+                    &rebuilt.evidence,
+                    &rebuilt.study_design,
+                );
+                rebuilt.metadata_scaffold.row_values = row_values;
+                rebuilt.metadata_scaffold.archive_members = archive_members;
+                if let Ok(path) = std::env::var("REPLAY_DUMP_EVIDENCE") {
+                    fs::write(path, serde_json::to_string_pretty(&rebuilt).unwrap()).unwrap();
+                }
+                rebuilt
+            }
+            _ => evidence,
+        };
+        let state: ScientificWorkspaceState =
+            serde_json::from_str(&fs::read_to_string(st).unwrap()).unwrap();
+        let mappings = match std::env::var("REPLAY_MAPPINGS") {
+            Ok(path) if !path.is_empty() => crate::load_explicit_row_mappings(
+                Path::new(&path),
+                &evidence.accession,
+                &evidence.raw_files,
+            )
+            .unwrap(),
+            _ => Vec::new(),
+        };
+        let compiled = compile_workspace(&evidence, &state, &mappings).unwrap();
+        crate::write_sdrf(Path::new(&out), &compiled.headers, &compiled.rows).unwrap();
+        let issues = validate_scientific_workspace_rows(
+            &compiled.headers,
+            &compiled.rows,
+            &evidence,
+            &compiled.proposal.relation_mode,
+            &mappings,
+            false,
+        );
+        let errors = issues.iter().filter(|i| i.level == "error").count();
+        if let Ok(path) = std::env::var("REPLAY_ISSUES") {
+            let text = compiled
+                .issues
+                .iter()
+                .chain(issues.iter())
+                .map(|i| {
+                    format!(
+                        "{}\t{}\t{}\t{}\t{}",
+                        i.level, i.code, i.row, i.column, i.message
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            fs::write(path, text).unwrap();
+        }
+        if std::env::var("REPLAY_PROPOSAL").is_ok() {
+            println!(
+                "REPLAY_PROPOSAL {}",
+                serde_json::to_string(&compiled.proposal).unwrap()
+            );
+        }
+        println!(
+            "REPLAY mode={} rows={} errors={}",
+            compiled.generation_mode,
+            compiled.rows.len(),
+            errors
+        );
     }
 }

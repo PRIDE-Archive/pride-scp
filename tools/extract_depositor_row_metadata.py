@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Extract per-data-file metadata from depositor spreadsheets/tables.
+
+Depositors often upload a small mapping workbook (``.xlsx``/``.tsv``/``.csv``)
+next to their RAW files, e.g. ``FileName | organism | condition``. This tool
+reads such tables with the standard library only, keeps rows whose filename
+column matches a data file in the PRIDE inventory, and writes a long-format
+TSV that the SDRF generator loads from ``<annotations-dir>/<PXD>/``:
+
+    accession, data_file, field, value, source_file, source_sheet, source_row
+
+Only columns whose header names a supported SDRF field are exported (currently
+organism/species). Values are copied verbatim; canonicalisation happens in the
+generator. A data file with conflicting non-empty values for one field across
+sheets is dropped for that field (fail closed) and reported on stderr.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import io
+import json
+import re
+import sys
+import zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+FILE_HEADER = re.compile(r"(?i)^\s*(file ?name|raw ?file(?: ?name)?|data ?file|file)\s*$")
+FIELD_HEADERS = {
+    "organism": re.compile(r"(?i)^\s*(organism|species)\s*$"),
+}
+FIELDS = ["accession", "data_file", "field", "value", "source_file", "source_sheet", "source_row"]
+
+
+def local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def col_index(ref: str) -> int:
+    letters = re.match(r"[A-Z]+", ref).group(0)
+    n = 0
+    for ch in letters:
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def xlsx_tables(data: bytes) -> list[tuple[str, list[list[str]]]]:
+    """Return (sheet name, rows) with merged ranges filled from their anchor."""
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            for si in ET.fromstring(zf.read("xl/sharedStrings.xml")):
+                if local(si.tag) == "si":
+                    shared.append("".join(t.text or "" for t in si.iter() if local(t.tag) == "t"))
+        wb = ET.fromstring(zf.read("xl/workbook.xml"))
+        rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+        targets = {r.attrib["Id"]: r.attrib["Target"] for r in rels}
+        out = []
+        for sheet in wb.iter():
+            if local(sheet.tag) != "sheet":
+                continue
+            rid = next(v for k, v in sheet.attrib.items() if local(k) == "id")
+            target = targets[rid].lstrip("/")
+            path = target if target.startswith("xl/") else f"xl/{target}"
+            root = ET.fromstring(zf.read(path))
+            cells: dict[tuple[int, int], str] = {}
+            for c in root.iter():
+                if local(c.tag) != "c" or "r" not in c.attrib:
+                    continue
+                ref = c.attrib["r"]
+                row = int(re.search(r"\d+", ref).group(0)) - 1
+                kind = c.attrib.get("t", "")
+                if kind == "inlineStr":
+                    value = "".join(t.text or "" for t in c.iter() if local(t.tag) == "t")
+                else:
+                    value = next((v.text or "" for v in c if local(v.tag) == "v"), "")
+                    if kind == "s" and value.isdigit() and int(value) < len(shared):
+                        value = shared[int(value)]
+                value = " ".join(value.split())
+                if value:
+                    cells[(row, col_index(ref))] = value
+            for m in root.iter():
+                if local(m.tag) != "mergeCell":
+                    continue
+                a, _, b = m.attrib["ref"].partition(":")
+                if not b:
+                    continue
+                r0, c0 = int(re.search(r"\d+", a).group(0)) - 1, col_index(a)
+                r1, c1 = int(re.search(r"\d+", b).group(0)) - 1, col_index(b)
+                anchor = cells.get((r0, c0))
+                if anchor is None:
+                    continue
+                for r in range(r0, r1 + 1):
+                    for cc in range(c0, c1 + 1):
+                        cells.setdefault((r, cc), anchor)
+            if not cells:
+                continue
+            nrows = max(r for r, _ in cells) + 1
+            ncols = max(c for _, c in cells) + 1
+            rows = [[cells.get((r, c), "") for c in range(ncols)] for r in range(nrows)]
+            out.append((sheet.attrib.get("name", path), rows))
+        return out
+
+
+def delimited_table(data: bytes, delimiter: str) -> list[tuple[str, list[list[str]]]]:
+    text = data.decode("utf-8-sig", errors="replace")
+    return [("", [[" ".join(c.split()) for c in row] for row in csv.reader(io.StringIO(text), delimiter=delimiter)])]
+
+
+def tables_for(path: Path) -> list[tuple[str, list[list[str]]]]:
+    data = path.read_bytes()
+    suffix = path.suffix.lower()
+    if suffix == ".xlsx":
+        return xlsx_tables(data)
+    if suffix == ".tsv" or suffix == ".txt":
+        return delimited_table(data, "\t")
+    if suffix == ".csv":
+        return delimited_table(data, ",")
+    return []
+
+
+def inventory(files_json: Path) -> dict[str, str]:
+    data = json.loads(files_json.read_text())
+    items = data if isinstance(data, list) else data.get("files") or data.get("_embedded", {}).get("files", [])
+    return {str(i.get("fileName", "")).strip().lower(): str(i.get("fileName", "")).strip() for i in items if i.get("fileName")}
+
+
+def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple[list[dict[str, str]], list[str]]:
+    values: dict[tuple[str, str], dict[str, dict[str, str]]] = {}
+    for source in sources:
+        for sheet, rows in tables_for(source):
+            header_row = next((i for i, r in enumerate(rows[:20]) if any(FILE_HEADER.match(c) for c in r)), None)
+            if header_row is None:
+                continue
+            header = rows[header_row]
+            file_col = next(i for i, c in enumerate(header) if FILE_HEADER.match(c))
+            field_cols = {
+                field: i for field, rx in FIELD_HEADERS.items() for i, c in enumerate(header) if rx.match(c)
+            }
+            if not field_cols:
+                continue
+            for offset, row in enumerate(rows[header_row + 1:], start=header_row + 2):
+                if file_col >= len(row):
+                    continue
+                name = row[file_col].strip().rsplit("/", 1)[-1]
+                data_file = known.get(name.lower())
+                if not data_file:
+                    continue
+                for field, col in field_cols.items():
+                    value = row[col].strip() if col < len(row) else ""
+                    if not value:
+                        continue
+                    values.setdefault((data_file, field), {}).setdefault(value, {
+                        "source_file": source.name,
+                        "source_sheet": sheet,
+                        "source_row": str(offset),
+                    })
+    out, conflicts = [], []
+    for (data_file, field), by_value in sorted(values.items()):
+        if len(by_value) != 1:
+            conflicts.append(f"{accession} {data_file} {field}: {sorted(by_value)}")
+            continue
+        value, prov = next(iter(by_value.items()))
+        out.append({"accession": accession, "data_file": data_file, "field": field, "value": value, **prov})
+    return out, conflicts
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--accession", required=True)
+    parser.add_argument("--files-json", required=True, type=Path, help="PRIDE snapshot files/<PXD>.json")
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("sources", nargs="+", type=Path, help="depositor .xlsx/.tsv/.csv tables")
+    args = parser.parse_args()
+    rows, conflicts = extract(args.accession.upper(), args.sources, inventory(args.files_json))
+    for line in conflicts:
+        print(f"conflict (dropped): {line}", file=sys.stderr)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with args.output.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=FIELDS, delimiter="\t", lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    print(json.dumps({"rows": len(rows), "conflicts": len(conflicts)}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
