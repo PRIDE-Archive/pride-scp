@@ -7113,7 +7113,15 @@ fn normalize_isolation_method_value(value: &str) -> String {
     let trimmed = value.trim();
     let normalized = trimmed.to_ascii_lowercase();
     match normalized.as_str() {
-        "facs" | "fluorescence-activated cell sorting" | "fluorescence activated cell sorting" => {
+        "facs"
+        | "facs sorting"
+        | "facs-sorted"
+        | "facs sorted"
+        | "flow cytometry sorting"
+        | "flow-cytometry sorting"
+        | "fluorescence-activated cell sorting"
+        | "fluorescence activated cell sorting" =>
+        {
             "FACS".into()
         }
         "cellenone" | "cellenone automated cell picking" => "cellenONE".into(),
@@ -16692,6 +16700,12 @@ mod tests {
     fn isolation_alias_normalization_is_bounded_and_source_faithful() {
         assert_eq!(
             normalize_isolation_method_value("fluorescence activated cell sorting"),
+            "FACS"
+        );
+        assert_eq!(normalize_isolation_method_value("FACS sorting"), "FACS");
+        assert_eq!(normalize_isolation_method_value("FACS-sorted"), "FACS");
+        assert_eq!(
+            normalize_isolation_method_value("flow cytometry sorting"),
             "FACS"
         );
         assert_eq!(normalize_isolation_method_value("Nano-POTS"), "nanoPOTS");
