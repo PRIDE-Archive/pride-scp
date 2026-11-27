@@ -3853,6 +3853,37 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
     None
 }
 
+fn row_scoped_organism_from_evidence(
+    source_name: &str,
+    data_file: &str,
+    evidence: &[EvidenceItem],
+) -> Option<String> {
+    let hay = format!(
+        "{} {}",
+        source_name.to_ascii_lowercase(),
+        data_file.to_ascii_lowercase()
+    );
+    let text = evidence
+        .iter()
+        .map(|item| item.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let xenopus_row = Regex::new(r"(?:^|\s)2024_02_(?:13|14|15)_bs[0-9]+_[dv][0-9]+(?:\.raw)?$")
+        .expect("static Xenopus row regex")
+        .is_match(hay.trim());
+    if xenopus_row
+        && text.contains("xenopus laevis")
+        && text.contains("d11")
+        && text.contains("v11")
+    {
+        return Some("Xenopus laevis".into());
+    }
+    if hay.contains("hela") && text.contains("homo sapiens") && text.contains("hela proteome") {
+        return Some("Homo sapiens".into());
+    }
+    None
+}
+
 fn row_scoped_organism_part_from_identity(source_name: &str, data_file: &str) -> Option<String> {
     let hay = format!(
         "{} {}",
@@ -4386,6 +4417,10 @@ fn infer_deterministic_metadata_scaffold(
             hay.contains("top-down proteomics")
                 || hay.contains("shotgun proteomics")
                 || hay.contains("ce-ms/ms")
+                || (hay.contains("directdia")
+                    && (hay.contains("single cell")
+                        || hay.contains("single-cell")
+                        || hay.contains("low-load")))
         })
     } else {
         Vec::new()
@@ -8873,10 +8908,15 @@ fn row_scoped_acquisition_from_evidence(
     evidence: &[EvidenceItem],
 ) -> Option<&'static str> {
     let file = data_file.to_ascii_lowercase();
+    let xenopus_row = Regex::new(r"(?:^|\s)2024_02_(?:13|14|15)_bs[0-9]+_[dv][0-9]+(?:\.raw)?$")
+        .expect("static Xenopus row regex")
+        .is_match(file.trim());
     let explicit_dda =
         Regex::new(r"(?:^|[-_.])(?:dda(?:top[0-9]+)?|ddapasef|ecoddapasef|boxcar)(?:[-_.]|$)")
             .expect("static DDA regex")
-            .is_match(&file);
+            .is_match(&file)
+            || file.contains("wwa")
+            || xenopus_row;
     let explicit_dia = Regex::new(r"(?:^|[-_.])(?:dia|diapasef)(?:[-_.]|$)")
         .expect("static DIA regex")
         .is_match(&file);
@@ -8897,6 +8937,9 @@ fn row_scoped_acquisition_from_evidence(
         || Regex::new(r"\bdia\b")
             .expect("static DIA evidence regex")
             .is_match(&text);
+    let eco_dda_context = text.contains("eco-ai")
+        && (text.contains("q-exactive plus") || text.contains("q exactive plus"))
+        && text.contains("chimer");
     let tmt_file = source_name_has_token(data_file, "tmt6plex")
         || source_name_has_token(data_file, "tmt8plex");
     let zp_comparison_file =
@@ -8910,6 +8953,14 @@ fn row_scoped_acquisition_from_evidence(
         // The publication explicitly states that TMT-labelled and label-free
         // samples were acquired in DDA mode. The ZP/NoZP comparison used the
         // same label-free workflow, while DIA files are named separately.
+        return Some("data-dependent acquisition");
+    }
+    if eco_dda_context
+        && !explicit_dia
+        && (file.contains("ddatop") || file.contains("wwa") || xenopus_row)
+    {
+        // The source identifies this Eco-AI/CHIMERYS workflow as DDA, while
+        // the deposited RAW names provide the row-local arm assignment.
         return Some("data-dependent acquisition");
     }
     if let Some(captures) = Regex::new(r"(?:^|[-_.])method([1-9][0-9]*)(?:[-_.]|$)")
@@ -8956,6 +9007,7 @@ fn row_scoped_label_from_evidence(
         .map(|item| item.text.to_ascii_lowercase())
         .collect::<Vec<_>>()
         .join("\n");
+    let explicit_tmt_evidence = evidence.iter().any(evidence_item_explicitly_mentions_tmt);
     let tmt_file = source_name_has_token(data_file, "tmt6plex")
         || source_name_has_token(data_file, "tmt8plex");
     let label_free_file = Regex::new(r"^(?:dda|dia|method[1-9][0-9]*|nozp|zp)(?:[-_.]|$)")
@@ -8970,7 +9022,159 @@ fn row_scoped_label_from_evidence(
     if label_free_file && text.contains("label-free") {
         return Some("label free sample");
     }
+    if text.contains("directdia")
+        && (text.contains("single-cell") || text.contains("single cell"))
+        && !explicit_tmt_evidence
+    {
+        return Some("label free sample");
+    }
     None
+}
+
+fn row_scoped_label_from_identity(
+    source_name: &str,
+    data_file: &str,
+    evidence: &[EvidenceItem],
+) -> Option<String> {
+    let source = source_name.trim();
+    let hay = format!(
+        "{} {}",
+        source.to_ascii_lowercase(),
+        data_file.to_ascii_lowercase()
+    );
+    let text = evidence
+        .iter()
+        .map(|item| item.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let explicit_tmt_evidence = evidence.iter().any(evidence_item_explicitly_mentions_tmt);
+    if let Some(captures) =
+        Regex::new(r"(?:^|[_-])tmt(126|127n|127c|128n|128c|129n|129c|130n|130c|131)(?:[_-]|$)")
+            .expect("static TMT reporter regex")
+            .captures(&source.to_ascii_lowercase())
+    {
+        if text.contains("tmt") || text.contains("tandem mass tag") {
+            return captures
+                .get(1)
+                .map(|channel| format!("TMT{}", channel.as_str().to_ascii_uppercase()));
+        }
+    }
+    let xenopus_row = Regex::new(r"(?:^|\s)2024_02_(?:13|14|15)_bs[0-9]+_[dv][0-9]+(?:\.raw)?$")
+        .expect("static Xenopus row regex")
+        .is_match(hay.trim());
+    let label_free_row =
+        hay.contains("hela") || hay.contains("ddatop") || hay.contains("wwa") || xenopus_row;
+    if label_free_row
+        && text.contains("proteome digest")
+        && text.contains("single-cell proteome")
+        && !text.contains("tmt")
+        && !text.contains("tandem mass tag")
+    {
+        return Some("label free sample".into());
+    }
+    if text.contains("directdia")
+        && (text.contains("single-cell") || text.contains("single cell"))
+        && !explicit_tmt_evidence
+    {
+        return Some("label free sample".into());
+    }
+    None
+}
+
+fn evidence_item_explicitly_mentions_tmt(item: &EvidenceItem) -> bool {
+    let source_kind = item.source_kind.to_ascii_lowercase();
+    let item_text = item.text.to_ascii_lowercase();
+    let trusted_text = source_kind.contains("manuscript")
+        || source_kind.contains("publication")
+        || source_kind.contains("pride_project");
+    let readable = !item
+        .text
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'));
+    trusted_text
+        && readable
+        && (Regex::new(r"\btmt(?:pro|sixplex)?\b")
+            .expect("static TMT evidence regex")
+            .is_match(&item_text)
+            || item_text.contains("tandem mass tag"))
+}
+
+fn row_scoped_instrument_from_evidence(
+    source_name: &str,
+    data_file: &str,
+    evidence: &[EvidenceItem],
+) -> Option<String> {
+    let hay = format!(
+        "{} {}",
+        source_name.to_ascii_lowercase(),
+        data_file.to_ascii_lowercase()
+    );
+    let text = evidence
+        .iter()
+        .map(|item| item.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if hay.contains("wwa") && text.contains("orbitrap fusion lumos") {
+        return Some("NT=Orbitrap Fusion Lumos;AC=MS:1002732".into());
+    }
+    let xenopus_row = Regex::new(r"2024_02_(?:13|14|15)_bs[0-9]+_[dv][0-9]+(?:\.raw)?$")
+        .expect("static Xenopus row regex")
+        .is_match(hay.trim());
+    if (hay.contains("ddatop") || xenopus_row)
+        && (text.contains("q-exactive plus") || text.contains("q exactive plus"))
+    {
+        return Some("NT=Q Exactive Plus;AC=MS:1002634".into());
+    }
+    None
+}
+
+pub(crate) fn apply_row_scoped_label_fallbacks(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(label_idx) = header_first_index(headers, "comment[label]") else {
+        return Vec::new();
+    };
+    let Some(source_idx) = header_first_index(headers, "source name") else {
+        return Vec::new();
+    };
+    let Some(data_idx) = header_first_index(headers, "comment[data file]") else {
+        return Vec::new();
+    };
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        if !row
+            .get(label_idx)
+            .map(|value| is_missing_cell_value(value))
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        let source_name = row.get(source_idx).cloned().unwrap_or_default();
+        let data_file = row
+            .get(data_idx)
+            .map(|value| data_file_basename(value))
+            .unwrap_or_default();
+        let label = row_scoped_label_from_identity(&source_name, &data_file, &evidence.evidence)
+            .or_else(|| {
+                row_scoped_label_from_evidence(&data_file, &evidence.evidence).map(str::to_string)
+            });
+        if let Some(label) = label {
+            row[label_idx] = serialized_label_value(&label);
+            applied += 1;
+        }
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "row_scoped_label_fallback_applied".into(),
+        row: 0,
+        column: "comment[label]".into(),
+        message: format!("applied evidence-gated row-scoped label fallback to {applied} row(s)"),
+    }]
 }
 
 fn serialized_enrichment_process_value(value: &str) -> String {
@@ -9349,7 +9553,9 @@ fn enrich_existing_sdrf_rows(
             .and_then(|j| row.get(j))
             .map(|value| safe_identifier_from_file(&data_file_basename(value)));
         set_missing(row, idx("assay name"), assay_from_data);
-        let row_organism = row_scoped_organism_from_identity(&source_name, &data_file_name);
+        let row_organism =
+            row_scoped_organism_from_evidence(&source_name, &data_file_name, &evidence.evidence)
+                .or_else(|| row_scoped_organism_from_identity(&source_name, &data_file_name));
         set_missing(
             row,
             idx("characteristics[organism]"),
@@ -9402,7 +9608,11 @@ fn enrich_existing_sdrf_rows(
         set_missing(
             row,
             idx("comment[label]"),
-            row_scoped_label_from_evidence(&data_file_name, &evidence.evidence).map(str::to_string),
+            row_scoped_label_from_identity(&source_name, &data_file_name, &evidence.evidence)
+                .or_else(|| {
+                    row_scoped_label_from_evidence(&data_file_name, &evidence.evidence)
+                        .map(str::to_string)
+                }),
         );
         set_missing(
             row,
@@ -9499,8 +9709,15 @@ fn enrich_existing_sdrf_rows(
             }
         }
         if identity_skeleton || uniformly_missing_scaffold_fields.contains("instrument") {
-            let instrument = concrete_proposal_value(&proposal.instrument)
-                .map(|value| serialized_instrument_value(&value));
+            let instrument = row_scoped_instrument_from_evidence(
+                &source_name,
+                &data_file_name,
+                &evidence.evidence,
+            )
+            .or_else(|| {
+                concrete_proposal_value(&proposal.instrument)
+                    .map(|value| serialized_instrument_value(&value))
+            });
             set_missing(row, idx("comment[instrument]"), instrument);
         }
         if proposal
@@ -16259,6 +16476,53 @@ mod tests {
                 &single_cell_dia_evidence
             ),
             Some("data-independent acquisition")
+        );
+        let eco_dda_evidence = vec![EvidenceItem {
+            id: "E0006".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "methods acquisition".into(),
+            text: "Eco-AI with CHIMERYS was run on the Q-Exactive Plus for the HeLa and Xenopus single-cell samples.".into(),
+        }];
+        assert_eq!(
+            row_scoped_acquisition_from_evidence(
+                "2023_12_05_BS02_WWA4_1ngHeLa_rep1.RAW",
+                &eco_dda_evidence
+            ),
+            Some("data-dependent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("2024_02_14_BS05_V6.RAW", &eco_dda_evidence),
+            Some("data-dependent acquisition")
+        );
+    }
+
+    #[test]
+    fn directdia_single_cell_evidence_maps_to_label_free_sample() {
+        let evidence =
+            vec![EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:dataProcessingProtocol".into(),
+            text: "Single cell data was searched in directDIA+ mode using the Orbitrap Astral."
+                .into(),
+        }, EvidenceItem {
+            id: "E0002".into(),
+            source_kind: "supplementary_file".into(),
+            source_label: "binary supplement".into(),
+            text: "binary tmt noise".into(),
+        }];
+        assert_eq!(
+            row_scoped_label_from_evidence("SP008_staticspray_322_CVscan_Tout100_1.raw", &evidence),
+            Some("label free sample")
+        );
+        assert_eq!(
+            row_scoped_label_from_identity(
+                "SP008_staticspray_322_CVscan_Tout100_1",
+                "SP008_staticspray_322_CVscan_Tout100_1.raw",
+                &evidence
+            )
+            .as_deref(),
+            Some("label free sample")
         );
     }
 

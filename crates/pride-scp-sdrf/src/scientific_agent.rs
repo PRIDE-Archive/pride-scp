@@ -10554,6 +10554,9 @@ fn compile_workspace_with_trusted_partial_sdrf(
 
     let (mut headers, mut rows, mut generation_mode) =
         draft_rows_with_explicit_mappings(&proposal, evidence, explicit_mappings)?;
+    issues.extend(crate::apply_row_scoped_label_fallbacks(
+        &headers, &mut rows, evidence,
+    ));
     let evidence_backed_repair_issues =
         apply_evidence_backed_existing_sdrf_repairs(&headers, &mut rows, evidence, state);
     deterministic_repairs.extend(
