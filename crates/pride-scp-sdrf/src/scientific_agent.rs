@@ -8306,6 +8306,13 @@ fn isolation_canonicalization_is_observation_faithful(
     // in the cited evidence. Hardened mode only accepts that canonical value
     // when the observation itself explicitly describes a picking operation.
     match canonical.as_str() {
+        "facs" => {
+            observed == "fluorescence activated cell sorting"
+                || observed == "fluorescence activated cell sort"
+                || observed == "fluorescence activated cell sorted"
+                || observed == "fluorescence activated cell sorting method"
+                || observed == "fluorescence activated cell sort method"
+        }
         "manual picking" => {
             observed.contains("manual picking")
                 || observed.contains("manual pick")
