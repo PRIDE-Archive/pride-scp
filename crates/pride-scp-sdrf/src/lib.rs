@@ -9130,8 +9130,39 @@ fn row_scoped_label_from_identity(
         .collect::<Vec<_>>()
         .join("\n");
     let explicit_tmt_evidence = evidence.iter().any(evidence_item_explicitly_mentions_tmt);
+    let source_lower = source.to_ascii_lowercase();
+    if let Some(channel) = source_lower
+        .split(|character| matches!(character, '_' | '-'))
+        .find_map(|token| {
+            let channel = token.strip_prefix("tmt")?;
+            matches!(
+                channel,
+                "126"
+                    | "127n"
+                    | "127c"
+                    | "128n"
+                    | "128c"
+                    | "129n"
+                    | "129c"
+                    | "130n"
+                    | "130c"
+                    | "131n"
+                    | "131c"
+                    | "131"
+                    | "132n"
+                    | "132c"
+                    | "133n"
+                    | "133c"
+                    | "134n"
+                    | "134c"
+            )
+            .then_some(channel)
+        })
+    {
+        return Some(format!("TMT{}", channel.to_ascii_uppercase()));
+    }
     if let Some(captures) = Regex::new(
-        r"(?:^|[_-])(?:tmt|cp[_-])(126|127n|127c|128n|128c|129n|129c|130n|130c|131n|131c|131)(?:[_-]|$)",
+        r"(?:^|[_-])(?:tmt|cp[_-])(126|127n|127c|128n|128c|129n|129c|130n|130c|131n|131c|131|132n|132c|133n|133c|134n|134c)(?:[_-]|$)",
     )
     .expect("static TMT reporter regex")
     .captures(&source.to_ascii_lowercase())
@@ -16480,6 +16511,10 @@ mod tests {
         assert_eq!(
             row_scoped_label_from_identity("A549_MTX_48h_splitCP_R1_CP_131C", "run.raw", &[],),
             Some("TMT131C".into())
+        );
+        assert_eq!(
+            row_scoped_label_from_identity("A549_MTX_48h_TMTpro_R1_TMT134N", "run.raw", &[],),
+            Some("TMT134N".into())
         );
         assert_eq!(serialized_label_value("TMT labeling"), "not available");
         assert_eq!(
