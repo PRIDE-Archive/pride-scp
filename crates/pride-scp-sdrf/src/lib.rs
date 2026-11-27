@@ -3017,6 +3017,9 @@ fn infer_isolation_method_scaffold(evidence: &[EvidenceItem]) -> Option<(String,
         if hay.contains("cellenone") {
             observed.push(("cellenONE", 25));
         }
+        if hay.contains("cellenion") && hay.contains("proteochip") {
+            observed.push(("cellenion proteoCHIP", 25));
+        }
         if hay.contains("laser capture microdissection")
             || (hay.contains("laser capture") && hay.contains("cell"))
             || (hay.contains(" lcm ") && hay.contains("cell"))
@@ -3102,6 +3105,10 @@ fn infer_isolation_method_scaffold(evidence: &[EvidenceItem]) -> Option<(String,
 
 fn infer_isolation_template_gap(evidence: &[EvidenceItem]) -> Option<TemplateCompatibilityGap> {
     let unsupported = [
+        (
+            "cellenion proteoCHIP",
+            &["cellenion", "proteochip"] as &[&str],
+        ),
         ("tDISCO", &["tdisco"] as &[&str]),
         ("evDISCO", &["evdisco"] as &[&str]),
         (
