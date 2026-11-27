@@ -3818,7 +3818,14 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
     if hay.contains("escherichia") || hay.contains("e_coli") || hay.contains("ecoli") {
         return Some("Escherichia coli".into());
     }
-    if hay.contains("ht22") || hay.contains("mouse") {
+    if hay.contains("ht22")
+        || hay.contains("mouse")
+        || hay.contains("mc38")
+        || hay.contains("macpbs")
+        || hay.contains("mact")
+        || hay.contains("raw_264")
+        || hay.contains("raw264")
+    {
         return Some("Mus musculus".into());
     }
     if hay.contains("hela")
@@ -3842,6 +3849,33 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
         || hay.contains("yeast")
     {
         return Some("Saccharomyces cerevisiae".into());
+    }
+    None
+}
+
+fn row_scoped_organism_part_from_identity(source_name: &str, data_file: &str) -> Option<String> {
+    let hay = format!(
+        "{} {}",
+        source_name.to_ascii_lowercase(),
+        data_file.to_ascii_lowercase()
+    );
+    if hay.contains("lung") {
+        return Some("lung".into());
+    }
+    if hay.contains("liver") {
+        return Some("liver".into());
+    }
+    if hay.contains("brain") {
+        return Some("brain".into());
+    }
+    if hay.contains("hela")
+        || hay.contains("mc38")
+        || hay.contains("macpbs")
+        || hay.contains("mact")
+        || hay.contains("raw_264")
+        || hay.contains("raw264")
+    {
+        return Some("cell culture".into());
     }
     None
 }
@@ -4720,15 +4754,22 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
     let resolved_repository_sdrf = resolved_sdrf.as_ref().filter(|p| {
         existing_sdrf_has_bidirectional_repository_coverage(p, &raw_files)
             || existing_sdrf_is_strict_repository_subset(p, &raw_files)
+            // A staged identity skeleton is an approved row/file identity input.
+            // It may name members of generic repository archives that are not
+            // present in the PRIDE file inventory. Preserve those protected rows
+            // rather than collapsing the accession to one row per archive.
+            || is_identity_skeleton_sdrf(p)
     });
+    let snapshot_repository_sdrf =
+        existing_sdrf_has_bidirectional_repository_coverage(&snapshot_sdrf, &raw_files)
+            .then(|| snapshot_sdrf.clone());
     let existing_sdrf = match resolved_repository_sdrf {
-        // An identity-only candidate is visible input, not a deposited reference.
-        // Preserve its protected row identity while still excluding the snapshot
-        // SDRF from blind generation.
-        Some(path) if is_identity_skeleton_sdrf(path) => Some(path.clone()),
-        Some(path) => Some(path.clone()),
-        None => existing_sdrf_has_bidirectional_repository_coverage(&snapshot_sdrf, &raw_files)
-            .then(|| snapshot_sdrf.clone()),
+        Some(path) if !is_identity_skeleton_sdrf(path) => Some(path.clone()),
+        _ => snapshot_repository_sdrf.or_else(|| {
+            // An identity-only candidate is visible input, not a deposited reference.
+            // Preserve its protected row identity when no usable PRIDE SDRF is present.
+            resolved_repository_sdrf.map(|path| path.clone())
+        }),
     };
 
     let mut manuscript_paths = Vec::new();
@@ -8837,10 +8878,6 @@ fn row_scoped_acquisition_from_evidence(
         .is_match(&file);
     let library_or_wash = file.contains("library") || file.contains("wash");
     let single_cell_dia_file = file.contains("singlemii");
-    if explicit_dda == explicit_dia && !library_or_wash && !single_cell_dia_file {
-        return None;
-    }
-
     let text = evidence
         .iter()
         .map(|item| item.text.to_ascii_lowercase())
@@ -8856,6 +8893,19 @@ fn row_scoped_acquisition_from_evidence(
         || Regex::new(r"\bdia\b")
             .expect("static DIA evidence regex")
             .is_match(&text);
+    if let Some(captures) = Regex::new(r"(?:^|[-_.])method([1-9][0-9]*)(?:[-_.]|$)")
+        .expect("static numbered-method regex")
+        .captures(&file)
+    {
+        let number = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
+        let method_markers = [format!("method {number}"), format!("method{number}")];
+        if supports_dia && method_markers.iter().any(|marker| text.contains(marker)) {
+            return Some("data-independent acquisition");
+        }
+    }
+    if explicit_dda == explicit_dia && !library_or_wash && !single_cell_dia_file {
+        return None;
+    }
     if single_cell_dia_file
         && !explicit_dda
         && !explicit_dia
@@ -8992,6 +9042,15 @@ fn trailing_numeric_identifier(value: &str) -> Option<String> {
         None
     } else {
         Some(digits.into_iter().rev().collect())
+    }
+}
+
+fn normalized_positive_integer(value: &str, fallback: &str) -> String {
+    let trimmed = value.trim();
+    if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) && trimmed != "0" {
+        trimmed.to_string()
+    } else {
+        fallback.to_string()
     }
 }
 
@@ -9250,11 +9309,26 @@ fn enrich_existing_sdrf_rows(
             idx("characteristics[organism]"),
             row_organism.or_else(|| concrete_proposal_value(&proposal.organism)),
         );
+        let row_organism_part =
+            row_scoped_organism_part_from_identity(&source_name, &data_file_name);
         set_missing(
             row,
             idx("characteristics[organism part]"),
-            concrete_proposal_value(&proposal.organism_part),
+            row_organism_part.or_else(|| concrete_proposal_value(&proposal.organism_part)),
         );
+        if let Some(sample_type_idx) = sample_type_idx {
+            let cell_role = cell_idx
+                .and_then(|j| row.get(j))
+                .map(|value| value.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if row[sample_type_idx]
+                .trim()
+                .eq_ignore_ascii_case("study sample")
+                && !matches!(cell_role.as_str(), "carrier" | "reference" | "empty")
+            {
+                row[sample_type_idx] = "single cell".into();
+            }
+        }
         set_missing(
             row,
             idx("characteristics[disease]"),
@@ -9852,7 +9926,7 @@ fn draft_rows_from_explicit_mappings(
         set(
             &mut row,
             "comment[technical replicate]",
-            mapping.technical_replicate.clone(),
+            normalized_positive_integer(&mapping.technical_replicate, "1"),
         );
         set(&mut row, "comment[data file]", file.file_name.clone());
         if include_uri {
@@ -15876,6 +15950,10 @@ mod tests {
             Some("Mus musculus".into())
         );
         assert_eq!(
+            row_scoped_organism_from_identity("Sample 2", "MacPBS_1_lung_FACS_sorted_CellenONE.d"),
+            Some("Mus musculus".into())
+        );
+        assert_eq!(
             row_scoped_organism_from_identity("Xla_E1_D11_subcellular", "sample.raw"),
             Some("Xenopus laevis".into())
         );
@@ -15915,6 +15993,19 @@ mod tests {
             row_scoped_organism_from_identity("100x_TE_D12", "100x_TE_D12.raw"),
             Some("Homo sapiens".into())
         );
+        assert_eq!(
+            row_scoped_organism_part_from_identity("Sample 1", "HeLa_SC_CellenONE_slice_pasef.d"),
+            Some("cell culture".into())
+        );
+        assert_eq!(
+            row_scoped_organism_part_from_identity(
+                "Sample 2",
+                "MacPBS_1_lung_FACS_sorted_CellenONE.d"
+            ),
+            Some("lung".into())
+        );
+        assert_eq!(normalized_positive_integer("not available", "1"), "1");
+        assert_eq!(normalized_positive_integer("03", "1"), "03");
     }
 
     #[test]
@@ -16039,6 +16130,30 @@ mod tests {
         );
         assert_eq!(
             row_scoped_acquisition_from_evidence("sample_diaPASEF_01.raw", &evidence),
+            Some("data-independent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence(
+                "Method1_1.d.zip",
+                &[EvidenceItem {
+                    id: "E0003".into(),
+                    source_kind: "manuscript_text".into(),
+                    source_label: "methods acquisition".into(),
+                    text: "For label-free samples acquired via data-independent acquisition, Method 1 contained 64 precursor isolation windows.".into(),
+                }]
+            ),
+            Some("data-independent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence(
+                "Method2_1.d.zip",
+                &[EvidenceItem {
+                    id: "E0004".into(),
+                    source_kind: "supplementary_file".into(),
+                    source_label: "supplement".into(),
+                    text: "data-independent acquisition settings\nMethod2\tExptype\tsteps".into(),
+                }]
+            ),
             Some("data-independent acquisition")
         );
         assert_eq!(
