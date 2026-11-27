@@ -170,6 +170,32 @@ class DepositorRowMetadataTest(unittest.TestCase):
         self.assertEqual(len(conflicts), 1)
         self.assertIn("a.raw", conflicts[0])
 
+    def test_series_rows_keep_range_and_archive_for_generator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp) / "overview.tsv"
+            table.write_text(
+                "File raw\tRaw file name\tRaw file name replicates >3\tLabel\tScan mode\tInstrument\tTarget\n"
+                "sc_raw.zip\trun_01_S1_1.d\t05_S5_5.d\tdimethyl_0_4_8\tdia-PASEF (Table S8)\ttimsTOF SCP\tsingle cell\n"
+                "other.zip\tsolo.raw\t-\tdimethyl_0\tDDA\tOrbitrap\t-\n"
+            )
+            known = {"sc_raw.zip": "sc_raw.zip", "other.zip": "other.zip"}
+            out, conflicts = ROWS.extract("PXD000001", [table], known)
+        self.assertEqual(conflicts, [])
+        series = [r for r in out if r["range_end"]]
+        self.assertEqual(
+            sorted((r["field"], r["value"]) for r in series),
+            [
+                ("instrument", "timsTOF SCP"),
+                ("label_channels", "dimethyl_0_4_8"),
+                ("proteomics_data_acquisition_method", "dia-PASEF (Table S8)"),
+                ("target_sample", "single cell"),
+            ],
+        )
+        self.assertTrue(all(r["archive_file"] == "sc_raw.zip" and r["range_end"] == "05_S5_5.d" for r in series))
+        # A single archive-held file is kept for generator-side matching; "-" is blank.
+        solo = [r for r in out if r["data_file"] == "solo.raw"]
+        self.assertEqual(sorted(r["field"] for r in solo), ["instrument", "label_channels", "proteomics_data_acquisition_method"])
+
 
 if __name__ == "__main__":
     unittest.main()

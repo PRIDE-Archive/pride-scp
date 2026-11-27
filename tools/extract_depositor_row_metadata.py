@@ -9,10 +9,18 @@ TSV that the SDRF generator loads from ``<annotations-dir>/<PXD>/``:
 
     accession, data_file, field, value, source_file, source_sheet, source_row
 
-Only columns whose header names a supported SDRF field are exported (currently
-organism/species). Values are copied verbatim; canonicalisation happens in the
-generator. A data file with conflicting non-empty values for one field across
-sheets is dropped for that field (fail closed) and reported on stderr.
+Only columns whose header names a supported SDRF field are exported:
+organism/species, label (a channel set such as ``dimethyl_0_4_8``), scan mode
+(acquisition), instrument and target (the target-channel material). Values
+are copied verbatim; canonicalisation happens in the generator. A data file
+with conflicting non-empty values for one field across sheets is dropped for
+that field (fail closed) and reported on stderr.
+
+Some depositors abbreviate replicate series as a first file name plus the tail
+of the last one (for example ``run_01_S3-D1_1_4279.d`` with ``05_S3-D5_1_4283.d``
+in a "replicates" column) and name the containing archive. Such rows are
+written with ``range_end`` (the tail) and ``archive_file``; the generator
+resolves them against the data files it actually knows.
 """
 
 from __future__ import annotations
@@ -30,8 +38,18 @@ from xml.etree import ElementTree as ET
 FILE_HEADER = re.compile(r"(?i)^\s*(file ?name|raw ?file(?: ?name)?|data ?file|file)\s*$")
 FIELD_HEADERS = {
     "organism": re.compile(r"(?i)^\s*(organism|species)\s*$"),
+    "label_channels": re.compile(r"(?i)^\s*label\s*$"),
+    "proteomics_data_acquisition_method": re.compile(r"(?i)^\s*(scan mode|acquisition( mode| method)?)\s*$"),
+    "instrument": re.compile(r"(?i)^\s*instrument\s*$"),
+    "target_sample": re.compile(r"(?i)^\s*target\s*$"),
 }
-FIELDS = ["accession", "data_file", "field", "value", "source_file", "source_sheet", "source_row"]
+RANGE_HEADER = re.compile(r"(?i)^\s*raw file name replicates\b.*$")
+ARCHIVE_HEADER = re.compile(r"(?i)^\s*file raw\s*$")
+FIELDS = [
+    "accession", "data_file", "field", "value", "source_file", "source_sheet", "source_row",
+    "range_end", "archive_file",
+]
+BLANK = {"", "-", "n/a", "na"}
 
 
 def local(tag: str) -> str:
@@ -128,7 +146,14 @@ def inventory(files_json: Path) -> dict[str, str]:
 
 
 def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple[list[dict[str, str]], list[str]]:
+    """Per-file values for inventory files plus range rows for abbreviated series.
+
+    A range row names a first acquisition and the tail of the last one; the
+    files themselves may live inside an archive, so they need not be in
+    ``known``. The archive named in the row must be in ``known``.
+    """
     values: dict[tuple[str, str], dict[str, dict[str, str]]] = {}
+    ranges: list[dict[str, str]] = []
     for source in sources:
         for sheet, rows in tables_for(source):
             header_row = next((i for i, r in enumerate(rows[:20]) if any(FILE_HEADER.match(c) for c in r)), None)
@@ -139,32 +164,45 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
             field_cols = {
                 field: i for field, rx in FIELD_HEADERS.items() for i, c in enumerate(header) if rx.match(c)
             }
+            range_col = next((i for i, c in enumerate(header) if RANGE_HEADER.match(c)), None)
+            archive_col = next((i for i, c in enumerate(header) if ARCHIVE_HEADER.match(c)), None)
             if not field_cols:
                 continue
             for offset, row in enumerate(rows[header_row + 1:], start=header_row + 2):
                 if file_col >= len(row):
                     continue
                 name = row[file_col].strip().rsplit("/", 1)[-1]
-                data_file = known.get(name.lower())
+                cell = lambda col: row[col].strip() if col is not None and col < len(row) else ""
+                prov = {"source_file": source.name, "source_sheet": sheet, "source_row": str(offset)}
+                tail = cell(range_col)
+                archive = known.get(cell(archive_col).lower(), "")
+                if tail.lower() not in BLANK and archive and name:
+                    for field, col in field_cols.items():
+                        value = cell(col)
+                        if value.lower() in BLANK:
+                            continue
+                        ranges.append({
+                            "accession": accession, "data_file": name, "field": field, "value": value,
+                            **prov, "range_end": tail, "archive_file": archive,
+                        })
+                    continue
+                data_file = known.get(name.lower()) or (name if archive else None)
                 if not data_file:
                     continue
                 for field, col in field_cols.items():
-                    value = row[col].strip() if col < len(row) else ""
-                    if not value:
+                    value = cell(col)
+                    if value.lower() in BLANK:
                         continue
-                    values.setdefault((data_file, field), {}).setdefault(value, {
-                        "source_file": source.name,
-                        "source_sheet": sheet,
-                        "source_row": str(offset),
-                    })
+                    values.setdefault((data_file, field), {}).setdefault(value, prov)
     out, conflicts = [], []
     for (data_file, field), by_value in sorted(values.items()):
         if len(by_value) != 1:
             conflicts.append(f"{accession} {data_file} {field}: {sorted(by_value)}")
             continue
         value, prov = next(iter(by_value.items()))
-        out.append({"accession": accession, "data_file": data_file, "field": field, "value": value, **prov})
-    return out, conflicts
+        out.append({"accession": accession, "data_file": data_file, "field": field, "value": value, **prov,
+                    "range_end": "", "archive_file": ""})
+    return out + ranges, conflicts
 
 
 def main() -> int:

@@ -2380,16 +2380,174 @@ fn annotation_json_paths(root: &Path, accession: &str) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-const DEPOSITOR_ROW_FIELDS: &[&str] = &["organism"];
+const DEPOSITOR_ROW_FIELDS: &[&str] = &[
+    "organism",
+    "label_channels",
+    "proteomics_data_acquisition_method",
+    "instrument",
+    "target_sample",
+];
+
+/// A depositor series row names its first acquisition in full and only the
+/// tail of the last one (`run_..._AID8_01_S4-A1_1_4610.d` with
+/// `SM03p6b_..._68_S3-F2_1_5560.d`). The tail may drop a leading run date, so
+/// the last file is the one known file name ending in `_<tail>`. Zero or
+/// several matches leave the series unresolved (fail closed).
+fn depositor_series_last_file<'a, I>(tail: &str, known: I) -> Option<String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let suffix = format!("_{}", tail.trim().to_ascii_lowercase());
+    if suffix.len() < 3 {
+        return None;
+    }
+    let matches = known
+        .into_iter()
+        .filter(|n| n.to_ascii_lowercase().ends_with(&suffix))
+        .map(str::to_string)
+        .collect::<BTreeSet<_>>();
+    (matches.len() == 1).then(|| matches.into_iter().next().expect("one match"))
+}
+
+/// True when `name` sorts inside the resolved depositor series `first..=last`.
+fn in_depositor_series(name: &str, first: &str, last: &str) -> bool {
+    let (key, lo, hi) = (
+        name.to_ascii_lowercase(),
+        first.to_ascii_lowercase(),
+        last.to_ascii_lowercase(),
+    );
+    lo <= hi && key >= lo && key <= hi
+}
+
+/// A depositor series declaration: first file, tail of the last file and the
+/// repository archive holding the series.
+#[derive(Debug, Clone, PartialEq)]
+struct DepositorSeries {
+    first: String,
+    range_end: String,
+    archive_file: String,
+}
+
+fn load_depositor_series(root: &Path, accession: &str) -> Result<Vec<DepositorSeries>> {
+    let dir = root.join(accession);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut paths = fs::read_dir(&dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".row_metadata.tsv"))
+        })
+        .collect::<Vec<_>>();
+    paths.sort();
+    for path in paths {
+        let mut reader = ReaderBuilder::new()
+            .delimiter(b'\t')
+            .flexible(true)
+            .from_path(&path)?;
+        for rec in reader.deserialize::<BTreeMap<String, String>>() {
+            let rec = rec?;
+            let get = |k: &str| rec.get(k).map(|v| v.trim().to_string()).unwrap_or_default();
+            if get("accession").to_ascii_uppercase() != accession {
+                continue;
+            }
+            let series = DepositorSeries {
+                first: get("data_file"),
+                range_end: get("range_end"),
+                archive_file: get("archive_file"),
+            };
+            if !series.range_end.is_empty()
+                && !series.archive_file.is_empty()
+                && !out.contains(&series)
+            {
+                out.push(series);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Data files named by a visible resolved SDRF that no archive listing
+/// contains, but that sort inside exactly one depositor series whose archive
+/// is listed as `truncated_archive` (the repository object is cut short, so
+/// absence from the walk is not evidence of absence). Complete listings are
+/// authoritative and never extended.
+fn attribute_resolved_files_to_depositor_series(
+    resolved_sdrf: &Path,
+    series: &[DepositorSeries],
+    listings: &[ArchiveMemberListing],
+) -> Vec<ArchiveMemberListing> {
+    if series.is_empty() || listings.is_empty() {
+        return Vec::new();
+    }
+    let Ok((headers, rows)) = read_existing_sdrf_table(resolved_sdrf) else {
+        return Vec::new();
+    };
+    let Some(data_idx) = header_first_index(&headers, "comment[data file]") else {
+        return Vec::new();
+    };
+    let listed = listings
+        .iter()
+        .map(|l| l.member_data_file.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    let truncated = |archive: &str| {
+        listings.iter().any(|l| {
+            l.archive_file.eq_ignore_ascii_case(archive) && l.listing_status == "truncated_archive"
+        })
+    };
+    let resolved_names = rows
+        .iter()
+        .filter_map(|row| row.get(data_idx).map(|v| data_file_basename(v)))
+        .filter(|n| !n.is_empty())
+        .collect::<BTreeSet<_>>();
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for name in &resolved_names {
+        let name = name.clone();
+        if !file_name_is_direct_acquisition(&name)
+            || listed.contains(&name.to_ascii_lowercase())
+            || !seen.insert(name.to_ascii_lowercase())
+        {
+            continue;
+        }
+        let holders = series
+            .iter()
+            .filter(|s| {
+                depositor_series_last_file(&s.range_end, resolved_names.iter().map(String::as_str))
+                    .is_some_and(|last| in_depositor_series(&name, &s.first, &last))
+            })
+            .map(|s| s.archive_file.clone())
+            .collect::<BTreeSet<_>>();
+        if holders.len() == 1 {
+            let archive = holders.into_iter().next().expect("one holder");
+            if truncated(&archive) {
+                out.push(ArchiveMemberListing {
+                    archive_file: archive,
+                    member_data_file: name,
+                    listing_status: "depositor_series_in_truncated_archive".into(),
+                });
+            }
+        }
+    }
+    out
+}
 
 /// Load `<annotations>/<PXD>/*.row_metadata.tsv` (written by
 /// `tools/extract_depositor_row_metadata.py`). Rows naming data files absent
 /// from the inventory, unsupported fields, or conflicting values for one
 /// file/field are dropped (fail closed).
+///
+/// Series rows (`range_end` + `archive_file`) apply to every inventory file
+/// listed inside that archive whose name sorts within the named series. An
+/// archive member outside every series row of its archive gets nothing.
 fn load_depositor_row_values(
     root: &Path,
     accession: &str,
     raw_files: &[RawFile],
+    archive_members: &[ArchiveMemberListing],
 ) -> Result<Vec<DepositorRowValue>> {
     let dir = root.join(accession);
     if !dir.is_dir() {
@@ -2399,6 +2557,14 @@ fn load_depositor_row_values(
         .iter()
         .map(|f| (f.file_name.to_ascii_lowercase(), f.file_name.clone()))
         .collect();
+    let members_of = |archive: &str| {
+        archive_members
+            .iter()
+            .filter(|m| m.archive_file.eq_ignore_ascii_case(archive))
+            .filter_map(|m| inventory.get(&m.member_data_file.to_ascii_lowercase()))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
     let mut by_key: BTreeMap<(String, String), BTreeMap<String, String>> = BTreeMap::new();
     let mut paths = fs::read_dir(&dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -2428,6 +2594,7 @@ fn load_depositor_row_values(
                 path.display()
             );
         };
+        let (range_i, archive_i) = (col("range_end"), col("archive_file"));
         let source_cols = ["source_file", "source_sheet", "source_row"].map(col);
         for rec in reader.records() {
             let rec = rec?;
@@ -2439,16 +2606,30 @@ fn load_depositor_row_values(
             {
                 continue;
             }
-            let field = rec.get(field_i).unwrap_or("").trim().to_ascii_lowercase();
-            let value = rec.get(value_i).unwrap_or("").trim().to_string();
-            let Some(data_file) =
-                inventory.get(&rec.get(file_i).unwrap_or("").trim().to_ascii_lowercase())
-            else {
-                continue;
-            };
+            let get = |i: Option<usize>| i.and_then(|i| rec.get(i)).unwrap_or("").trim();
+            let field = get(Some(field_i)).to_ascii_lowercase();
+            let value = get(Some(value_i)).to_string();
             if !DEPOSITOR_ROW_FIELDS.contains(&field.as_str()) || is_missing_cell_value(&value) {
                 continue;
             }
+            let named = get(Some(file_i));
+            let (range_end, archive) = (get(range_i), get(archive_i));
+            let targets = if !range_end.is_empty() && !archive.is_empty() {
+                let members = members_of(archive);
+                match depositor_series_last_file(range_end, members.iter().map(String::as_str)) {
+                    Some(last) => members
+                        .into_iter()
+                        .filter(|f| in_depositor_series(f, named, &last))
+                        .collect::<Vec<_>>(),
+                    None => Vec::new(),
+                }
+            } else {
+                inventory
+                    .get(&named.to_ascii_lowercase())
+                    .cloned()
+                    .into_iter()
+                    .collect()
+            };
             let source = format!(
                 "{}{}",
                 path.file_name()
@@ -2456,16 +2637,18 @@ fn load_depositor_row_values(
                     .unwrap_or("row_metadata.tsv"),
                 source_cols
                     .iter()
-                    .map(|c| c.and_then(|i| rec.get(i)).unwrap_or(""))
+                    .map(|c| get(*c))
                     .filter(|s| !s.is_empty())
                     .map(|s| format!(":{s}"))
                     .collect::<String>()
             );
-            by_key
-                .entry((data_file.clone(), field))
-                .or_default()
-                .entry(value)
-                .or_insert(source);
+            for data_file in targets {
+                by_key
+                    .entry((data_file, field.clone()))
+                    .or_default()
+                    .entry(value.clone())
+                    .or_insert_with(|| source.clone());
+            }
         }
     }
     Ok(by_key
@@ -3245,10 +3428,11 @@ fn apply_depositor_row_values(
             let Some(header) = metadata_scaffold_header(&item.field) else {
                 continue;
             };
-            let value = serialized_field_value(
-                header,
-                &canonical_depositor_value(&item.field, &item.value),
-            );
+            let Some(canonical) = canonical_depositor_value(&item.field, &item.value, evidence)
+            else {
+                continue;
+            };
+            let value = serialized_field_value(header, &canonical);
             for (j, h) in headers.iter().enumerate() {
                 if h != header && h != &format!("factor value[{}]", header_term(header)) {
                     continue;
@@ -3284,6 +3468,7 @@ fn apply_depositor_row_values(
             }
         }
     }
+    issues.extend(apply_depositor_channel_roles(headers, rows, evidence));
     if applied > 0 {
         issues.push(ValidationIssue {
             level: "warning".into(),
@@ -3299,6 +3484,181 @@ fn apply_depositor_row_values(
     issues
 }
 
+/// Dimethyl channel tokens in a depositor `label` set (`dimethyl_0_4_8`).
+fn depositor_dimethyl_channels(value: &str) -> Option<Vec<u8>> {
+    let v = value.trim().to_ascii_lowercase();
+    let rest = v.strip_prefix("dimethyl_")?;
+    let rest = rest.split_whitespace().next().unwrap_or(rest);
+    let channels = rest
+        .split('_')
+        .map(|t| t.parse::<u8>().ok().filter(|c| [0, 2, 4, 6, 8].contains(c)))
+        .collect::<Option<Vec<_>>>()?;
+    (!channels.is_empty()).then_some(channels)
+}
+
+fn dimethyl_label_term(channel: u8) -> &'static str {
+    match channel {
+        0 => "NT=DIMETHYL0;AC=PRIDE:0000848",
+        2 => "NT=DIMETHYL2;AC=PRIDE:0000849",
+        4 => "NT=DIMETHYL4;AC=PRIDE:0000850",
+        6 => "NT=DIMETHYL6;AC=PRIDE:0000851",
+        _ => "NT=DIMETHYL8;AC=PRIDE:0000852",
+    }
+}
+
+/// Channel of one visible row inside a depositor dimethyl set: a `delta<N>`
+/// source-name token names target channel N; a source name with the token
+/// `reference` is the reference channel. The reference channel is the light
+/// channel (0) only when project text states the reference proteome was
+/// labelled light dimethyl; otherwise it stays unresolved.
+fn dimethyl_row_channel(
+    source_name: &str,
+    channels: &[u8],
+    reference_is_light: bool,
+) -> Option<(u8, bool)> {
+    let lower = source_name.trim().to_ascii_lowercase();
+    let tokens = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .collect::<Vec<_>>();
+    if let Some(n) = tokens
+        .iter()
+        .find_map(|t| t.strip_prefix("delta").and_then(|n| n.parse::<u8>().ok()))
+    {
+        return channels.contains(&n).then_some((n, false));
+    }
+    if tokens.contains(&"reference") && reference_is_light && channels.contains(&0) {
+        return Some((0, true));
+    }
+    None
+}
+
+fn project_states_light_dimethyl_reference(evidence: &[EvidenceItem]) -> bool {
+    evidence.iter().any(|item| {
+        let hay = item.text.to_ascii_lowercase();
+        hay.contains("reference channel")
+            && (hay.contains("light dimethyl") || hay.contains("dimethyl light"))
+    })
+}
+
+/// Per-row label/role for rows whose data file carries a depositor dimethyl
+/// channel set. Rows without a resolvable channel are left untouched.
+fn apply_depositor_channel_roles(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
+    let sets = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|v| v.field == "label_channels")
+        .filter_map(|v| {
+            depositor_dimethyl_channels(&v.value)
+                .map(|c| (v.data_file.to_ascii_lowercase(), (c, v.source.clone())))
+        })
+        .collect::<HashMap<_, _>>();
+    if sets.is_empty() {
+        return issues;
+    }
+    let targets = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|v| v.field == "target_sample")
+        .map(|v| {
+            (
+                v.data_file.to_ascii_lowercase(),
+                v.value.trim().to_ascii_lowercase(),
+            )
+        })
+        .collect::<HashMap<_, _>>();
+    let idx = |name: &str| header_first_index(headers, name);
+    let (Some(data_idx), Some(source_idx), Some(label_idx)) = (
+        idx("comment[data file]"),
+        idx("source name"),
+        idx("comment[label]"),
+    ) else {
+        return issues;
+    };
+    let reference_is_light = project_states_light_dimethyl_reference(&evidence.evidence);
+    let mut applied = 0usize;
+    let mut sources = BTreeSet::new();
+    let set_if_missing = |row: &mut Vec<String>, j: Option<usize>, value: &str| {
+        if let Some(j) = j {
+            if is_missing_cell_value(&row[j]) {
+                row[j] = value.to_string();
+            }
+        }
+    };
+    for row in rows.iter_mut() {
+        let file = data_file_basename(&row[data_idx]).to_ascii_lowercase();
+        let Some((channels, source)) = sets.get(&file) else {
+            continue;
+        };
+        let Some((channel, is_reference)) =
+            dimethyl_row_channel(&row[source_idx], channels, reference_is_light)
+        else {
+            continue;
+        };
+        let label = dimethyl_label_term(channel);
+        if !is_missing_cell_value(&row[label_idx])
+            && !row[label_idx].eq_ignore_ascii_case(label)
+            && !label_is_clearly_nonisobaric(&row[label_idx])
+        {
+            continue;
+        }
+        row[label_idx] = label.into();
+        applied += 1;
+        sources.insert(source.clone());
+        let set = |row: &mut Vec<String>, j: Option<usize>, value: &str| {
+            if let Some(j) = j {
+                row[j] = value.to_string();
+            }
+        };
+        if is_reference {
+            // A pooled reference channel is not an isolated cell, and the same
+            // pool spiked into every run is not a replicate series: occurrence
+            // or name-derived replicate numbers do not apply to it.
+            set_if_missing(row, idx(SC_SAMPLE_TYPE), "reference");
+            set(row, idx(SC_ISOLATION_METHOD), "not applicable");
+            set(row, idx(SC_CELLS_PER_WELL), "not applicable");
+            set_if_missing(row, idx(SC_CELL_IDENTIFIER), "reference");
+            set(row, idx("characteristics[biological replicate]"), "1");
+            set(row, idx("comment[technical replicate]"), "1");
+        } else {
+            // `delta<N>` is a channel token, not a replicate index.
+            if let Some(j) = idx("characteristics[biological replicate]") {
+                if trailing_numeric_identifier(&row[source_idx]).as_deref() == Some(row[j].trim()) {
+                    row[j] = "1".into();
+                }
+            }
+            if targets.get(&file).map(String::as_str) == Some("single cell") {
+                set_if_missing(row, idx(SC_SAMPLE_TYPE), "single cell");
+                set_if_missing(row, idx(SC_CELLS_PER_WELL), "1");
+                let cell_id = safe_identifier_from_file(row[source_idx].trim());
+                set_if_missing(row, idx(SC_CELL_IDENTIFIER), &cell_id);
+            }
+        }
+        if reference_is_light && channels.contains(&0) {
+            set_if_missing(row, idx(SC_REFERENCE_CHANNEL), "DIMETHYL0");
+        }
+    }
+    if applied > 0 {
+        issues.push(ValidationIssue {
+            level: "warning".into(),
+            code: "depositor_channel_labels_applied".into(),
+            row: 0,
+            column: "comment[label]".into(),
+            message: format!(
+                "assigned {applied} dimethyl channel label(s) from depositor channel sets and visible source-name channel tokens: {}",
+                sources.into_iter().collect::<Vec<_>>().join("; ")
+            ),
+        });
+    }
+    issues
+}
+
 fn header_term(header: &str) -> &str {
     header
         .split_once('[')
@@ -3306,28 +3666,92 @@ fn header_term(header: &str) -> &str {
         .unwrap_or(header)
 }
 
-/// Depositor tables use lab shorthand for organisms (`Ecoli`, `Bsubtilis`).
-/// Expand only unambiguous, well-known genus+species abbreviations; anything
-/// else is passed through unchanged for the validator to judge.
-fn canonical_depositor_value(field: &str, value: &str) -> String {
+/// Canonicalise a depositor-table value for its SDRF column, or `None` when
+/// the value cannot be mapped without guessing (fail closed).
+///
+/// * organism: expand lab shorthand (`Ecoli`, `Bsubtilis`); other values pass
+///   through for the validator to judge.
+/// * proteomics_data_acquisition_method: `DDA`/`DIA`/`dia-PASEF` scan-mode
+///   labels, ignoring parenthetical notes.
+/// * instrument: only a project-declared PRIDE instrument whose name matches
+///   the depositor text exactly (case-insensitive), serialised with its
+///   accession from the project record.
+/// * label_channels / target_sample: row-role inputs, not direct cells.
+fn canonical_depositor_value(
+    field: &str,
+    value: &str,
+    evidence: &DatasetEvidence,
+) -> Option<String> {
     let v = value.trim();
-    if field != "organism" {
-        return v.to_string();
+    match field {
+        "organism" => {
+            let key = v
+                .to_ascii_lowercase()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect::<String>();
+            Some(match key.as_str() {
+                "ecoli" | "escherichiacoli" => "Escherichia coli".into(),
+                "bsubtilis" | "bacillussubtilis" => "Bacillus subtilis".into(),
+                "hsapiens" | "homosapiens" | "human" => "Homo sapiens".into(),
+                "mmusculus" | "musmusculus" | "mouse" => "Mus musculus".into(),
+                "scerevisiae" | "saccharomycescerevisiae" | "yeast" => {
+                    "Saccharomyces cerevisiae".into()
+                }
+                "xlaevis" | "xenopuslaevis" => "Xenopus laevis".into(),
+                _ => v.to_string(),
+            })
+        }
+        "proteomics_data_acquisition_method" => {
+            let head = v
+                .split(|c| c == '(' || c == ',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            match head.as_str() {
+                "dda" | "data-dependent acquisition" | "ddapasef" | "dda-pasef" => {
+                    Some("NT=data-dependent acquisition;AC=PRIDE:0000627".into())
+                }
+                "dia" | "data-independent acquisition" | "diapasef" | "dia-pasef" => {
+                    Some("Data-independent acquisition".into())
+                }
+                _ => None,
+            }
+        }
+        "instrument" => project_declared_instrument(&evidence.evidence, v),
+        _ => None,
     }
-    let key = v
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect::<String>();
-    match key.as_str() {
-        "ecoli" | "escherichiacoli" => "Escherichia coli".into(),
-        "bsubtilis" | "bacillussubtilis" => "Bacillus subtilis".into(),
-        "hsapiens" | "homosapiens" | "human" => "Homo sapiens".into(),
-        "mmusculus" | "musmusculus" | "mouse" => "Mus musculus".into(),
-        "scerevisiae" | "saccharomycescerevisiae" | "yeast" => "Saccharomyces cerevisiae".into(),
-        "xlaevis" | "xenopuslaevis" => "Xenopus laevis".into(),
-        _ => v.to_string(),
+}
+
+/// `NT=<name>;AC=<accession>` for a PRIDE project `instruments[i]` entry whose
+/// name equals `name` (case-insensitive). Generic names such as "Orbitrap"
+/// match nothing and stay unresolved.
+fn project_declared_instrument(evidence: &[EvidenceItem], name: &str) -> Option<String> {
+    let wanted = name.trim().to_ascii_lowercase();
+    if wanted.is_empty() {
+        return None;
     }
+    let field = |index: &str, key: &str| {
+        evidence.iter().find_map(|item| {
+            (item.source_kind == "pride_project"
+                && item.source_label == format!("project:instruments[{index}].{key}"))
+            .then(|| item.text.trim().to_string())
+        })
+    };
+    let re = Regex::new(r"^project:instruments\[(\d+)\]\.name$").unwrap();
+    evidence.iter().find_map(|item| {
+        let index = re
+            .captures(&item.source_label)?
+            .get(1)?
+            .as_str()
+            .to_string();
+        if item.source_kind != "pride_project" || item.text.trim().to_ascii_lowercase() != wanted {
+            return None;
+        }
+        let accession = field(&index, "accession")?;
+        Some(format!("NT={};AC={}", item.text.trim(), accession))
+    })
 }
 
 fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Option<String> {
@@ -4140,8 +4564,20 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
     // units (source-grounded archive index) so rows link to real acquisitions.
     let repository_archives =
         extract_file_records(&files, |name, _| file_name_is_generic_archive(name));
-    let archive_members =
+    let mut archive_members =
         load_archive_member_listings(&opts.annotations_dir, accession, &repository_archives)?;
+    // A visible resolved SDRF may name acquisitions that a truncated or
+    // incomplete repository archive does not physically list. When the
+    // depositor's own table places such a file inside a listed archive's
+    // series, attribute it to that archive (fail closed otherwise).
+    if let Some(path) = resolved_sdrf.as_ref().filter(|p| p.is_file()) {
+        let attributed = attribute_resolved_files_to_depositor_series(
+            path,
+            &load_depositor_series(&opts.annotations_dir, accession)?,
+            &archive_members,
+        );
+        archive_members.extend(attributed);
+    }
     let raw_files = expand_listed_archives(
         &repository_raw_files,
         &repository_archives,
@@ -4333,8 +4769,12 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
 
     let study_design = infer_study_design_scaffold(&raw_files, &evidence);
     let mut metadata_scaffold = infer_deterministic_metadata_scaffold(&evidence, &study_design);
-    metadata_scaffold.row_values =
-        load_depositor_row_values(&opts.annotations_dir, accession, &raw_files)?;
+    metadata_scaffold.row_values = load_depositor_row_values(
+        &opts.annotations_dir,
+        accession,
+        &raw_files,
+        &archive_members,
+    )?;
     metadata_scaffold.archive_members = archive_members;
 
     Ok(DatasetEvidence {
@@ -18108,7 +18548,7 @@ mod v18_generalization_tests {
             raw("b.raw", "RAW"),
             raw("c.raw", "RAW"),
         ];
-        let values = load_depositor_row_values(&root, "PXD000001", &inventory).unwrap();
+        let values = load_depositor_row_values(&root, "PXD000001", &inventory, &[]).unwrap();
         let got = values
             .iter()
             .map(|v| (v.data_file.as_str(), v.field.as_str(), v.value.as_str()))
@@ -18184,19 +18624,246 @@ mod v18_generalization_tests {
 
     #[test]
     fn canonical_depositor_organism_expands_only_known_shorthand() {
+        let ev = evidence_with(DeterministicMetadataScaffold::default());
+        let c = |f: &str, v: &str| canonical_depositor_value(f, v, &ev);
+        assert_eq!(c("organism", "Ecoli").as_deref(), Some("Escherichia coli"));
         assert_eq!(
-            canonical_depositor_value("organism", "Ecoli"),
-            "Escherichia coli"
+            c("organism", "B. subtilis").as_deref(),
+            Some("Bacillus subtilis")
+        );
+        assert_eq!(c("organism", "Strain X").as_deref(), Some("Strain X"));
+        assert_eq!(c("disease", "Ecoli"), None);
+    }
+
+    #[test]
+    fn canonical_depositor_acquisition_and_instrument_fail_closed() {
+        let mut ev = evidence_with(DeterministicMetadataScaffold::default());
+        ev.evidence = vec![
+            item(
+                "E1",
+                "pride_project",
+                "project:instruments[1].name",
+                "timsTOF SCP",
+            ),
+            item(
+                "E2",
+                "pride_project",
+                "project:instruments[1].accession",
+                "MS:1003231",
+            ),
+        ];
+        let c = |f: &str, v: &str| canonical_depositor_value(f, v, &ev);
+        assert_eq!(
+            c(
+                "proteomics_data_acquisition_method",
+                "dia-PASEF (Appendix Fig S3D)"
+            )
+            .as_deref(),
+            Some("Data-independent acquisition")
         );
         assert_eq!(
-            canonical_depositor_value("organism", "B. subtilis"),
-            "Bacillus subtilis"
+            c("proteomics_data_acquisition_method", "DDA").as_deref(),
+            Some("NT=data-dependent acquisition;AC=PRIDE:0000627")
         );
+        assert_eq!(c("proteomics_data_acquisition_method", "PRM-ish"), None);
         assert_eq!(
-            canonical_depositor_value("organism", "Strain X"),
-            "Strain X"
+            c("instrument", "timsTOF SCP").as_deref(),
+            Some("NT=timsTOF SCP;AC=MS:1003231")
         );
-        assert_eq!(canonical_depositor_value("disease", "Ecoli"), "Ecoli");
+        // Not declared by the project (generic or other model): unresolved.
+        assert_eq!(c("instrument", "Orbitrap"), None);
+        assert_eq!(c("instrument", "timsTOF HT"), None);
+    }
+
+    #[test]
+    fn depositor_series_tail_resolves_last_file_and_range() {
+        let first = "20220820_TIMS06_MCT_SA_HeLa_SM03p1b1_Ref10_AID8_01_S4-A1_1_4610.d";
+        let last = "20220916_TIMS06_MCT_SA_HeLa_SM03p6b_Ref10_AID8_68_S3-F2_1_5560.d";
+        let mid = "20220913_TIMS06_MCT_SA_HeLa_SM03p5b_Ref10_AID8_10_S3-A1_1_5000.d";
+        let other = "20220730_TIMS06_MCT_SA_HeLa_whi40_M07_Ref0s4s8_c1_AID8_01_S5-A1_1_3970.d";
+        let known = [first, mid, last, other];
+        let tail = "SM03p6b_Ref10_AID8_68_S3-F2_1_5560.d";
+        // The tail drops the run date; the end is the unique known name.
+        assert_eq!(
+            depositor_series_last_file(tail, known).as_deref(),
+            Some(last)
+        );
+        assert_eq!(depositor_series_last_file("nothing_1_9.d", known), None);
+        // Ambiguous tails stay unresolved.
+        assert_eq!(
+            depositor_series_last_file("1_1.d", ["a_1_1.d", "b_1_1.d"]),
+            None
+        );
+        assert!(in_depositor_series(mid, first, last));
+        assert!(!in_depositor_series(other, first, last));
+    }
+
+    #[test]
+    fn depositor_series_rows_apply_only_to_archive_members_in_range() {
+        let root = scratch("series");
+        fs::write(
+            root.join("PXD000001/PXD000001.row_metadata.tsv"),
+            "accession\tdata_file\tfield\tvalue\tsource_file\tsource_sheet\tsource_row\trange_end\tarchive_file\n\
+             PXD000001\trun_A_01_1.d\tlabel_channels\tdimethyl_0_4_8\tm.xlsx\tS\t9\tA_03_3.d\tsc.zip\n\
+             PXD000001\trun_A_01_1.d\tinstrument\ttimsTOF SCP\tm.xlsx\tS\t9\tA_03_3.d\tsc.zip\n",
+        )
+        .unwrap();
+        let inventory = vec![
+            raw("run_A_01_1.d", "RAW"),
+            raw("run_A_02_2.d", "RAW"),
+            raw("run_A_03_3.d", "RAW"),
+            raw("run_A_04_4.d", "RAW"),
+            raw("run_A_02_9.d", "RAW"),
+        ];
+        let member = |a: &str, m: &str| ArchiveMemberListing {
+            archive_file: a.into(),
+            member_data_file: m.into(),
+            listing_status: "true".into(),
+        };
+        let members = vec![
+            member("sc.zip", "run_A_01_1.d"),
+            member("sc.zip", "run_A_02_2.d"),
+            member("sc.zip", "run_A_03_3.d"),
+            member("sc.zip", "run_A_04_4.d"),
+            member("other.zip", "run_A_02_9.d"),
+        ];
+        let values = load_depositor_row_values(&root, "PXD000001", &inventory, &members).unwrap();
+        let files = values
+            .iter()
+            .filter(|v| v.field == "label_channels")
+            .map(|v| v.data_file.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(files, vec!["run_A_01_1.d", "run_A_02_2.d", "run_A_03_3.d"]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn dimethyl_channel_sets_assign_row_labels_and_reference_role() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        for (field, value) in [
+            ("label_channels", "dimethyl_0_4_8"),
+            ("target_sample", "single cell"),
+        ] {
+            scaffold.row_values.push(DepositorRowValue {
+                data_file: "run1.d".into(),
+                field: field.into(),
+                value: value.into(),
+                source: "t:1".into(),
+            });
+        }
+        let mut evidence = evidence_with(scaffold);
+        evidence.evidence = vec![item(
+            "E1",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "reference channel proteome (labeled with dimethyl light, D0) was pipetted",
+        )];
+        let headers = [
+            "source name",
+            "comment[data file]",
+            "comment[label]",
+            SC_SAMPLE_TYPE,
+            SC_ISOLATION_METHOD,
+            SC_CELLS_PER_WELL,
+            SC_CELL_IDENTIFIER,
+            SC_REFERENCE_CHANNEL,
+        ]
+        .map(String::from)
+        .to_vec();
+        let na = || "not available".to_string();
+        let mut rows = [
+            "HeLa_reference_pool",
+            "cell_01_delta4",
+            "cell_01_delta8",
+            "cell_01_delta6",
+        ]
+        .iter()
+        .map(|s| {
+            vec![
+                s.to_string(),
+                "run1.d".into(),
+                na(),
+                na(),
+                na(),
+                na(),
+                na(),
+                na(),
+            ]
+        })
+        .collect::<Vec<_>>();
+        let issues = apply_depositor_row_values(&headers, &mut rows, &evidence);
+        assert!(issues
+            .iter()
+            .any(|i| i.code == "depositor_channel_labels_applied"));
+        assert_eq!(rows[0][2], "NT=DIMETHYL0;AC=PRIDE:0000848");
+        assert_eq!(rows[0][3], "reference");
+        assert_eq!(rows[0][4], "not applicable");
+        assert_eq!(rows[1][2], "NT=DIMETHYL4;AC=PRIDE:0000850");
+        assert_eq!(rows[1][3], "single cell");
+        assert_eq!(rows[2][2], "NT=DIMETHYL8;AC=PRIDE:0000852");
+        assert_eq!(rows[2][7], "DIMETHYL0");
+        // delta6 is not in the depositor channel set: untouched.
+        assert_eq!(rows[3][2], "not available");
+
+        // Without a light-reference statement the reference row stays open.
+        evidence.evidence.clear();
+        let mut rows2 = vec![vec![
+            "HeLa_reference_pool".to_string(),
+            "run1.d".into(),
+            na(),
+            na(),
+            na(),
+            na(),
+            na(),
+            na(),
+        ]];
+        apply_depositor_row_values(&headers, &mut rows2, &evidence);
+        assert_eq!(rows2[0][2], "not available");
+    }
+
+    #[test]
+    fn truncated_archive_attribution_needs_unique_series_and_truncation() {
+        let root = scratch("attrib");
+        let sdrf = root.join("resolved.sdrf.tsv");
+        fs::write(
+            &sdrf,
+            "source name\tcomment[data file]\n\
+             s\trun_A_01_1.d\na\trun_A_02_2.d\ne\trun_A_05_5.d\nb\trun_A_09_9.d\n\
+             t\trun_B_01_1.d\nc\trun_B_02_2.d\nf\trun_B_05_5.d\n",
+        )
+        .unwrap();
+        let series = vec![
+            DepositorSeries {
+                first: "run_A_01_1.d".into(),
+                range_end: "A_05_5.d".into(),
+                archive_file: "big.zip".into(),
+            },
+            DepositorSeries {
+                first: "run_B_01_1.d".into(),
+                range_end: "B_05_5.d".into(),
+                archive_file: "complete.zip".into(),
+            },
+        ];
+        let listing = |a: &str, m: &str, s: &str| ArchiveMemberListing {
+            archive_file: a.into(),
+            member_data_file: m.into(),
+            listing_status: s.into(),
+        };
+        let listings = vec![
+            listing("big.zip", "run_A_01_1.d", "truncated_archive"),
+            listing("complete.zip", "run_B_01_1.d", "true"),
+        ];
+        let got = attribute_resolved_files_to_depositor_series(&sdrf, &series, &listings);
+        // A_02 is inside the truncated archive's series; A_09 is outside every
+        // series; B_02 belongs to a complete listing, which is authoritative.
+        assert_eq!(
+            got.iter()
+                .map(|l| l.member_data_file.as_str())
+                .collect::<Vec<_>>(),
+            vec!["run_A_02_2.d", "run_A_05_5.d"]
+        );
+        assert_eq!(got[0].archive_file, "big.zip");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
