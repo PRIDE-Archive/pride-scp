@@ -2917,6 +2917,44 @@ fn label_is_clearly_nonisobaric(label: &str) -> bool {
         .any(|token| normalized.contains(token))
 }
 
+fn is_generic_tmtpro_label(label: &str) -> bool {
+    let normalized = label.trim().to_ascii_lowercase();
+    normalized.contains("tmtpro") || normalized.contains("tmt pro")
+}
+
+fn tmtpro_reporter_channels() -> &'static [&'static str] {
+    &[
+        "TMT128N", "TMT128C", "TMT129N", "TMT129C", "TMT130N", "TMT130C", "TMT131N", "TMT131C",
+        "TMT132N", "TMT132C", "TMT133N", "TMT133C", "TMT134N", "TMT134C",
+    ]
+}
+
+fn tmtpro_row_role(source_name: &str) -> Option<&'static str> {
+    let normalized = source_name
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .replace('.', "_")
+        .replace(' ', "_");
+    if normalized.split('_').any(|token| token == "carrier") {
+        Some("carrier")
+    } else if normalized.split('_').any(|token| token == "reference") {
+        Some("reference")
+    } else {
+        None
+    }
+}
+
+fn tmtpro_label_for_row(source_name: &str, cell_index: usize) -> Option<String> {
+    match tmtpro_row_role(source_name) {
+        Some("carrier") => Some("TMT126".into()),
+        Some("reference") => Some("TMT127N".into()),
+        _ => tmtpro_reporter_channels()
+            .get(cell_index)
+            .map(|value| (*value).to_string()),
+    }
+}
+
 fn raw_file_role_label(role: RawFileRole) -> &'static str {
     match role {
         RawFileRole::SingleCell => "single_cell",
@@ -3760,6 +3798,17 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
         source_name.to_ascii_lowercase(),
         data_file.to_ascii_lowercase()
     );
+    if hay.contains("blank")
+        || hay.contains("wash")
+        || hay.contains("proteomix")
+        || hay.contains("h_y")
+        || hay.contains("pgh_")
+        || hay.contains("pgy")
+        || hay.contains("evo96")
+        || hay.contains("armadillo")
+    {
+        return Some("not applicable".into());
+    }
     if hay.contains("xenopus") || hay.contains("xla") {
         return Some("Xenopus laevis".into());
     }
@@ -3772,10 +3821,54 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
     if hay.contains("ht22") || hay.contains("mouse") {
         return Some("Mus musculus".into());
     }
-    if hay.contains("hela") || hay.contains("human") || hay.contains("thp1") {
+    if hay.contains("hela")
+        || hay.contains("human")
+        || hay.contains("thp1")
+        || hay.contains("a549")
+        || hay.contains("h460")
+        || hay.contains("k562")
+        || hay.contains("h9_")
+        || hay.contains("h9-")
+        || hay.contains("hps")
+        || hay.contains("te-like")
+        || hay.contains("sc_te")
+        || hay.contains("100x_te")
+    {
         return Some("Homo sapiens".into());
     }
+    if hay.contains("saccharomyces")
+        || hay.contains("s_cerevisiae")
+        || hay.contains("scerevisiae")
+        || hay.contains("yeast")
+    {
+        return Some("Saccharomyces cerevisiae".into());
+    }
     None
+}
+
+fn row_scoped_isolation_from_identity(
+    source_name: &str,
+    data_file: &str,
+    project_method: &str,
+) -> Option<&'static str> {
+    if !project_method.eq_ignore_ascii_case("cellenONE") {
+        return None;
+    }
+    let hay = format!(
+        "{} {}",
+        source_name.to_ascii_lowercase(),
+        data_file.to_ascii_lowercase()
+    );
+    if hay.contains("sc_te")
+        || hay.contains("100x_te")
+        || hay.contains("hps")
+        || hay.contains("trop2")
+        || hay.contains("facs")
+    {
+        Some("FACS")
+    } else {
+        Some("cellenONE")
+    }
 }
 
 /// True when some "microdissect" mention is not laser-capture microdissection.
@@ -3822,6 +3915,9 @@ fn manual_picking_evidence(hay: &str) -> bool {
             && (hay.contains("load") || hay.contains("inject")))
         || (hay.contains("mechanically dissociated") && hay.contains("tweezer"))
         || (hay.contains("mechanically dissociated") && hay.contains("individually transferred"))
+        || hay.contains("aspirated using pipettes")
+        || hay.contains("aspirated with pipettes")
+        || (hay.contains("oocyte") && hay.contains("pipette") && hay.contains("under a microscope"))
 }
 
 fn isolation_evidence_source_score(item: &EvidenceItem) -> i32 {
@@ -3915,7 +4011,17 @@ fn infer_isolation_method_scaffold(evidence: &[EvidenceItem]) -> Option<(String,
             observed.push(("FACS", 20));
         }
         if hay.contains("cellenone") {
-            observed.push(("cellenONE", 25));
+            let score = if hay.contains("cell isolation")
+                || hay.contains("cells were sorted")
+                || hay.contains("cell sorting")
+                || hay.contains("single cell")
+                || hay.contains("single-cell")
+            {
+                40
+            } else {
+                25
+            };
+            observed.push(("cellenONE", score));
         }
         if hay.contains("cellenion") && hay.contains("proteochip") {
             observed.push(("cellenion proteoCHIP", 25));
@@ -3933,6 +4039,12 @@ fn infer_isolation_method_scaffold(evidence: &[EvidenceItem]) -> Option<(String,
             observed.push(("droplet microfluidics", 20));
         }
         if hay.contains("acoustic droplet") {
+            observed.push(("acoustic droplet ejection", 20));
+        }
+        if hay.contains("hp d100")
+            && (hay.contains("single cell") || hay.contains("single-cell"))
+            && (hay.contains("dispens") || hay.contains("transfer") || hay.contains("droplet"))
+        {
             observed.push(("acoustic droplet ejection", 20));
         }
         // Preserve source-faithful methods that are not yet in the pinned
@@ -4013,6 +4125,15 @@ fn infer_isolation_method_scaffold(evidence: &[EvidenceItem]) -> Option<(String,
 }
 
 fn infer_isolation_template_gap(evidence: &[EvidenceItem]) -> Option<TemplateCompatibilityGap> {
+    let has_direct_cellenone_isolation = evidence.iter().any(|item| {
+        let hay = evidence_hay(item);
+        hay.contains("cellenone")
+            && (hay.contains("cell isolation")
+                || hay.contains("cells were sorted")
+                || hay.contains("cell sorting")
+                || hay.contains("single cell")
+                || hay.contains("single-cell"))
+    });
     let unsupported = [
         (
             "cellenion proteoCHIP",
@@ -4068,6 +4189,9 @@ fn infer_isolation_template_gap(evidence: &[EvidenceItem]) -> Option<TemplateCom
         ),
     ];
     for (observed, terms) in unsupported {
+        if observed == "cellenion proteoCHIP" && has_direct_cellenone_isolation {
+            continue;
+        }
         let refs = refs_for_predicate(evidence, "single_cell_isolation_method", |hay| {
             terms.iter().any(|term| hay.contains(term))
         });
@@ -7120,10 +7244,7 @@ fn normalize_isolation_method_value(value: &str) -> String {
         | "flow cytometry sorting"
         | "flow-cytometry sorting"
         | "fluorescence-activated cell sorting"
-        | "fluorescence activated cell sorting" =>
-        {
-            "FACS".into()
-        }
+        | "fluorescence activated cell sorting" => "FACS".into(),
         "cellenone" | "cellenone automated cell picking" => "cellenONE".into(),
         "nanopots" | "nano-pots" => "nanoPOTS".into(),
         "lcm" | "laser capture microdissection" | "laser-capture microdissection" => {
@@ -7518,6 +7639,8 @@ fn evidence_relevant_to_field(field: &str, item: &EvidenceItem) -> bool {
             "single muscle fibre",
             "single blastomere",
             "single oocyte",
+            "hp d100",
+            "single cell dispenser",
         ],
         "individual" => &[
             "individual",
@@ -8676,6 +8799,9 @@ fn serialized_instrument_value(value: &str) -> String {
     if v.eq_ignore_ascii_case("LTQ Orbitrap Elite") || v.eq_ignore_ascii_case("Orbitrap Elite") {
         return "NT=Orbitrap Elite;AC=MS:1001910".into();
     }
+    if v.eq_ignore_ascii_case("Thermo Scientific Orbitrap Astral") {
+        return "NT=quadrupole orbitrap astral;AC=MS:1003771".into();
+    }
     v.to_string()
 }
 
@@ -8703,13 +8829,15 @@ fn row_scoped_acquisition_from_evidence(
 ) -> Option<&'static str> {
     let file = data_file.to_ascii_lowercase();
     let explicit_dda =
-        Regex::new(r"(?:^|[-_.])(?:dda(?:top[0-9]+)?|ddapasef|ecoddapasef)(?:[-_.]|$)")
+        Regex::new(r"(?:^|[-_.])(?:dda(?:top[0-9]+)?|ddapasef|ecoddapasef|boxcar)(?:[-_.]|$)")
             .expect("static DDA regex")
             .is_match(&file);
     let explicit_dia = Regex::new(r"(?:^|[-_.])(?:dia|diapasef)(?:[-_.]|$)")
         .expect("static DIA regex")
         .is_match(&file);
-    if explicit_dda == explicit_dia {
+    let library_or_wash = file.contains("library") || file.contains("wash");
+    let single_cell_dia_file = file.contains("singlemii");
+    if explicit_dda == explicit_dia && !library_or_wash && !single_cell_dia_file {
         return None;
     }
 
@@ -8728,7 +8856,18 @@ fn row_scoped_acquisition_from_evidence(
         || Regex::new(r"\bdia\b")
             .expect("static DIA evidence regex")
             .is_match(&text);
-    if !(supports_dda && supports_dia) {
+    if single_cell_dia_file
+        && !explicit_dda
+        && !explicit_dia
+        && (text.contains("single-cell dia") || text.contains("single cell dia"))
+        && supports_dia
+    {
+        return Some("data-independent acquisition");
+    }
+    if library_or_wash && !file.contains("dia") && supports_dda {
+        return Some("data-dependent acquisition");
+    }
+    if !(supports_dda && supports_dia) || explicit_dda == explicit_dia {
         return None;
     }
     if explicit_dia {
@@ -9050,6 +9189,7 @@ fn enrich_existing_sdrf_rows(
     };
     let idx = |name: &str| header_first_index(&headers, name);
     let mut source_occurrences = HashMap::<String, usize>::new();
+    let mut tmt_cell_occurrences = HashMap::<String, usize>::new();
 
     let source_idx = idx("source name");
     let data_idx = idx("comment[data file]");
@@ -9083,6 +9223,15 @@ fn enrich_existing_sdrf_rows(
             .and_then(|j| row.get(j))
             .map(|value| data_file_basename(value))
             .unwrap_or_default();
+        let tmt_cell_index = {
+            let key = data_file_name.to_ascii_lowercase();
+            let index = tmt_cell_occurrences.entry(key).or_insert(0);
+            let current = *index;
+            if tmtpro_row_role(&source_name).is_none() {
+                *index += 1;
+            }
+            current
+        };
         let source_key = source_name.to_ascii_lowercase();
         let source_occurrence = if source_key.is_empty() {
             1
@@ -9135,6 +9284,37 @@ fn enrich_existing_sdrf_rows(
             idx("comment[label]"),
             concrete_proposal_value(&proposal.label),
         );
+        let generic_tmtpro = is_generic_tmtpro_label(
+            &idx("comment[label]")
+                .and_then(|j| row.get(j))
+                .cloned()
+                .unwrap_or_default(),
+        ) || is_generic_tmtpro_label(&proposal.label);
+        if proposal.relation_mode == "multiplexed_cells_per_data_file" && generic_tmtpro {
+            if let Some(label) = tmtpro_label_for_row(&source_name, tmt_cell_index) {
+                if let Some(j) = idx("comment[label]") {
+                    row[j] = label;
+                }
+            }
+            match tmtpro_row_role(&source_name) {
+                Some("carrier") => {
+                    set_missing(row, sample_type_idx, Some("carrier".into()));
+                    set_missing(row, isolation_idx, Some("not applicable".into()));
+                    set_missing(row, cells_idx, Some("not applicable".into()));
+                    set_missing(row, cell_idx, Some("carrier".into()));
+                }
+                Some("reference") => {
+                    set_missing(row, sample_type_idx, Some("reference".into()));
+                    set_missing(row, isolation_idx, Some("not applicable".into()));
+                    set_missing(row, cells_idx, Some("not applicable".into()));
+                    set_missing(row, cell_idx, Some("reference".into()));
+                }
+                _ => {
+                    set_missing(row, sample_type_idx, Some("single cell".into()));
+                    set_missing(row, cells_idx, Some("1".into()));
+                }
+            }
+        }
         if identity_skeleton || !uniformly_missing_scaffold_fields.is_empty() {
             for (field, value) in &evidence.metadata_scaffold.values {
                 let Some(header) = metadata_scaffold_header(field) else {
@@ -9365,6 +9545,22 @@ fn enrich_existing_sdrf_rows(
                     row[j] = "not applicable".into();
                 } else if let Some(v) =
                     concrete_proposal_value(&proposal.single_cell_isolation_method)
+                        .or_else(|| {
+                            evidence
+                                .metadata_scaffold
+                                .values
+                                .get("single_cell_isolation_method")
+                                .cloned()
+                        })
+                        .and_then(|project_method| {
+                            row_scoped_isolation_from_identity(
+                                &source_name,
+                                &data_file_name,
+                                &project_method,
+                            )
+                            .map(str::to_string)
+                            .or(Some(project_method))
+                        })
                 {
                     row[j] = v;
                 }
@@ -11142,7 +11338,12 @@ fn validate_draft_with_policy(
                     .map(|v| v.trim().to_string())
                     .filter(|v| concrete_semantic_value(v))
                     .collect::<BTreeSet<_>>();
-                if candidate_values.len() == 1 {
+                let has_resolved_non_biological_rows = rows.iter().any(|row| {
+                    row.get(j)
+                        .map(|value| value.trim().eq_ignore_ascii_case("not applicable"))
+                        .unwrap_or(false)
+                });
+                if candidate_values.len() == 1 && !has_resolved_non_biological_rows {
                     let level = if collection == "organismParts" {
                         "warning"
                     } else {
@@ -15690,6 +15891,30 @@ mod tests {
             row_scoped_organism_from_identity("Ecoli_cell_1", "Ecoli_cell_1.raw"),
             Some("Escherichia coli".into())
         );
+        assert_eq!(
+            row_scoped_organism_from_identity("250pgK562_cell_1", "250pgK562_cell_1.raw"),
+            Some("Homo sapiens".into())
+        );
+        assert_eq!(
+            row_scoped_organism_from_identity("blank_control", "blank_control.raw"),
+            Some("not applicable".into())
+        );
+        assert_eq!(
+            row_scoped_organism_from_identity("150pgH_10pgY", "150pgH_10pgY.raw"),
+            Some("not applicable".into())
+        );
+        assert_eq!(
+            row_scoped_isolation_from_identity("SC_TE_D15", "SC_TE_D15.raw", "cellenONE"),
+            Some("FACS")
+        );
+        assert_eq!(
+            row_scoped_isolation_from_identity("A549_cell_1", "A549_cell_1.raw", "cellenONE"),
+            Some("cellenONE")
+        );
+        assert_eq!(
+            row_scoped_organism_from_identity("100x_TE_D12", "100x_TE_D12.raw"),
+            Some("Homo sapiens".into())
+        );
     }
 
     #[test]
@@ -15786,6 +16011,10 @@ mod tests {
             serialized_instrument_value("LTQ Orbitrap Elite"),
             "NT=Orbitrap Elite;AC=MS:1001910"
         );
+        assert_eq!(
+            serialized_instrument_value("Thermo Scientific Orbitrap Astral"),
+            "NT=quadrupole orbitrap astral;AC=MS:1003771"
+        );
     }
 
     #[test]
@@ -15812,6 +16041,31 @@ mod tests {
             row_scoped_acquisition_from_evidence("sample_diaPASEF_01.raw", &evidence),
             Some("data-independent acquisition")
         );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence(
+                "GV-MII-Zygote-10ng-Boxcar-3MSX-R1.raw",
+                &evidence
+            ),
+            Some("data-dependent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("GV-MII-Zygote-HPRP-library-F1.raw", &evidence),
+            Some("data-dependent acquisition")
+        );
+        let single_cell_dia_evidence = vec![EvidenceItem {
+            id: "E0002".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "methods acquisition".into(),
+            text: "The single-cell DIA-based proteomics runs were acquired on the instrument."
+                .into(),
+        }];
+        assert_eq!(
+            row_scoped_acquisition_from_evidence(
+                "SingleMII_Fresh_R1_20230225.raw",
+                &single_cell_dia_evidence
+            ),
+            Some("data-independent acquisition")
+        );
     }
 
     #[test]
@@ -15825,6 +16079,52 @@ mod tests {
         assert_eq!(
             row_scoped_acquisition_from_evidence("sample_DIA_01.raw", &evidence),
             None
+        );
+    }
+
+    #[test]
+    fn hp_d100_single_cell_dispensing_maps_to_supported_isolation_value() {
+        let evidence = vec![EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "methods".into(),
+            text: "The HP D100 Single Cell Dispenser was used to dispense single cells into 384-well plates.".into(),
+        }];
+        let design = StudyDesignScaffold {
+            relation_mode_hint: "one_cell_per_data_file".into(),
+            ..StudyDesignScaffold::default()
+        };
+        let scaffold = infer_deterministic_metadata_scaffold(&evidence, &design);
+        assert_eq!(
+            scaffold
+                .values
+                .get("single_cell_isolation_method")
+                .map(String::as_str),
+            Some("acoustic droplet ejection")
+        );
+        assert!(scaffold.template_gaps.is_empty());
+    }
+
+    #[test]
+    fn tmtpro_row_roles_expand_generic_label_to_ontology_channels() {
+        assert!(is_generic_tmtpro_label(
+            "TMTpro tags (Applied Biosystems, 400060)"
+        ));
+        assert_eq!(
+            tmtpro_label_for_row("carrier_pool", 0).as_deref(),
+            Some("TMT126")
+        );
+        assert_eq!(
+            tmtpro_label_for_row("reference_pool", 0).as_deref(),
+            Some("TMT127N")
+        );
+        assert_eq!(
+            tmtpro_label_for_row("HEK293F_plate_01_C1", 0).as_deref(),
+            Some("TMT128N")
+        );
+        assert_eq!(
+            tmtpro_label_for_row("HEK293F_plate_01_E1", 1).as_deref(),
+            Some("TMT128C")
         );
     }
 
@@ -15970,6 +16270,54 @@ mod tests {
             "single_cell_isolation_method",
             "cellenion proteoCHIP"
         ));
+    }
+
+    #[test]
+    fn direct_cellenone_sorting_beats_proteochip_benchmark_context() {
+        let item = EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "methods isolation".into(),
+            text: "Cells were sorted and isolated using the cellenONE robot. A separate proteoCHIP benchmark was also evaluated.".into(),
+        };
+        let design = StudyDesignScaffold {
+            relation_mode_hint: "one_cell_per_data_file".into(),
+            relation_confidence: "high".into(),
+            repository_file_mode: "raw_files_present".into(),
+            ..Default::default()
+        };
+        let scaffold = infer_deterministic_metadata_scaffold(&[item], &design);
+        assert_eq!(
+            scaffold
+                .values
+                .get("single_cell_isolation_method")
+                .map(String::as_str),
+            Some("cellenONE")
+        );
+        assert!(scaffold.template_gaps.is_empty());
+    }
+
+    #[test]
+    fn oocyte_pipette_aspiration_maps_to_manual_picking() {
+        let item = EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "methods isolation".into(),
+            text: "Individual oocytes were chosen and aspirated using pipettes under a microscope."
+                .into(),
+        };
+        let design = StudyDesignScaffold {
+            relation_mode_hint: "one_cell_per_data_file".into(),
+            ..Default::default()
+        };
+        let scaffold = infer_deterministic_metadata_scaffold(&[item], &design);
+        assert_eq!(
+            scaffold
+                .values
+                .get("single_cell_isolation_method")
+                .map(String::as_str),
+            Some("manual picking")
+        );
     }
 
     #[test]
