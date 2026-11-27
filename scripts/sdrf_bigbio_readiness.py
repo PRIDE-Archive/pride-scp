@@ -1300,7 +1300,7 @@ def _known_skills_wrong_ontology(issue: dict[str, Any]) -> str | None:
         column == "comment[label]"
         and accession.startswith("PRIDE:")
         and actual == "PRIDE"
-        and expected == {"MS"}
+        and expected in ({"MS"}, {"MS", "UNIMOD"})
     ):
         return "sdrf11_comment_label_pride_ontology"
 

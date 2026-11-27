@@ -50,6 +50,28 @@ class SkillsCompatibilityTests(unittest.TestCase):
         self.assertTrue(check.compatibility_override)
         self.assertIn("comment_label_pride", check.compatibility_reason)
 
+    def test_pride_label_ms_unimod_expected_ontology_map_is_known_drift(self):
+        check = readiness.apply_known_skills_drift_override(
+            failed_check(),
+            {
+                "is_clean": False,
+                "hallucinated": [],
+                "mismatched": [],
+                "wrong_ontology": [
+                    {
+                        "column": "comment[label]",
+                        "accession": "PRIDE:0000848",
+                        "label": "DIMETHYL0",
+                        "expected_ontologies": ["MS", "UNIMOD"],
+                        "actual_ontology": "PRIDE",
+                    }
+                ],
+                "unimod_swaps": [],
+            },
+        )
+        self.assertTrue(check.passed)
+        self.assertIn("comment_label_pride", check.compatibility_reason)
+
     def test_clo_cell_type_wrong_ontology_is_known_generic_drift(self):
         check = readiness.apply_known_skills_drift_override(
             failed_check(),
