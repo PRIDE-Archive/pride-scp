@@ -6741,6 +6741,7 @@ fn obviously_invalid_field_value(field: &str, value: &str) -> bool {
             "capillary-based micromanipulation",
             "patch-clamp-guided microaspiration",
             "microwell-chip single-cell transfer",
+            "cellenion proteochip",
         ]
         .iter()
         .any(|x| v.contains(x));
@@ -14946,6 +14947,10 @@ mod tests {
             "cellenion proteoCHIP"
         );
         assert_eq!(scaffold.template_gaps[0].evidence_refs, vec!["E0001"]);
+        assert!(!obviously_invalid_field_value(
+            "single_cell_isolation_method",
+            "cellenion proteoCHIP"
+        ));
     }
 
     #[test]
