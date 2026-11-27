@@ -10195,7 +10195,15 @@ fn validate_incomplete_mapping_scaffold(
         )
     };
     issues.push(ValidationIssue {
-        level: "error".into(),
+        level: if evidence.study_design.repository_file_mode == "generic_archives_only" {
+            // A container-only repository inventory can still yield a structurally
+            // valid SDRF skeleton. Keep the unresolved contents mapping visible,
+            // but do not reject the schema-shaped output or fabricate acquisitions.
+            "warning"
+        } else {
+            "error"
+        }
+        .into(),
         code: code.into(),
         row: 0,
         column: SC_CELL_IDENTIFIER.into(),
@@ -11639,6 +11647,71 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("pride_scp_sdrf_test_{stamp}"))
+    }
+
+    #[test]
+    fn generic_archive_skeleton_is_structurally_valid_but_unresolved() {
+        let evidence = DatasetEvidence {
+            accession: "PXD053023".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            study_design: StudyDesignScaffold {
+                repository_file_mode: "generic_archives_only".into(),
+                generic_archive_files: 3,
+                generic_archive_file_names: vec![
+                    "500pgHeLa_raw.zip".into(),
+                    "200pgHeLa_raw.zip".into(),
+                    "xenopus.zip".into(),
+                ],
+                ..Default::default()
+            },
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            raw_files: vec![
+                RawFile {
+                    file_name: "500pgHeLa_raw.zip".into(),
+                    file_uri: "ftp://example/500pgHeLa_raw.zip".into(),
+                    category: "RAW".into(),
+                },
+                RawFile {
+                    file_name: "200pgHeLa_raw.zip".into(),
+                    file_uri: "ftp://example/200pgHeLa_raw.zip".into(),
+                    category: "RAW".into(),
+                },
+                RawFile {
+                    file_name: "xenopus.zip".into(),
+                    file_uri: "ftp://example/xenopus.zip".into(),
+                    category: "RAW".into(),
+                },
+            ],
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let proposal = SdrfProposal {
+            relation_mode: "uncertain".into(),
+            ..Default::default()
+        };
+        let (headers, rows, _) = draft_rows(&proposal, &evidence).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(rows
+            .iter()
+            .all(|row| row.iter().any(|value| value == "not available")));
+        let issues = validate_incomplete_mapping_scaffold(
+            &headers,
+            &rows,
+            &evidence,
+            &proposal.relation_mode,
+            false,
+        );
+        assert!(issues.iter().any(|issue| {
+            issue.code == "repository_archive_contents_mapping_unresolved"
+                && issue.level == "warning"
+        }));
+        assert!(
+            issues.iter().all(|issue| issue.level != "error"),
+            "{issues:?}"
+        );
     }
 
     #[test]
