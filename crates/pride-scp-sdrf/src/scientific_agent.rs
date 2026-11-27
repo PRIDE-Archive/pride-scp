@@ -16959,11 +16959,11 @@ mod tests {
             .filter(|issue| issue.level == "error")
             .collect::<Vec<_>>();
 
-        assert_eq!(errors.len(), 1);
-        assert_eq!(
-            errors[0].code,
-            "repository_archive_contents_mapping_unresolved"
-        );
+        assert_eq!(errors.len(), 0);
+        assert!(issues.iter().any(|issue| {
+            issue.level == "warning"
+                && issue.code == "repository_archive_contents_mapping_unresolved"
+        }));
         assert!(!issues.iter().any(|issue| {
             matches!(
                 issue.code.as_str(),

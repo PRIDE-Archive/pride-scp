@@ -14906,7 +14906,8 @@ mod tests {
             id: "E0001".into(),
             source_kind: "pride_project".into(),
             source_label: "project:sampleProcessingProtocol".into(),
-            text: "Single cell samples were prepared using a LFQ proteoCHIP from cellenion one".into(),
+            text: "Single cell samples were prepared using a LFQ proteoCHIP from cellenion one"
+                .into(),
         };
         let design = StudyDesignScaffold {
             relation_mode_hint: "one_cell_per_data_file".into(),
@@ -14916,11 +14917,17 @@ mod tests {
         };
         let scaffold = infer_deterministic_metadata_scaffold(&[item], &design);
         assert_eq!(
-            scaffold.values.get("single_cell_isolation_method").map(String::as_str),
+            scaffold
+                .values
+                .get("single_cell_isolation_method")
+                .map(String::as_str),
             Some("cellenion proteoCHIP")
         );
         assert_eq!(scaffold.template_gaps.len(), 1);
-        assert_eq!(scaffold.template_gaps[0].observed_value, "cellenion proteoCHIP");
+        assert_eq!(
+            scaffold.template_gaps[0].observed_value,
+            "cellenion proteoCHIP"
+        );
         assert_eq!(scaffold.template_gaps[0].evidence_refs, vec!["E0001"]);
     }
 
