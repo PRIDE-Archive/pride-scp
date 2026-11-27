@@ -3841,6 +3841,7 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
     }
     if hay.contains("ht22")
         || hay.contains("mouse")
+        || hay.contains("musmusculus")
         || hay.contains("mc38")
         || hay.contains("macpbs")
         || hay.contains("mact")
@@ -3851,6 +3852,7 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
     }
     if hay.contains("hela")
         || hay.contains("human")
+        || hay.contains("homosapiens")
         || hay.contains("thp1")
         || hay.contains("a549")
         || hay.contains("h460")
@@ -11359,7 +11361,10 @@ fn validate_draft_with_policy(
         if let Some(&j) = index.get(SC_ISOLATION_METHOD) {
             let v = row[j].trim();
             if v.eq_ignore_ascii_case("not available") {
-                let level = if non_single_role { "warning" } else { "error" };
+                // Preserve unresolved source-faithful values and surface them in the
+                // review ledger. Do not force a nearby controlled term when the source
+                // method is absent or outside the pinned vocabulary.
+                let level = "warning";
                 issues.push(ValidationIssue { level: level.into(), code: "single_cell_isolation_unresolved".into(), row: ri + 1, column: SC_ISOLATION_METHOD.into(), message: if non_single_role { "non-single-cell/reference/control row has no applicable isolation method; preserve for external validator review".into() } else { "single-cell 1.0.0 template does not allow 'not available' for isolation method on a study/single-cell row".into() } });
             }
         }
@@ -15374,6 +15379,73 @@ mod tests {
     }
 
     #[test]
+    fn single_cell_isolation_gap_is_review_warning_without_substitution() {
+        let headers = vec![
+            "source name".into(),
+            "characteristics[organism]".into(),
+            "assay name".into(),
+            "technology type".into(),
+            "comment[proteomics data acquisition method]".into(),
+            "comment[label]".into(),
+            "comment[instrument]".into(),
+            "comment[cleavage agent details]".into(),
+            "comment[fraction identifier]".into(),
+            "comment[technical replicate]".into(),
+            "comment[data file]".into(),
+            SC_SAMPLE_TYPE.into(),
+            SC_ISOLATION_METHOD.into(),
+            SC_CELL_IDENTIFIER.into(),
+        ];
+        let rows = vec![vec![
+            "single_cell_1".into(),
+            "Homo sapiens".into(),
+            "single_cell_1".into(),
+            "proteomic profiling by mass spectrometry".into(),
+            "NT=data-dependent acquisition;AC=PRIDE:0000627".into(),
+            "NT=label free sample;AC=MS:1002038".into(),
+            "NT=Q Exactive HF;AC=MS:1002523".into(),
+            "NT=Trypsin;AC=MS:1001251".into(),
+            "1".into(),
+            "1".into(),
+            "single_cell_1.raw".into(),
+            "single cell".into(),
+            "not available".into(),
+            "single_cell_1".into(),
+        ]];
+        let evidence = DatasetEvidence {
+            accession: "PXD999997".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![RawFile {
+                file_name: "single_cell_1.raw".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            }],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let issues = validate_draft_with_policy(
+            &headers,
+            &rows,
+            &evidence,
+            DataFileValidationPolicy::EnforceSnapshotInventory,
+        );
+        let isolation = issues
+            .iter()
+            .find(|issue| issue.code == "single_cell_isolation_unresolved")
+            .expect("unresolved isolation should remain visible");
+        assert_eq!(isolation.level, "warning");
+        assert!(!issues.iter().any(|issue| {
+            issue.level == "error" && issue.code == "single_cell_isolation_unresolved"
+        }));
+        assert_eq!(rows[0][12], "not available");
+    }
+
+    #[test]
     fn unresolved_non_single_scaffold_allows_reserved_replicate_values() {
         let headers = vec![
             "source name".into(),
@@ -16346,6 +16418,20 @@ mod tests {
         );
         assert_eq!(
             row_scoped_organism_from_identity("1cell_HeLa_1", "1cell_HeLa_1.raw"),
+            Some("Homo sapiens".into())
+        );
+        assert_eq!(
+            row_scoped_organism_from_identity(
+                "SSP_MusMusculus_TrainingAstral",
+                "SSP_MusMusculus_TrainingAstral.raw"
+            ),
+            Some("Mus musculus".into())
+        );
+        assert_eq!(
+            row_scoped_organism_from_identity(
+                "SSP_Training_HomoSapiens_OrganoidA_Astral",
+                "SSP_Training_HomoSapiens_OrganoidA_Astral.raw"
+            ),
             Some("Homo sapiens".into())
         );
         assert_eq!(
