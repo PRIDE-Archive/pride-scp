@@ -9130,10 +9130,11 @@ fn row_scoped_label_from_identity(
         .collect::<Vec<_>>()
         .join("\n");
     let explicit_tmt_evidence = evidence.iter().any(evidence_item_explicitly_mentions_tmt);
-    if let Some(captures) =
-        Regex::new(r"(?:^|[_-])tmt(126|127n|127c|128n|128c|129n|129c|130n|130c|131)(?:[_-]|$)")
-            .expect("static TMT reporter regex")
-            .captures(&source.to_ascii_lowercase())
+    if let Some(captures) = Regex::new(
+        r"(?:^|[_-])(?:tmt|cp[_-])(126|127n|127c|128n|128c|129n|129c|130n|130c|131)(?:[_-]|$)",
+    )
+    .expect("static TMT reporter regex")
+    .captures(&source.to_ascii_lowercase())
     {
         if text.contains("tmt") || text.contains("tandem mass tag") {
             return captures
@@ -16447,6 +16448,19 @@ mod tests {
         assert_eq!(
             serialized_label_value("TMT isobaric labeling"),
             "not available"
+        );
+        assert_eq!(
+            row_scoped_label_from_identity(
+                "A549_MTX_12h_R1_CP_131",
+                "run.raw",
+                &[EvidenceItem {
+                    id: "test".into(),
+                    source_kind: "publication".into(),
+                    source_label: "test".into(),
+                    text: "TMT isobaric labeling".into(),
+                }],
+            ),
+            Some("TMT131".into())
         );
         assert_eq!(serialized_label_value("TMT labeling"), "not available");
         assert_eq!(
