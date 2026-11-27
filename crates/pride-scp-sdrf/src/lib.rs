@@ -2265,6 +2265,14 @@ fn manuscript_keyword_windows(text: &str, max_windows: usize) -> Vec<String> {
         r"(?i)single[- ]cell|single[- ]nucle|few[- ]cell|\b\d{1,4} cells?\b|bulk|blank|quality control|carrier|reference channel|tmt(?:pro)?|itraq|plexdia|label[- ]free",
     )
     .unwrap();
+    let cleavage = Regex::new(
+        r"(?i)trypsin|lys[- ]?c|chymotrypsin|glu[- ]?c|asp[- ]?n|arg[- ]?c|pepsin|protease|enzyme specificity|digestion|digested",
+    )
+    .unwrap();
+    let multiplex = Regex::new(
+        r"(?i)tmt(?:pro)?|tandem mass tag|reporter ion|reporter channel|carrier channel|reference channel|booster|empty tag|tag \d{3}[nc]?",
+    )
+    .unwrap();
     let acquisition = Regex::new(
         r"(?i)dia[- ]pasef|data[- ]independent|data[- ]dependent|\bdda\b|\bdia\b|orbitrap|q exactive|tims?tof|astral|trypsin|lys[- ]?c|acquisition|mass spectrom",
     )
@@ -2276,13 +2284,23 @@ fn manuscript_keyword_windows(text: &str, max_windows: usize) -> Vec<String> {
 
     let normalized = text.replace('\r', "\n").replace('\u{000c}', "\n");
     let mut out = Vec::new();
-    let iso_budget = max_windows.min(10);
+    let method_budget = max_windows.min(6);
+    append_match_contexts(&normalized, &cleavage, method_budget, &mut out);
+    if out.len() < max_windows {
+        append_match_contexts(
+            &normalized,
+            &multiplex,
+            (max_windows - out.len()).min(6),
+            &mut out,
+        );
+    }
+    let iso_budget = max_windows.saturating_sub(out.len()).min(8);
     append_match_contexts(&normalized, &isolation, iso_budget, &mut out);
     if out.len() < max_windows {
         append_match_contexts(
             &normalized,
             &sample_design,
-            (max_windows - out.len()).min(7),
+            (max_windows - out.len()).min(5),
             &mut out,
         );
     }
@@ -8593,9 +8611,15 @@ fn apply_deterministic_metadata_scaffold(
         .values
         .get("cleavage_agent_details")
         .is_some_and(|value| value == "not applicable");
+    let scaffold_declares_concrete_cleavage = evidence
+        .metadata_scaffold
+        .values
+        .get("cleavage_agent_details")
+        .is_some_and(|value| concrete_table_value(value));
     if (scaffold_declares_no_cleavage
         && cleavage_value_is_likely_lysis_reagent(&proposal.cleavage_agent_details))
         || (evidence_supports_top_down_without_enzymatic_cleavage(&evidence.evidence)
+            && !scaffold_declares_concrete_cleavage
             && (cleavage_unresolved
                 || cleavage_invalid
                 || cleavage_value_is_likely_lysis_reagent(&proposal.cleavage_agent_details)))
@@ -15947,6 +15971,25 @@ mod tests {
     }
 
     #[test]
+    fn manuscript_windows_prioritize_cleavage_and_multiplex_methods() {
+        let mut text = String::new();
+        for i in 0..20 {
+            text.push_str(&format!(
+                "Single cells were isolated by method {i} and transferred to a well.\n"
+            ));
+        }
+        text.push_str(
+            "Proteins were digested overnight with trypsin. Peptides were labelled with 10 plex TMT. Tag 130N was left empty and tag 131 was used for booster cells.\n",
+        );
+
+        let windows = manuscript_keyword_windows(&text, 24);
+        assert!(windows.iter().any(|window| {
+            let lower = window.to_ascii_lowercase();
+            lower.contains("digested overnight with trypsin") && lower.contains("10 plex tmt")
+        }));
+    }
+
+    #[test]
     fn manual_picking_relevance_gate_accepts_tweezers_and_individual_transfer() {
         let item = EvidenceItem {
             id: "E0001".into(),
@@ -16508,6 +16551,47 @@ mod tests {
             scaffold.values.get("label"),
             Some(&"NT=label free sample;AC=MS:1002038".to_string())
         );
+    }
+
+    #[test]
+    fn explicit_trypsin_evidence_beats_top_down_lysis_heuristic() {
+        let items = vec![EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "manuscript:methods.txt:window=1".into(),
+            text: "Top-down proteomics used intact proteins in formic acid lysis, but the resulting proteins were digested with trypsin before TMT labelling.".into(),
+        }];
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&items, &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold
+                .values
+                .get("cleavage_agent_details")
+                .map(String::as_str),
+            Some("trypsin")
+        );
+
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: scaffold,
+            evidence: items,
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+        };
+        let mut proposal = SdrfProposal {
+            cleavage_agent_details: "not available".into(),
+            ..Default::default()
+        };
+        let issues = apply_deterministic_metadata_scaffold(&mut proposal, &evidence, None);
+        assert_eq!(proposal.cleavage_agent_details, "trypsin");
+        assert!(!issues
+            .iter()
+            .any(|issue| issue.code == "top_down_lysis_reagent_not_serialized_as_cleavage"));
     }
 
     #[test]
