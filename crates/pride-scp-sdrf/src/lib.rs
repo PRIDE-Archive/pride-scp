@@ -880,10 +880,25 @@ fn file_uri(map: &Map<String, Value>) -> String {
 }
 
 fn looks_raw(name: &str, category: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let is_generic_archive = [".rar", ".7z", ".zip", ".tar.gz", ".tgz", ".tar"]
+        .iter()
+        .any(|ext| lower.ends_with(ext));
     if category.eq_ignore_ascii_case("RAW") {
+        // PRIDE labels every uploaded object in some packages as RAW. For a
+        // generic archive, only an archive explicitly named as a raw bundle is
+        // acquisition evidence. Search/model/library archives are provenance
+        // or derived-data containers and must not become SDRF rows.
+        if is_generic_archive {
+            let non_acquisition_archive = lower.contains("_search")
+                || lower.contains("_models")
+                || lower.ends_with("libraries.zip")
+                || lower.ends_with("data_overview_meta.zip")
+                || lower.ends_with("facs_data_singlecells.zip");
+            return !non_acquisition_archive;
+        }
         return true;
     }
-    let lower = name.to_ascii_lowercase();
     RAW_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
 }
 
@@ -6512,6 +6527,8 @@ fn evidence_relevant_to_field(field: &str, item: &EvidenceItem) -> bool {
             "facs",
             "flow cytometry",
             "cellenone",
+            "cellenion",
+            "proteochip",
             "microfluid",
             "laser capture",
             "lcm",
@@ -11657,7 +11674,7 @@ mod tests {
     }
 
     #[test]
-    fn generic_archive_skeleton_is_structurally_valid_but_unresolved() {
+    fn generic_archive_skeleton_is_structurally_valid_but_unresolved_from_fixture() {
         let evidence = DatasetEvidence {
             accession: "PXD053023".into(),
             project_json_path: String::new(),
@@ -12259,6 +12276,71 @@ mod tests {
             .to_string();
         assert!(err.contains("resolve explicit row mapping"), "{err}");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn generic_archive_skeleton_is_structurally_valid_but_unresolved_v2() {
+        let evidence = DatasetEvidence {
+            accession: "PXD053023".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            study_design: StudyDesignScaffold {
+                repository_file_mode: "generic_archives_only".into(),
+                generic_archive_files: 3,
+                generic_archive_file_names: vec![
+                    "500pgHeLa_raw.zip".into(),
+                    "200pgHeLa_raw.zip".into(),
+                    "xenopus.zip".into(),
+                ],
+                ..Default::default()
+            },
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            raw_files: vec![
+                RawFile {
+                    file_name: "500pgHeLa_raw.zip".into(),
+                    file_uri: "ftp://example/500pgHeLa_raw.zip".into(),
+                    category: "RAW".into(),
+                },
+                RawFile {
+                    file_name: "200pgHeLa_raw.zip".into(),
+                    file_uri: "ftp://example/200pgHeLa_raw.zip".into(),
+                    category: "RAW".into(),
+                },
+                RawFile {
+                    file_name: "xenopus.zip".into(),
+                    file_uri: "ftp://example/xenopus.zip".into(),
+                    category: "RAW".into(),
+                },
+            ],
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let proposal = SdrfProposal {
+            relation_mode: "uncertain".into(),
+            ..Default::default()
+        };
+        let (headers, rows, _) = draft_rows(&proposal, &evidence).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(rows
+            .iter()
+            .all(|row| row.iter().any(|value| value == "not available")));
+        let issues = validate_incomplete_mapping_scaffold(
+            &headers,
+            &rows,
+            &evidence,
+            &proposal.relation_mode,
+            false,
+        );
+        assert!(issues.iter().any(|issue| {
+            issue.code == "repository_archive_contents_mapping_unresolved"
+                && issue.level == "warning"
+        }));
+        assert!(
+            issues.iter().all(|issue| issue.level != "error"),
+            "{issues:?}"
+        );
     }
 
     #[test]
@@ -14816,6 +14898,30 @@ mod tests {
             .template_gaps
             .iter()
             .any(|gap| gap.observed_value == "capillary microsampling"));
+    }
+
+    #[test]
+    fn cellenion_proteochip_is_preserved_as_an_unsupported_isolation_method() {
+        let item = EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:sampleProcessingProtocol".into(),
+            text: "Single cell samples were prepared using a LFQ proteoCHIP from cellenion one".into(),
+        };
+        let design = StudyDesignScaffold {
+            relation_mode_hint: "one_cell_per_data_file".into(),
+            relation_confidence: "high".into(),
+            repository_file_mode: "raw_files_present".into(),
+            ..Default::default()
+        };
+        let scaffold = infer_deterministic_metadata_scaffold(&[item], &design);
+        assert_eq!(
+            scaffold.values.get("single_cell_isolation_method").map(String::as_str),
+            Some("cellenion proteoCHIP")
+        );
+        assert_eq!(scaffold.template_gaps.len(), 1);
+        assert_eq!(scaffold.template_gaps[0].observed_value, "cellenion proteoCHIP");
+        assert_eq!(scaffold.template_gaps[0].evidence_refs, vec!["E0001"]);
     }
 
     #[test]
