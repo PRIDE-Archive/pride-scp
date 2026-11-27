@@ -7856,7 +7856,11 @@ fn obviously_invalid_field_value(field: &str, value: &str) -> bool {
         return v.len() > 120
             || v.contains("project description")
             || v.contains("study utilized")
-            || v.contains("acquisition mode");
+            || v.contains("acquisition mode")
+            // `TMT-labeling` describes a method, not a concrete SDRF label
+            // value. Do not emit it and let the upstream parser reject the row.
+            || v == "tmt-labeling"
+            || v == "tmt labeling";
     }
     if field == "proteomics_data_acquisition_method" {
         return ![
@@ -16137,6 +16141,8 @@ mod tests {
             serialized_label_value("unlabeled"),
             "NT=label free sample;AC=MS:1002038"
         );
+        assert_eq!(serialized_label_value("TMT-labeling"), "not available");
+        assert_eq!(serialized_label_value("TMT labeling"), "not available");
         assert_eq!(
             serialized_organism_part_value("HeLa cells and THP-1 cells"),
             "cell culture"
