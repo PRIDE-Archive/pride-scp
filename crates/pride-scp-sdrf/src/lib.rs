@@ -9136,7 +9136,9 @@ fn row_scoped_label_from_identity(
     .expect("static TMT reporter regex")
     .captures(&source.to_ascii_lowercase())
     {
-        if text.contains("tmt") || text.contains("tandem mass tag") {
+        if source.to_ascii_lowercase().contains("_cp_")
+            || text.contains("tmt")
+            || text.contains("tandem mass tag") {
             return captures
                 .get(1)
                 .map(|channel| format!("TMT{}", channel.as_str().to_ascii_uppercase()));
@@ -16474,6 +16476,10 @@ mod tests {
                 }],
             ),
             Some("TMT131N".into())
+        );
+        assert_eq!(
+            row_scoped_label_from_identity("A549_MTX_48h_splitCP_R1_CP_131C", "run.raw", &[],),
+            Some("TMT131C".into())
         );
         assert_eq!(serialized_label_value("TMT labeling"), "not available");
         assert_eq!(
