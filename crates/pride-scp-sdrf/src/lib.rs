@@ -1016,14 +1016,31 @@ fn add_json_evidence(
     json_string_leaves(value, "", &mut leaves);
     for (path, text) in leaves {
         if relevant_sdrf_metadata_path(&path) {
-            push_evidence(
-                items,
-                kind,
-                format!("{prefix}:{path}"),
-                text,
-                max_items,
-                max_chars,
-            );
+            let label = format!("{prefix}:{path}");
+            push_evidence(items, kind, &label, &text, max_items, max_chars);
+            // PRIDE project protocols often place the sample-isolation method
+            // at the end of a long digestion/acquisition narrative. Preserve
+            // a bounded tail as a separate evidence item so clipping the first
+            // 1200 characters cannot erase the only source-backed method claim.
+            if path.eq_ignore_ascii_case("sampleProcessingProtocol") && text.chars().count() > 1200
+            {
+                let tail = text
+                    .chars()
+                    .rev()
+                    .take(1100)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>();
+                push_evidence(
+                    items,
+                    kind,
+                    format!("{label}:tail"),
+                    format!("protocol tail: {tail}"),
+                    max_items,
+                    max_chars,
+                );
+            }
         }
     }
 }
@@ -14929,6 +14946,42 @@ mod tests {
             "cellenion proteoCHIP"
         );
         assert_eq!(scaffold.template_gaps[0].evidence_refs, vec!["E0001"]);
+    }
+
+    #[test]
+    fn long_project_protocol_preserves_isolation_claim_in_tail_evidence() {
+        let protocol = format!(
+            "{} Single cell samples were prepared using a LFQ proteoCHIP from cellenion one",
+            "x".repeat(1300)
+        );
+        let mut evidence = Vec::new();
+        add_json_evidence(
+            &mut evidence,
+            "pride_project",
+            "project",
+            &serde_json::json!({"sampleProcessingProtocol": protocol}),
+            8,
+            5000,
+        );
+
+        assert_eq!(evidence.len(), 2);
+        assert!(evidence[1].source_label.ends_with(":tail"));
+        assert!(evidence[1].text.contains("cellenion"));
+
+        let design = StudyDesignScaffold {
+            relation_mode_hint: "one_cell_per_data_file".into(),
+            relation_confidence: "high".into(),
+            repository_file_mode: "raw_files_present".into(),
+            ..Default::default()
+        };
+        let scaffold = infer_deterministic_metadata_scaffold(&evidence, &design);
+        assert_eq!(
+            scaffold
+                .values
+                .get("single_cell_isolation_method")
+                .map(String::as_str),
+            Some("cellenion proteoCHIP")
+        );
     }
 
     #[test]
