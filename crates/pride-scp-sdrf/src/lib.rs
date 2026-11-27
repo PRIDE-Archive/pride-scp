@@ -2897,7 +2897,28 @@ fn raw_file_role(name: &str) -> RawFileRole {
 }
 
 fn source_name_explicit_bulk_role(name: &str) -> bool {
-    source_name_has_token(name, "bulk")
+    if source_name_has_token(name, "bulk")
+        || source_name_has_token(name, "pooled")
+        || source_name_has_token(name, "secretome")
+        || name.to_ascii_lowercase().contains("control-medium")
+        || name.to_ascii_lowercase().contains("control_medium")
+    {
+        return true;
+    }
+    let normalized = name
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .replace('.', "_")
+        .replace(' ', "_");
+    // Deposited source names such as `oocytes-IVF-GV-100` and
+    // `oocytes-GV-10-rep1` explicitly encode pooled material. Keep this
+    // bounded to names that also identify the material as oocytes rather
+    // than treating arbitrary numeric sample identifiers as pools.
+    normalized.contains("oocyte")
+        && Regex::new(r"(?:^|_)(?:5|10|100)(?:_|$)")
+            .expect("static pooled-oocyte source regex")
+            .is_match(&normalized)
 }
 
 fn source_name_has_token(name: &str, token: &str) -> bool {
@@ -7895,7 +7916,22 @@ fn obviously_invalid_field_value(field: &str, value: &str) -> bool {
             // `TMT-labeling` describes a method, not a concrete SDRF label
             // value. Do not emit it and let the upstream parser reject the row.
             || v == "tmt-labeling"
-            || v == "tmt labeling";
+            || v == "tmt labeling"
+            || v == "tmtpro or tmt6plex"
+            || v == "tmtpro/tmt6plex"
+            || v == "tmt pro or tmt 6plex";
+    }
+    if field == "cleavage_agent_details" {
+        // Iodoacetamide and carbamidomethylation are alkylation/modification
+        // operations, not proteolytic cleavage agents. Reject prose that
+        // contains these terms so an evidence-backed enzyme scaffold can
+        // replace it, or the row can remain unresolved.
+        return (v.contains("iodoacetamide")
+            || v.contains("carbamidomethyl")
+            || v.contains("alkylat"))
+            && !["trypsin", "lys-c", "chymotrypsin", "gluc", "pepsin"]
+                .iter()
+                .any(|enzyme| v.contains(enzyme));
     }
     if field == "proteomics_data_acquisition_method" {
         return ![
@@ -8517,6 +8553,37 @@ fn apply_deterministic_metadata_scaffold(
 
     let cleavage_unresolved = proposal.cleavage_agent_details.trim().is_empty()
         || canonical_reserved_alias(&proposal.cleavage_agent_details) == Some("not available");
+    let cleavage_invalid =
+        obviously_invalid_field_value("cleavage_agent_details", &proposal.cleavage_agent_details);
+    if cleavage_invalid {
+        if let Some(scaffold) = evidence
+            .metadata_scaffold
+            .values
+            .get("cleavage_agent_details")
+            .filter(|value| concrete_table_value(value))
+        {
+            let original = proposal.cleavage_agent_details.clone();
+            proposal.cleavage_agent_details = scaffold.clone();
+            if let Some(refs) = evidence
+                .metadata_scaffold
+                .evidence_refs
+                .get("cleavage_agent_details")
+            {
+                proposal
+                    .evidence_refs
+                    .insert("cleavage_agent_details".into(), refs.clone());
+            }
+            issues.push(ValidationIssue {
+                level: "warning".into(),
+                code: "invalid_cleavage_replaced_from_metadata_scaffold".into(),
+                row: 0,
+                column: "cleavage_agent_details".into(),
+                message: format!(
+                    "replaced unsupported modification prose '{original}' with the evidence-backed cleavage scaffold"
+                ),
+            });
+        }
+    }
     let scaffold_declares_no_cleavage = evidence
         .metadata_scaffold
         .values
@@ -8526,6 +8593,7 @@ fn apply_deterministic_metadata_scaffold(
         && cleavage_value_is_likely_lysis_reagent(&proposal.cleavage_agent_details))
         || (evidence_supports_top_down_without_enzymatic_cleavage(&evidence.evidence)
             && (cleavage_unresolved
+                || cleavage_invalid
                 || cleavage_value_is_likely_lysis_reagent(&proposal.cleavage_agent_details)))
     {
         let original = proposal.cleavage_agent_details.clone();
@@ -8963,6 +9031,18 @@ fn row_scoped_acquisition_from_evidence(
         // the deposited RAW names provide the row-local arm assignment.
         return Some("data-dependent acquisition");
     }
+    let wwa_dda_context =
+        (text.contains("wide-window") || text.contains("wide window") || text.contains("wwa"))
+            && (text.contains("data-dependent acquisition")
+                || text.contains("data dependent acquisition")
+                || text.contains("based on dda")
+                || text.contains("standard dda"));
+    if wwa_dda_context && !explicit_dia {
+        // The publication describes WWA as a DDA-based arm. This applies
+        // only with that source evidence present. Explicit DIA filename
+        // tokens remain row-local and are handled by the mixed-mode branch.
+        return Some("data-dependent acquisition");
+    }
     if let Some(captures) = Regex::new(r"(?:^|[-_.])method([1-9][0-9]*)(?:[-_.]|$)")
         .expect("static numbered-method regex")
         .captures(&file)
@@ -9224,6 +9304,9 @@ fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
     let v = value.trim();
     if cleavage_value_is_likely_lysis_reagent(v) {
         return vec!["not applicable".into()];
+    }
+    if obviously_invalid_field_value("cleavage_agent_details", v) {
+        return vec!["not available".into()];
     }
     let lower = v.to_ascii_lowercase();
     let mut values = Vec::new();
@@ -16361,6 +16444,16 @@ mod tests {
         assert_eq!(serialized_label_value("TMT-labeling"), "not available");
         assert_eq!(serialized_label_value("TMT labeling"), "not available");
         assert_eq!(
+            serialized_label_value("TMTpro or TMT6plex"),
+            "not available"
+        );
+        assert_eq!(
+            serialized_cleavage_agent_value(
+                "Iodoacetamide was used for alkylation before digestion"
+            ),
+            "not available"
+        );
+        assert_eq!(
             serialized_organism_part_value("HeLa cells and THP-1 cells"),
             "cell culture"
         );
@@ -16494,6 +16587,22 @@ mod tests {
             row_scoped_acquisition_from_evidence("2024_02_14_BS05_V6.RAW", &eco_dda_evidence),
             Some("data-dependent acquisition")
         );
+        let wwa_evidence = vec![EvidenceItem {
+            id: "E0007".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "methods acquisition".into(),
+            text: "Wide-window acquisition (WWA) is based on data-dependent acquisition and was compared with standard DDA and DIA.".into(),
+        }];
+        assert_eq!(
+            row_scoped_acquisition_from_evidence(
+                "Ex_AuLC1_30m_2D19_20um30cm_SPE50_15118120_OTOT_11860_8mz_Ctr_r4c5.raw",
+                &wwa_evidence
+            ),
+            Some("data-dependent acquisition")
+        );
+        assert!(source_name_explicit_bulk_role("oocytes-IVF-GV-100"));
+        assert!(source_name_explicit_bulk_role("secretome-HD-MII-100"));
+        assert!(!source_name_explicit_bulk_role("oocyte-GV3"));
     }
 
     #[test]
