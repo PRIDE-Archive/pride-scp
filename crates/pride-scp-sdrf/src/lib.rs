@@ -10457,6 +10457,17 @@ fn draft_rows_with_explicit_mappings(
     evidence: &DatasetEvidence,
     explicit_mappings: &[ExplicitRowMapping],
 ) -> Result<(Vec<String>, Vec<Vec<String>>, String)> {
+    let existing_is_identity_skeleton = !evidence.existing_sdrf_path.is_empty()
+        && is_identity_skeleton_sdrf(Path::new(&evidence.existing_sdrf_path));
+    if !explicit_mappings.is_empty()
+        && (evidence.existing_sdrf_path.is_empty() || existing_is_identity_skeleton)
+    {
+        // An identity-only trusted SDRF carries file identity but no sample or
+        // channel relationships. Prefer an independently source-grounded
+        // mapping in that case, while retaining real deposited SDRFs as the
+        // authoritative row relationship source.
+        return draft_rows_from_explicit_mappings(proposal, evidence, explicit_mappings);
+    }
     // Existing SDRF content is authoritative row-relationship evidence. Never
     // silently fall back to a filename-derived skeleton if an existing SDRF was
     // detected: that can destroy a valid sample↔file/channel mapping while still
@@ -10468,9 +10479,6 @@ fn draft_rows_with_explicit_mappings(
                 evidence.existing_sdrf_path
             )
         });
-    }
-    if !explicit_mappings.is_empty() {
-        return draft_rows_from_explicit_mappings(proposal, evidence, explicit_mappings);
     }
     let include_uri = evidence.raw_files.iter().any(|f| !f.file_uri.is_empty());
     let headers = headers_for(proposal, include_uri);
@@ -13888,6 +13896,91 @@ mod tests {
         let issues = validate_draft(&headers, &rows, &evidence);
         assert!(issues.iter().all(|x| x.level != "error"), "{issues:?}");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn explicit_mapping_precedes_identity_only_existing_sdrf() {
+        let proposal = SdrfProposal {
+            relation_mode: "multiplexed_cells_per_data_file".into(),
+            sample_type: "single cell".into(),
+            single_cell_isolation_method: "manual picking".into(),
+            proteomics_data_acquisition_method: "data-dependent acquisition".into(),
+            cleavage_agent_details: "trypsin".into(),
+            ..Default::default()
+        };
+        let raw_name = "20220323_SST_cnic_SCP_1.raw";
+        let evidence = DatasetEvidence {
+            accession: "PXD064499".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![RawFile {
+                file_name: raw_name.into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            }],
+            study_design: StudyDesignScaffold {
+                relation_mode_hint: "multiplexed_cells_per_data_file".into(),
+                relation_confidence: "high".into(),
+                ..Default::default()
+            },
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let skeleton_root = tmp();
+        fs::create_dir_all(&skeleton_root).unwrap();
+        let skeleton = skeleton_root.join("identity.sdrf.tsv");
+        let headers = headers_for(&proposal, false);
+        let source_index = headers.iter().position(|h| h == "source name").unwrap();
+        let data_file_index = headers
+            .iter()
+            .position(|h| h == "comment[data file]")
+            .unwrap();
+        let mut row = vec!["not available".to_string(); headers.len()];
+        row[source_index] = "identity_row_1".into();
+        row[data_file_index] = raw_name.into();
+        fs::write(
+            &skeleton,
+            format!("{}\n{}\n", headers.join("\t"), row.join("\t")),
+        )
+        .unwrap();
+
+        let mut evidence = evidence;
+        evidence.existing_sdrf_path = skeleton.display().to_string();
+        let mappings = vec![ExplicitRowMapping {
+            accession: "PXD064499".into(),
+            raw_file: raw_name.into(),
+            source_name: "CTRL_1".into(),
+            cell_identifier: "CTRL_1".into(),
+            organism_part: String::new(),
+            disease: String::new(),
+            treatment: String::new(),
+            biological_replicate: "1".into(),
+            technical_replicate: "1".into(),
+            fraction_identifier: "1".into(),
+            sample_type: "single cell".into(),
+            cells_per_well: "1".into(),
+            label: "TMT126".into(),
+            carrier_channel: "TMT131".into(),
+            reference_channel: "not applicable".into(),
+            design_source: "SCP_iSanXoT.zip".into(),
+            design_ref: "batch_1:126".into(),
+            mapping_key: "exact_raw_name_channel".into(),
+            mapping_confidence: "high".into(),
+        }];
+
+        let (output_headers, rows, mode) =
+            draft_rows_with_explicit_mappings(&proposal, &evidence, &mappings).unwrap();
+        let label = output_headers
+            .iter()
+            .position(|h| h == "comment[label]")
+            .unwrap();
+        assert_eq!(mode, "generated_source_grounded_explicit_row_mapping");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][label], "TMT126");
+        let _ = fs::remove_dir_all(skeleton_root);
     }
 
     #[test]
