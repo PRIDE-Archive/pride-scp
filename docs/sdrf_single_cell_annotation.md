@@ -1274,10 +1274,13 @@ no reference channel stated -> comment[reference channel] = not applicable
 The Rust annotator adds `--explicit-row-mapping-manifest`.  This is a generic source-grounded row
 serialization path; it does not hard-code PXD028040.  A manifest row is accepted only when its RAW
 file is present in the PRIDE snapshot, its mapping confidence is high, its source key is an allowed
-explicit key (`exact_raw_name` or `date_sc_run_key`), its source/cell identifiers are template-safe,
+explicit key (`exact_raw_name`, `date_sc_run_key`, or the source-grounded
+`exact_raw_name_channel` key for multiplexed RAW files), its source/cell identifiers are template-safe,
 its replicate/cell counts are numeric, its row is a single-cell row, and its analytical label,
-carrier channel and design provenance are explicit.  Duplicate biological assignments to the same
-RAW are rejected under this one-analytical-channel-per-run contract.
+carrier channel and design provenance are explicit. Duplicate biological assignments to the same
+RAW are rejected under the one-analytical-channel-per-run contract, while
+`exact_raw_name_channel` permits multiple distinct source-backed analytical channels for one RAW
+and rejects duplicate RAW/channel/cell assignments.
 
 When explicit mappings exist, Rust serializes only those biological rows and validates them with the
 normal strict generated-SDRF policy.  It no longer emits the synthetic
@@ -1294,8 +1297,11 @@ the accession to the locally-valid count while seven development/control RAWs re
 
 This is intentionally **not** a general TMT/TMTpro multi-cell generator.  It supports the narrow
 architecture in which one explicitly identified analytical single-cell channel is represented by
-one biological row per RAW and the explicit carrier is recorded as set/run metadata.  Unrelated
-PXD028040 development/control RAWs are not forced into the reconstructed single-neuron branch.
+one biological row per RAW and the explicit carrier is recorded as set/run metadata.  For a
+source-backed multiplex workflow, `exact_raw_name_channel` may instead represent multiple
+analytical rows per RAW, but every row must come from an explicit deposited mapping artifact and
+must retain its own reporter label.  Unrelated PXD028040 development/control RAWs are not forced
+into the reconstructed single-neuron branch.
 
 Run the bounded reconstruction with:
 

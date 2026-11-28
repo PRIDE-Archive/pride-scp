@@ -10796,6 +10796,12 @@ fn resolve_explicit_raw_file<'a>(value: &str, raw_files: &'a [RawFile]) -> Resul
     }
 }
 
+fn explicit_mapping_allows_multiple_rows_per_raw(mapping_key: &str) -> bool {
+    mapping_key
+        .trim()
+        .eq_ignore_ascii_case("exact_raw_name_channel")
+}
+
 fn load_explicit_row_mappings(
     path: &Path,
     accession: &str,
@@ -10808,6 +10814,7 @@ fn load_explicit_row_mappings(
     let cell_id = Regex::new(r"^[A-Za-z0-9_.-]+$").unwrap();
     let mut out = Vec::new();
     let mut seen_raw = BTreeSet::new();
+    let mut seen_raw_channel = BTreeSet::new();
     for row in reader.deserialize::<ExplicitRowMapping>() {
         let mut row =
             row.with_context(|| format!("parse explicit row-mapping manifest {}", path.display()))?;
@@ -10830,7 +10837,8 @@ fn load_explicit_row_mappings(
             })?;
         row.raw_file = snapshot_file.file_name.clone();
         let raw_key = row.raw_file.trim().to_ascii_lowercase();
-        if !seen_raw.insert(raw_key) {
+        let multi_channel = explicit_mapping_allows_multiple_rows_per_raw(&row.mapping_key);
+        if !multi_channel && !seen_raw.insert(raw_key.clone()) {
             bail!(
                 "explicit row mapping {} assigns more than one row to RAW {}",
                 accession,
@@ -10845,13 +10853,35 @@ fn load_explicit_row_mappings(
                 row.mapping_confidence
             );
         }
-        if !["exact_raw_name", "date_sc_run_key"].contains(&row.mapping_key.trim()) {
+        if ![
+            "exact_raw_name",
+            "date_sc_run_key",
+            "exact_raw_name_channel",
+        ]
+        .iter()
+        .any(|key| key.eq_ignore_ascii_case(row.mapping_key.trim()))
+        {
             bail!(
                 "explicit row mapping {} RAW {} uses unsupported source key: {}",
                 accession,
                 row.raw_file,
                 row.mapping_key
             );
+        }
+        if multi_channel {
+            let channel_key = format!(
+                "{}\t{}\t{}",
+                raw_key,
+                row.label.trim().to_ascii_lowercase(),
+                row.cell_identifier.trim().to_ascii_lowercase()
+            );
+            if !seen_raw_channel.insert(channel_key) {
+                bail!(
+                    "explicit row mapping {} repeats a RAW/channel/cell assignment for {}",
+                    accession,
+                    row.raw_file
+                );
+            }
         }
         let sample_type = row.sample_type.trim().to_ascii_lowercase();
         let single_cell_row = sample_type == "single cell";
@@ -13789,6 +13819,72 @@ mod tests {
         assert_eq!(rows[1][at("comment[fraction identifier]")], "3");
         assert_eq!(rows[0][at("comment[label]")], "TMT128");
         assert_eq!(rows[0][at(SC_CARRIER_CHANNEL)], "TMT131");
+        let issues = validate_draft(&headers, &rows, &evidence);
+        assert!(issues.iter().all(|x| x.level != "error"), "{issues:?}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn explicit_source_grounded_manifest_allows_multiple_channels_per_raw() {
+        let evidence = DatasetEvidence {
+            accession: "PXD064499".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![RawFile {
+                file_name: "20220323_SST_cnic_SCP_1.raw".into(),
+                file_uri: "ftp://example/20220323_SST_cnic_SCP_1.raw".into(),
+                category: "RAW".into(),
+            }],
+            study_design: StudyDesignScaffold {
+                relation_mode_hint: "multiplexed_cells_per_data_file".into(),
+                relation_confidence: "high".into(),
+                ..Default::default()
+            },
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let root = tmp();
+        fs::create_dir_all(&root).unwrap();
+        let manifest = root.join("mapping.tsv");
+        fs::write(
+            &manifest,
+            concat!(
+                "accession\traw_file\tsource_name\tcell_identifier\torganism_part\tdisease\ttreatment\tbiological_replicate\ttechnical_replicate\tfraction_identifier\tsample_type\tcells_per_well\tlabel\tcarrier_channel\treference_channel\tdesign_source\tdesign_ref\tmapping_key\tmapping_confidence\n",
+                "PXD064499\t20220323_SST_cnic_SCP_1.raw\tCTRL_1\tCTRL_1\t\t\t\t1\t1\t1\tsingle cell\t1\tTMT126\tTMT131\tnot applicable\tSCP_iSanXoT.zip\tSC_thermo_myc_control_1:Abundance: 126\texact_raw_name_channel\thigh\n",
+                "PXD064499\t20220323_SST_cnic_SCP_1.raw\tMYC_1\tMYC_1\t\t\t\t1\t1\t1\tsingle cell\t1\tTMT127N\tTMT131\tnot applicable\tSCP_iSanXoT.zip\tSC_thermo_myc_control_1:Abundance: 127N\texact_raw_name_channel\thigh\n"
+            ),
+        )
+        .unwrap();
+        let mappings =
+            load_explicit_row_mappings(&manifest, "PXD064499", &evidence.raw_files).unwrap();
+        assert_eq!(mappings.len(), 2);
+        let proposal = SdrfProposal {
+            relation_mode: "multiplexed_cells_per_data_file".into(),
+            organism: "Mus musculus".into(),
+            cell_type: "cardiac muscle cell".into(),
+            sample_type: "single cell".into(),
+            single_cell_isolation_method: "manual picking".into(),
+            proteomics_data_acquisition_method: "data-dependent acquisition".into(),
+            cleavage_agent_details: "trypsin".into(),
+            label: "TMT10plex".into(),
+            instrument: "Orbitrap".into(),
+            ..Default::default()
+        };
+        let (headers, rows, mode) =
+            draft_rows_with_explicit_mappings(&proposal, &evidence, &mappings).unwrap();
+        assert_eq!(mode, "generated_source_grounded_explicit_row_mapping");
+        assert_eq!(rows.len(), 2);
+        let label = headers.iter().position(|h| h == "comment[label]").unwrap();
+        let data_file = headers
+            .iter()
+            .position(|h| h == "comment[data file]")
+            .unwrap();
+        assert_eq!(rows[0][label], "TMT126");
+        assert_eq!(rows[1][label], "TMT127N");
+        assert_eq!(rows[0][data_file], rows[1][data_file]);
         let issues = validate_draft(&headers, &rows, &evidence);
         assert!(issues.iter().all(|x| x.level != "error"), "{issues:?}");
         let _ = fs::remove_dir_all(root);
