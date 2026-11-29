@@ -4796,12 +4796,80 @@ fn add_prideqc_raw_evidence(
             .collect::<std::result::Result<Vec<_>, _>>()
             .with_context(|| format!("parse prideQC JSONL {}", path.display()))?
     };
-    let Some(record) = records
+    let matching_records = records
         .into_iter()
-        .find(|item| item.get("accession").and_then(Value::as_str) == Some(accession))
-    else {
+        .filter(|item| item.get("accession").and_then(Value::as_str) == Some(accession))
+        .collect::<Vec<_>>();
+    let Some(record) = matching_records.first() else {
         return Ok(());
     };
+
+    // The raw-evidence exporter may provide one compact record per deposited
+    // file. Keep a small file-addressable item for each record before adding
+    // the historical packet item. The packet item remains bounded and keeps
+    // the existing corroborating-evidence contract intact.
+    let compact_max_items = max_items.saturating_sub(1).max(1);
+    let compact_max_chars = max_chars.saturating_sub(max_chars.min(1200));
+    for record in &matching_records {
+        let Some(primary) = record.get("qc_primary_evidence").and_then(Value::as_array) else {
+            continue;
+        };
+        for block in primary {
+            let Some(file) = block.get("file").and_then(Value::as_str) else {
+                continue;
+            };
+            let mut compact_block = Map::new();
+            if let Some(source) = block.get("source") {
+                compact_block.insert("source".into(), source.clone());
+            }
+            compact_block.insert("file".into(), Value::String(file.to_string()));
+            let compact_text = block
+                .get("text")
+                .and_then(Value::as_str)
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .and_then(|detail| {
+                    detail.get("acquisition").cloned().map(|acquisition| {
+                        Value::Object(Map::from_iter([("acquisition".into(), acquisition)]))
+                    })
+                })
+                .map(|detail| detail.to_string())
+                .or_else(|| {
+                    block
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                });
+            let Some(compact_text) = compact_text else {
+                continue;
+            };
+            compact_block.insert("text".into(), Value::String(compact_text));
+            let mut compact_payload = Map::new();
+            for key in [
+                "accession",
+                "qc_packet_version",
+                "qc_packet_hash",
+                "qc_evidence_flags",
+            ] {
+                if let Some(value) = record.get(key) {
+                    compact_payload.insert(key.to_string(), value.clone());
+                }
+            }
+            compact_payload.insert(
+                "qc_primary_evidence".into(),
+                Value::Array(vec![Value::Object(compact_block)]),
+            );
+            let rendered = serde_json::to_string(&Value::Object(compact_payload))?;
+            push_evidence(
+                evidence,
+                "prideqc_raw_evidence",
+                format!("prideqc:{}#{}", path.display(), file),
+                &rendered,
+                compact_max_items,
+                compact_max_chars,
+            );
+        }
+    }
+
     let mut payload = Map::new();
     for key in [
         "accession",
@@ -13686,6 +13754,53 @@ mod tests {
         assert_eq!(evidence[0].source_kind, "prideqc_raw_evidence");
         assert!(evidence[0].text.contains("PXD000265"));
         assert!(evidence[0].text.contains("acquisition_method_raw_evidence"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn prideqc_multiple_file_records_remain_row_addressable() {
+        let path = tmp().with_extension("json");
+        let record = |file: &str, method: &str| {
+            serde_json::json!({
+                "accession": "PXD000265",
+                "qc_packet_version": "prideqc-raw-evidence-v1",
+                "qc_evidence_flags": ["acquisition_method_raw_evidence"],
+                "qc_primary_evidence": [{
+                    "source": "prideqc_raw_evidence",
+                    "file": file,
+                    "text": serde_json::json!({
+                        "acquisition": {
+                            "status": "inferred",
+                            "sdrf_value": method
+                        }
+                    }).to_string()
+                }]
+            })
+        };
+        fs::write(
+            &path,
+            serde_json::json!({
+                "schema_version": 1,
+                "files": [
+                    record("method1.mzML", "NT=Data-dependent acquisition;AC=PRIDE:0000627"),
+                    record("method2.mzML", "NT=Data-independent acquisition;AC=PRIDE:0000450")
+                ],
+                "errors": [],
+                "success": true
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut evidence = Vec::new();
+        add_prideqc_raw_evidence(&mut evidence, &path, "PXD000265", 8, 10000).unwrap();
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("method1.RAW", &evidence),
+            Some("data-dependent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("method2.RAW", &evidence),
+            Some("data-independent acquisition")
+        );
         let _ = fs::remove_file(path);
     }
 
