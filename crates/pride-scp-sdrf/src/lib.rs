@@ -4932,6 +4932,18 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         opts.max_evidence_items,
         opts.max_evidence_chars,
     );
+    // Raw measurements are direct corroborating evidence for the fields that
+    // this integration targets. Add them before broad project and annotation
+    // JSON can consume the bounded evidence budget.
+    if let Some(path) = opts.prideqc_raw_evidence.as_ref() {
+        add_prideqc_raw_evidence(
+            &mut evidence,
+            path,
+            accession,
+            pre_manuscript_max_items,
+            pre_manuscript_max_chars,
+        )?;
+    }
     if let Some(existing_sdrf) = existing_sdrf.as_ref() {
         add_existing_sdrf_evidence(
             &mut evidence,
@@ -5030,16 +5042,6 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
                 pre_manuscript_max_chars,
             );
         }
-    }
-
-    if let Some(path) = opts.prideqc_raw_evidence.as_ref() {
-        add_prideqc_raw_evidence(
-            &mut evidence,
-            path,
-            accession,
-            pre_manuscript_max_items,
-            pre_manuscript_max_chars,
-        )?;
     }
 
     let mut manuscript_sources = Vec::new();
