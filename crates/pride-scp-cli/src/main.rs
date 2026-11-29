@@ -432,6 +432,9 @@ enum Command {
         /// replace generic de-novo row construction only for matching accessions.
         #[arg(long)]
         explicit_row_mapping_manifest: Option<PathBuf>,
+        /// Optional prideQC JSON/JSONL raw-evidence packet file.
+        #[arg(long)]
+        prideqc_raw_evidence: Option<PathBuf>,
         #[arg(long, default_value = "data/sdrf_annotation")]
         output: PathBuf,
         #[arg(long, default_value = "qwen2.5:3b")]
@@ -475,6 +478,9 @@ enum Command {
         resolved_sdrf_dir: Option<PathBuf>,
         #[arg(long)]
         explicit_row_mapping_manifest: Option<PathBuf>,
+        /// Optional prideQC JSON/JSONL raw-evidence packet file.
+        #[arg(long)]
+        prideqc_raw_evidence: Option<PathBuf>,
         #[arg(long, default_value = "data/sdrf_scientific_agent")]
         output: PathBuf,
         #[arg(long, default_value = "qwen2.5:3b")]
@@ -913,6 +919,7 @@ async fn main() -> Result<()> {
             manuscript_text,
             resolved_sdrf_dir,
             explicit_row_mapping_manifest,
+            prideqc_raw_evidence,
             output,
             model,
             ollama_url,
@@ -940,6 +947,7 @@ async fn main() -> Result<()> {
                 accessions_file,
                 resolved_sdrf_dir,
                 explicit_row_mapping_manifest,
+                prideqc_raw_evidence,
                 model,
                 ollama_url,
                 timeout_seconds: timeout,
@@ -961,6 +969,7 @@ async fn main() -> Result<()> {
             manuscript_text,
             resolved_sdrf_dir,
             explicit_row_mapping_manifest,
+            prideqc_raw_evidence,
             output,
             model,
             ollama_url,
@@ -994,6 +1003,7 @@ async fn main() -> Result<()> {
                 accessions_file,
                 resolved_sdrf_dir,
                 explicit_row_mapping_manifest,
+                prideqc_raw_evidence,
                 model,
                 ollama_url,
                 timeout_seconds: timeout,

@@ -245,6 +245,9 @@ pub struct SdrfAnnotateOptions {
     /// deterministic serialization uses those explicit sample/run/channel relationships
     /// instead of the generic de-novo mapping scaffold.
     pub explicit_row_mapping_manifest: Option<PathBuf>,
+    /// Optional JSONL/JSON raw-evidence packets keyed by accession. Packets are
+    /// added as corroborating evidence only and never bypass deterministic guards.
+    pub prideqc_raw_evidence: Option<PathBuf>,
     pub model: String,
     pub ollama_url: String,
     pub timeout_seconds: u64,
@@ -4768,6 +4771,59 @@ fn pre_manuscript_evidence_caps(
     )
 }
 
+fn add_prideqc_raw_evidence(
+    evidence: &mut Vec<EvidenceItem>,
+    path: &Path,
+    accession: &str,
+    max_items: usize,
+    max_chars: usize,
+) -> Result<()> {
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("read prideQC raw-evidence packet {}", path.display()))?;
+    let records: Vec<Value> = if let Ok(value) = serde_json::from_str::<Value>(&text) {
+        match value {
+            Value::Array(items) => items,
+            item => vec![item],
+        }
+    } else {
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(serde_json::from_str::<Value>)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .with_context(|| format!("parse prideQC JSONL {}", path.display()))?
+    };
+    let Some(record) = records
+        .into_iter()
+        .find(|item| item.get("accession").and_then(Value::as_str) == Some(accession))
+    else {
+        return Ok(());
+    };
+    let mut payload = Map::new();
+    for key in [
+        "accession",
+        "qc_packet_version",
+        "qc_packet_hash",
+        "qc_evidence_flags",
+        "evidence_profile",
+        "discovery_tier",
+        "qc_primary_evidence",
+    ] {
+        if let Some(value) = record.get(key) {
+            payload.insert(key.to_string(), value.clone());
+        }
+    }
+    let rendered = serde_json::to_string(&Value::Object(payload))?;
+    push_evidence(
+        evidence,
+        "prideqc_raw_evidence",
+        format!("prideqc:{}", path.display()),
+        &rendered,
+        max_items,
+        max_chars,
+    );
+    Ok(())
+}
+
 fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<DatasetEvidence> {
     let project_path = opts
         .snapshot_dir
@@ -4970,6 +5026,16 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
                 pre_manuscript_max_chars,
             );
         }
+    }
+
+    if let Some(path) = opts.prideqc_raw_evidence.as_ref() {
+        add_prideqc_raw_evidence(
+            &mut evidence,
+            path,
+            accession,
+            pre_manuscript_max_items,
+            pre_manuscript_max_chars,
+        )?;
     }
 
     let mut manuscript_sources = Vec::new();
@@ -13483,6 +13549,25 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("pride_scp_sdrf_test_{stamp}"))
+    }
+
+    #[test]
+    fn prideqc_jsonl_is_consumed_as_bounded_corroborating_evidence() {
+        let path = tmp().with_extension("jsonl");
+        fs::write(
+            &path,
+            r#"{"accession":"PXD000265","qc_packet_version":"v1","qc_packet_hash":"abc","qc_evidence_flags":["individual_cell_language"],"qc_primary_evidence":[{"text":"single-cell evidence"}]}
+{"accession":"PXD999999","qc_packet_version":"v1"}
+"#,
+        )
+        .unwrap();
+        let mut evidence = Vec::new();
+        add_prideqc_raw_evidence(&mut evidence, &path, "PXD000265", 8, 1000).unwrap();
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].source_kind, "prideqc_raw_evidence");
+        assert!(evidence[0].text.contains("single-cell evidence"));
+        assert!(!evidence[0].text.contains("PXD999999"));
+        let _ = fs::remove_file(path);
     }
 
     #[test]

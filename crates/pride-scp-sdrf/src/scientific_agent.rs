@@ -16,6 +16,8 @@ pub struct SdrfScientificAgentOptions {
     pub accessions_file: Option<PathBuf>,
     pub resolved_sdrf_dir: Option<PathBuf>,
     pub explicit_row_mapping_manifest: Option<PathBuf>,
+    /// Optional JSONL/JSON raw-evidence packets keyed by accession.
+    pub prideqc_raw_evidence: Option<PathBuf>,
     pub model: String,
     pub ollama_url: String,
     pub timeout_seconds: u64,
@@ -41,6 +43,7 @@ impl SdrfScientificAgentOptions {
             accessions_file: self.accessions_file.clone(),
             resolved_sdrf_dir: self.resolved_sdrf_dir.clone(),
             explicit_row_mapping_manifest: self.explicit_row_mapping_manifest.clone(),
+            prideqc_raw_evidence: self.prideqc_raw_evidence.clone(),
             model: self.model.clone(),
             ollama_url: self.ollama_url.clone(),
             timeout_seconds: self.timeout_seconds,
@@ -13802,6 +13805,7 @@ mod tests {
             accessions_file: None,
             resolved_sdrf_dir: None,
             explicit_row_mapping_manifest: None,
+            prideqc_raw_evidence: None,
             model: "test".into(),
             ollama_url: "http://127.0.0.1:11434/api/generate".into(),
             timeout_seconds: 1,
@@ -19047,6 +19051,7 @@ mod tests {
                         .filter(|p| !p.is_empty())
                         .map(PathBuf::from),
                     explicit_row_mapping_manifest: None,
+                    prideqc_raw_evidence: None,
                     model: String::new(),
                     ollama_url: String::new(),
                     timeout_seconds: 1,
