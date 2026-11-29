@@ -4783,6 +4783,10 @@ fn add_prideqc_raw_evidence(
     let records: Vec<Value> = if let Ok(value) = serde_json::from_str::<Value>(&text) {
         match value {
             Value::Array(items) => items,
+            Value::Object(object) => match object.get("files") {
+                Some(Value::Array(items)) => items.clone(),
+                _ => vec![Value::Object(object)],
+            },
             item => vec![item],
         }
     } else {
@@ -13567,6 +13571,23 @@ mod tests {
         assert_eq!(evidence[0].source_kind, "prideqc_raw_evidence");
         assert!(evidence[0].text.contains("single-cell evidence"));
         assert!(!evidence[0].text.contains("PXD999999"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn prideqc_json_wrapper_is_consumed_as_bounded_corroborating_evidence() {
+        let path = tmp().with_extension("json");
+        fs::write(
+            &path,
+            r#"{"schema_version":1,"files":[{"accession":"PXD000265","qc_packet_version":"prideqc-raw-evidence-v1","qc_packet_hash":"abc","qc_evidence_flags":["acquisition_method_raw_evidence"],"qc_primary_evidence":[{"text":"DIA raw evidence"}]},{"accession":"PXD999999","qc_packet_version":"v1"}],"errors":[],"success":true}"#,
+        )
+        .unwrap();
+        let mut evidence = Vec::new();
+        add_prideqc_raw_evidence(&mut evidence, &path, "PXD000265", 8, 1000).unwrap();
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].source_kind, "prideqc_raw_evidence");
+        assert!(evidence[0].text.contains("PXD000265"));
+        assert!(evidence[0].text.contains("acquisition_method_raw_evidence"));
         let _ = fs::remove_file(path);
     }
 
