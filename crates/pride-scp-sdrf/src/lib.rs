@@ -7261,12 +7261,13 @@ RULES:\n\
 6. For single_cell_isolation_method, preserve the most specific source-faithful isolation method. Preferred template values include FACS, cellenONE, microfluidics, laser capture microdissection, manual picking, nanoPOTS, droplet microfluidics, and acoustic droplet ejection. If trusted evidence instead supports a real isolation method outside that preferred vocabulary (for example capillary-based micromanipulation, patch-clamp aspiration, or capillary microsampling), do not coerce it to a false preferred term: retain the source-faithful observation and let Rust classify it as an evidence-backed template extension or fail closed. Software such as MaxQuant is never an isolation method.\n\
 7. proteomics_data_acquisition_method describes MS acquisition (for example DDA, DIA, diaPASEF, PRM), not analysis/search software.\n\
 8. instrument is the mass spectrometer/instrument, not software.\n\
-9. Do not infer a per-cell identifier from filenames here. Rust constructs identifiers only when the row relationship is deterministically supported.\n\
-10. Dataset-level values may vary by row. For ordinary fields, return a concrete value only when the design assessment gives scope='project' with claim_origin='model_explicit' and field-specific evidence supports the value; otherwise use 'not available'. relation_mode is different: it represents acquisition cardinality. A concrete project-scoped relation may be returned directly. A branch-scoped concrete relation must not be changed merely because biological row attributes are unresolved; Rust separately arbitrates it against the deterministic relation scaffold and separately tracks whether branch membership/row mapping is safe to serialize.\n\
-11. search_hint candidate groups must never be converted into metadata.\n\
-12. Return factors=[] in this version. Per-row factor reconstruction is deferred.\n\
-13. Repository labels (PRIDE, PXD accessions, fileCategory, URLs) and analysis software must never be copied into biological/MS fields.\n\
-14. Uncertainty is preferable to hallucination.\n\n\
+9. comment[cleavage agent details] must contain an actual proteolytic cleavage agent or an SDRF reserved value. Do not put missed-cleavage counts, search-engine prose, or analysis software in that field.\n\
+10. For required ontology-backed fields, use a source-backed controlled value when the evidence supports one. Do not use 'not available' as a successful answer for proteomics_data_acquisition_method or cleavage_agent_details; if the source does not support the field, leave the proposal unresolved and let Rust report the blocker.\n\
+11. Dataset-level values may vary by row. For ordinary fields, return a concrete value only when the design assessment gives scope='project' with claim_origin='model_explicit' and field-specific evidence supports the value; otherwise use 'not available'. relation_mode is different: it represents acquisition cardinality. A concrete project-scoped relation may be returned directly. A branch-scoped concrete relation must not be changed merely because biological row attributes are unresolved; Rust separately arbitrates it against the deterministic relation scaffold and separately tracks whether branch membership/row mapping is safe to serialize.\n\
+12. search_hint candidate groups must never be converted into metadata.\n\
+13. Return factors=[] in this version. Per-row factor reconstruction is deferred.\n\
+14. Repository labels (PRIDE, PXD accessions, fileCategory, URLs) and analysis software must never be copied into biological/MS fields.\n\
+15. Uncertainty is preferable to hallucination.\n\n\
 RAW FILE COUNT: {nfiles}\n\
 RAW FILE SAMPLE (context only; max {max_files}):\n{files}\n\n\
 FIELD-SPECIFIC EVIDENCE:\n{sections}",
@@ -7948,7 +7949,11 @@ fn obviously_invalid_field_value(field: &str, value: &str) -> bool {
         // operations, not proteolytic cleavage agents. Reject prose that
         // contains these terms so an evidence-backed enzyme scaffold can
         // replace it, or the row can remain unresolved.
-        return (v.contains("iodoacetamide")
+        return (v.contains("missed cleavage")
+            || v.contains("missed cleavages")
+            || (v.contains("maximum of") && v.contains("cleavage"))
+            || (v.contains("search allowed") && v.contains("cleavage"))
+            || v.contains("iodoacetamide")
             || v.contains("carbamidomethyl")
             || v.contains("alkylat"))
             && !["trypsin", "lys-c", "chymotrypsin", "gluc", "pepsin"]
@@ -11420,6 +11425,47 @@ fn validate_draft_with_policy(
                 });
             }
         }
+        if let Some(&j) = index.get("comment[proteomics data acquisition method]") {
+            let value = row[j].trim();
+            if matches!(
+                canonical_reserved_alias(value),
+                Some("not available" | "not applicable")
+            ) {
+                issues.push(ValidationIssue {
+                    level: "error".into(),
+                    code: "required_ontology_value_unresolved".into(),
+                    row: ri + 1,
+                    column: "comment[proteomics data acquisition method]".into(),
+                    message: "proteomics data acquisition method requires a source-backed ontology value; reserved unresolved values cannot pass the external SDRF validator".into(),
+                });
+            }
+        }
+        if let Some(&j) = index.get("comment[cleavage agent details]") {
+            let value = row[j].trim();
+            if canonical_reserved_alias(value) == Some("not available") {
+                issues.push(ValidationIssue {
+                    level: if non_single_role { "warning" } else { "error" }.into(),
+                    code: "required_ontology_value_unresolved".into(),
+                    row: ri + 1,
+                    column: "comment[cleavage agent details]".into(),
+                    message: if non_single_role {
+                        "non-single-cell/reference/control row has no source-backed cleavage agent; preserve for external validator review".into()
+                    } else {
+                        "cleavage agent details requires a source-backed enzyme term; 'not available' cannot pass the external SDRF validator".into()
+                    },
+                });
+            } else if obviously_invalid_field_value("cleavage_agent_details", value) {
+                issues.push(ValidationIssue {
+                    level: "error".into(),
+                    code: "controlled_field_value_invalid".into(),
+                    row: ri + 1,
+                    column: "comment[cleavage agent details]".into(),
+                    message: format!(
+                        "cleavage agent details contains prose or a modification/search term rather than an enzyme term: {value}"
+                    ),
+                });
+            }
+        }
         if let Some(&j) = index.get(SC_ISOLATION_METHOD) {
             let v = row[j].trim();
             if v.eq_ignore_ascii_case("not available") {
@@ -14784,6 +14830,79 @@ mod tests {
         assert_eq!(rows[0][carrier], "not available");
         assert_eq!(rows[0][reference], "not available");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn controlled_cleavage_fields_reject_search_prose_and_required_placeholders() {
+        let search_prose = "MaxQuant/Andromeda search allowed a maximum of three missed cleavages";
+        assert!(obviously_invalid_field_value(
+            "cleavage_agent_details",
+            search_prose
+        ));
+        assert_eq!(
+            serialized_cleavage_agent_value(search_prose),
+            "not available"
+        );
+        assert!(!obviously_invalid_field_value(
+            "cleavage_agent_details",
+            "Trypsin with up to two missed cleavages"
+        ));
+
+        let headers = vec![
+            "source name".into(),
+            "characteristics[organism]".into(),
+            "assay name".into(),
+            "technology type".into(),
+            "comment[proteomics data acquisition method]".into(),
+            "comment[label]".into(),
+            "comment[instrument]".into(),
+            "comment[cleavage agent details]".into(),
+            "comment[fraction identifier]".into(),
+            "comment[technical replicate]".into(),
+            "comment[data file]".into(),
+            SC_ISOLATION_METHOD.into(),
+            SC_CELL_IDENTIFIER.into(),
+        ];
+        let rows = vec![vec![
+            "cell_1".into(),
+            "Homo sapiens".into(),
+            "run_1".into(),
+            "proteomic profiling by mass spectrometry".into(),
+            "not available".into(),
+            "NT=label free sample;AC=MS:1002038".into(),
+            "Orbitrap".into(),
+            search_prose.into(),
+            "1".into(),
+            "1".into(),
+            "cell_1.raw".into(),
+            "manual picking".into(),
+            "cell_1".into(),
+        ]];
+        let evidence = DatasetEvidence {
+            accession: "PXD999999".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![RawFile {
+                file_name: "cell_1.raw".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            }],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let issues = validate_draft(&headers, &rows, &evidence);
+        assert!(issues.iter().any(|issue| {
+            issue.code == "required_ontology_value_unresolved"
+                && issue.column == "comment[proteomics data acquisition method]"
+        }));
+        assert!(issues.iter().any(|issue| {
+            issue.code == "controlled_field_value_invalid"
+                && issue.column == "comment[cleavage agent details]"
+        }));
     }
 
     #[test]
