@@ -9076,10 +9076,106 @@ fn serialized_acquisition_value(value: &str) -> String {
     v.to_string()
 }
 
+fn prideqc_evidence_file_aliases(value: &str) -> BTreeSet<String> {
+    let mut aliases = normalized_data_file_aliases(value);
+    let base = data_file_basename(value).trim().to_ascii_lowercase();
+    if base.is_empty() {
+        return aliases;
+    }
+    aliases.insert(base.clone());
+    for suffix in [
+        ".mzml.gz", ".mzml", ".mzxml", ".raw", ".wiff2", ".wiff", ".tdf", ".tsf", ".d",
+    ] {
+        if let Some(stem) = base.strip_suffix(suffix) {
+            if !stem.is_empty() {
+                aliases.insert(stem.to_string());
+            }
+        }
+    }
+    aliases
+}
+
+fn prideqc_acquisition_value(value: &str) -> Option<&'static str> {
+    let lower = value.trim().to_ascii_lowercase();
+    if lower.contains("pride:0000450") || lower.contains("data-independent acquisition") {
+        return Some("data-independent acquisition");
+    }
+    if lower.contains("pride:0000627") || lower.contains("data-dependent acquisition") {
+        return Some("data-dependent acquisition");
+    }
+    None
+}
+
+fn row_scoped_prideqc_acquisition(
+    data_file: &str,
+    evidence: &[EvidenceItem],
+) -> Option<&'static str> {
+    let row_aliases = prideqc_evidence_file_aliases(data_file);
+    let mut matches = BTreeSet::new();
+    for item in evidence
+        .iter()
+        .filter(|item| item.source_kind == "prideqc_raw_evidence")
+    {
+        let Ok(packet) = serde_json::from_str::<Value>(&item.text) else {
+            continue;
+        };
+        let flags = packet
+            .get("qc_evidence_flags")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<BTreeSet<_>>();
+        if !flags.contains("acquisition_method_raw_evidence") {
+            continue;
+        }
+        let Some(primary) = packet.get("qc_primary_evidence").and_then(Value::as_array) else {
+            continue;
+        };
+        for block in primary {
+            let Some(file) = block.get("file").and_then(Value::as_str) else {
+                continue;
+            };
+            let file_aliases = prideqc_evidence_file_aliases(file);
+            if file_aliases.is_disjoint(&row_aliases) {
+                continue;
+            }
+            let Some(text) = block.get("text").and_then(Value::as_str) else {
+                continue;
+            };
+            let Ok(detail) = serde_json::from_str::<Value>(text) else {
+                continue;
+            };
+            let Some(acquisition) = detail.get("acquisition") else {
+                continue;
+            };
+            let status = acquisition
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !matches!(status, "observed" | "inferred") {
+                continue;
+            }
+            let Some(value) = acquisition
+                .get("sdrf_value")
+                .and_then(Value::as_str)
+                .and_then(prideqc_acquisition_value)
+            else {
+                continue;
+            };
+            matches.insert(value);
+        }
+    }
+    (matches.len() == 1).then(|| matches.into_iter().next().unwrap())
+}
+
 fn row_scoped_acquisition_from_evidence(
     data_file: &str,
     evidence: &[EvidenceItem],
 ) -> Option<&'static str> {
+    if let Some(value) = row_scoped_prideqc_acquisition(data_file, evidence) {
+        return Some(value);
+    }
     let file = data_file.to_ascii_lowercase();
     let xenopus_row = Regex::new(r"(?:^|\s)2024_02_(?:13|14|15)_bs[0-9]+_[dv][0-9]+(?:\.raw)?$")
         .expect("static Xenopus row regex")
@@ -17263,6 +17359,113 @@ mod tests {
         assert!(source_name_explicit_bulk_role("oocytes-IVF-GV-100"));
         assert!(source_name_explicit_bulk_role("secretome-HD-MII-100"));
         assert!(!source_name_explicit_bulk_role("oocyte-GV3"));
+    }
+
+    #[test]
+    fn prideqc_per_file_evidence_does_not_resolve_an_unmatched_acquisition_row() {
+        let evidence = vec![EvidenceItem {
+            id: "E-QC-DIA".into(),
+            source_kind: "prideqc_raw_evidence".into(),
+            source_label: "prideqc:packet.json".into(),
+            text: r#"{"qc_evidence_flags":["acquisition_method_raw_evidence"],"qc_primary_evidence":[{"file":"sample_DIA_01.raw","text":"{\"acquisition\":{\"status\":\"observed\",\"sdrf_value\":\"Data-independent acquisition\"}}"}]}"#
+                .into(),
+        }];
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("sample_DIA_01.raw", &evidence),
+            Some("data-independent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("unresolved_row_01.raw", &evidence),
+            None
+        );
+    }
+
+    #[test]
+    fn prideqc_narrow_window_dia_evidence_stays_on_the_named_method_row() {
+        let evidence = vec![EvidenceItem {
+            id: "E-QC-METHOD2".into(),
+            source_kind: "prideqc_raw_evidence".into(),
+            source_label: "prideqc:packet.json".into(),
+            text: r#"{"qc_evidence_flags":["acquisition_method_raw_evidence"],"qc_primary_evidence":[{"file":"method2_01.d.zip","text":"{\"acquisition\":{\"status\":\"observed\",\"sdrf_value\":\"Data-independent acquisition\"},\"window\":\"8 narrow precursor isolation windows\"}"}]}"#
+                .into(),
+        }];
+
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("method2_01.d.zip", &evidence),
+            Some("data-independent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("method1_01.d.zip", &evidence),
+            None
+        );
+    }
+
+    #[test]
+    fn prideqc_json_packet_matches_mzml_evidence_to_raw_sdrf_row() {
+        let detail = serde_json::json!({
+            "acquisition": {
+                "status": "inferred",
+                "sdrf_value": "NT=Data-independent acquisition;AC=PRIDE:0000450"
+            }
+        });
+        let packet = serde_json::json!({
+            "qc_evidence_flags": ["acquisition_method_raw_evidence"],
+            "qc_primary_evidence": [{
+                "file": "20240909_AST5_method2.mzML",
+                "text": detail.to_string()
+            }]
+        });
+        let evidence = vec![EvidenceItem {
+            id: "E-QC-JSON".into(),
+            source_kind: "prideqc_raw_evidence".into(),
+            source_label: "prideqc:combined.json".into(),
+            text: packet.to_string(),
+        }];
+
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("20240909_AST5_method2.RAW", &evidence),
+            Some("data-independent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("20240909_AST5_method1.RAW", &evidence),
+            None
+        );
+    }
+
+    #[test]
+    fn prideqc_json_packet_conflict_abstains_for_one_row() {
+        let packet = |sdrf_value: &str| {
+            let detail = serde_json::json!({
+                "acquisition": {"status": "inferred", "sdrf_value": sdrf_value}
+            });
+            serde_json::json!({
+                "qc_evidence_flags": ["acquisition_method_raw_evidence"],
+                "qc_primary_evidence": [{
+                    "file": "same_run.mzML",
+                    "text": detail.to_string()
+                }]
+            })
+            .to_string()
+        };
+        let evidence = vec![
+            EvidenceItem {
+                id: "E-QC-DIA".into(),
+                source_kind: "prideqc_raw_evidence".into(),
+                source_label: "prideqc:dia.json".into(),
+                text: packet("NT=Data-independent acquisition;AC=PRIDE:0000450"),
+            },
+            EvidenceItem {
+                id: "E-QC-DDA".into(),
+                source_kind: "prideqc_raw_evidence".into(),
+                source_label: "prideqc:dda.json".into(),
+                text: packet("NT=Data-dependent acquisition;AC=PRIDE:0000627"),
+            },
+        ];
+
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("same_run.RAW", &evidence),
+            None
+        );
     }
 
     #[test]
