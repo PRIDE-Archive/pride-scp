@@ -9795,6 +9795,24 @@ fn enrich_existing_sdrf_rows(
     let original_header_count = headers.len();
     let original_headers = headers.iter().cloned().collect::<BTreeSet<_>>();
     let identity_skeleton = rows_are_identity_skeleton(&headers, &rows);
+    let original_has_single_cell_schema = original_headers.iter().any(|header| {
+        matches!(
+            header.as_str(),
+            SC_SAMPLE_TYPE | SC_ISOLATION_METHOD | SC_CELL_IDENTIFIER | SC_INDIVIDUAL
+        )
+    });
+    let proposal_has_single_cell_schema = [
+        &proposal.single_cell_isolation_method,
+        &proposal.individual,
+        &proposal.sample_preparation_batch,
+        &proposal.cells_per_well,
+        &proposal.carrier_channel,
+        &proposal.reference_channel,
+    ]
+    .into_iter()
+    .any(|value| concrete_proposal_value(value).is_some());
+    let preserve_single_cell_schema =
+        original_has_single_cell_schema || proposal_has_single_cell_schema;
 
     let required: &[&str] = if identity_skeleton {
         &[
@@ -9817,7 +9835,7 @@ fn enrich_existing_sdrf_rows(
             "comment[sdrf template]",
             "comment[sdrf annotation tool]",
         ]
-    } else {
+    } else if preserve_single_cell_schema {
         &[
             "source name",
             "characteristics[organism]",
@@ -9842,6 +9860,26 @@ fn enrich_existing_sdrf_rows(
             SC_CELLS_PER_WELL,
             SC_CARRIER_CHANNEL,
             SC_REFERENCE_CHANNEL,
+            "comment[sdrf version]",
+            "comment[sdrf annotation tool]",
+        ]
+    } else {
+        &[
+            "source name",
+            "characteristics[organism]",
+            "characteristics[organism part]",
+            "characteristics[disease]",
+            "characteristics[cell type]",
+            "characteristics[biological replicate]",
+            "assay name",
+            "technology type",
+            "comment[proteomics data acquisition method]",
+            "comment[label]",
+            "comment[instrument]",
+            "comment[cleavage agent details]",
+            "comment[fraction identifier]",
+            "comment[technical replicate]",
+            "comment[data file]",
             "comment[sdrf version]",
             "comment[sdrf annotation tool]",
         ]
@@ -11556,7 +11594,7 @@ fn validate_draft_with_policy(
     }
     let identity_skeleton = !evidence.existing_sdrf_path.is_empty()
         && is_identity_skeleton_sdrf(Path::new(&evidence.existing_sdrf_path));
-    let required: &[&str] = if identity_skeleton {
+    let required: Vec<&str> = if identity_skeleton {
         &[
             "source name",
             "characteristics[organism]",
@@ -11583,10 +11621,19 @@ fn validate_draft_with_policy(
             "comment[fraction identifier]",
             "comment[technical replicate]",
             "comment[data file]",
-            SC_ISOLATION_METHOD,
-            SC_CELL_IDENTIFIER,
         ]
-    };
+    }
+    .to_vec();
+    let has_single_cell_schema = headers.iter().any(|header| {
+        matches!(
+            header.as_str(),
+            SC_SAMPLE_TYPE | SC_ISOLATION_METHOD | SC_CELL_IDENTIFIER | SC_INDIVIDUAL
+        )
+    });
+    let mut required = required;
+    if !identity_skeleton && has_single_cell_schema {
+        required.extend([SC_ISOLATION_METHOD, SC_CELL_IDENTIFIER]);
+    }
     let index: HashMap<&str, usize> = headers
         .iter()
         .enumerate()
@@ -11613,7 +11660,7 @@ fn validate_draft_with_policy(
         (header, values)
     })
     .collect();
-    for h in required {
+    for h in &required {
         if !index.contains_key(h) {
             issues.push(ValidationIssue {
                 level: "error".into(),
@@ -11667,7 +11714,7 @@ fn validate_draft_with_policy(
             continue;
         }
         let non_single_role = row_explicit_non_single_cell_role(&index, row);
-        for h in required {
+        for h in &required {
             let Some(&j) = index.get(h) else { continue };
             let v = row[j].trim();
             if v.is_empty() {
@@ -17080,6 +17127,54 @@ mod tests {
         assert_eq!(rows[1][technical], "2");
         assert_eq!(rows[0][fraction], "1");
         assert_eq!(rows[1][fraction], "1");
+    }
+
+    #[test]
+    fn existing_non_single_cell_rows_preserve_their_schema() {
+        let evidence = DatasetEvidence {
+            accession: "PXD000136".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let proposal = SdrfProposal::default();
+        let headers = vec![
+            "source name".into(),
+            "characteristics[organism]".into(),
+            "assay name".into(),
+            "technology type".into(),
+            "comment[proteomics data acquisition method]".into(),
+            "comment[label]".into(),
+            "comment[instrument]".into(),
+            "comment[cleavage agent details]".into(),
+            "comment[fraction identifier]".into(),
+            "comment[technical replicate]".into(),
+            "comment[data file]".into(),
+        ];
+        let rows = vec![vec![
+            "sample 1".into(),
+            "Homo sapiens".into(),
+            "sample_1".into(),
+            "proteomic profiling by mass spectrometry".into(),
+            "NT=data-dependent acquisition;AC=PRIDE:0000627".into(),
+            "NT=label free sample;AC=MS:1002038".into(),
+            "NT=Q Exactive;AC=MS:1001911".into(),
+            "NT=Trypsin;AC=MS:1001251".into(),
+            "1".into(),
+            "1".into(),
+            "sample_1.raw".into(),
+        ]];
+        let (headers, _, _) =
+            enrich_existing_sdrf_rows(&proposal, &evidence, headers, rows, false).unwrap();
+        assert!(!headers.contains(&SC_SAMPLE_TYPE.to_string()));
+        assert!(!headers.contains(&SC_ISOLATION_METHOD.to_string()));
+        assert!(!headers.contains(&SC_CELL_IDENTIFIER.to_string()));
     }
 
     #[test]
