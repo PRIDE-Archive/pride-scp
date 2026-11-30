@@ -978,6 +978,8 @@ struct ScientificAgentTrace {
     #[serde(default)]
     validation_history: Vec<AgentValidationCycle>,
     #[serde(default)]
+    final_external_validation: Option<ExternalValidationReport>,
+    #[serde(default)]
     harness_feedback: Vec<String>,
     terminal_status: String,
     turns_completed: usize,
@@ -11246,6 +11248,16 @@ fn validation_cycle_with_external(
     }
 }
 
+fn replace_external_validation_issues(
+    compiled: &mut CompiledWorkspace,
+    external: &ExternalValidationReport,
+) {
+    compiled
+        .issues
+        .retain(|issue| !issue.code.starts_with("external_validator_"));
+    compiled.issues.extend(external.issues.clone());
+}
+
 fn workspace_adjudications(
     evidence: &DatasetEvidence,
     state: &ScientificWorkspaceState,
@@ -12555,13 +12567,31 @@ async fn run_one_scientific_agent(
         workspace_dir.join("state.json"),
         serde_json::to_string_pretty(&state)?,
     )?;
-    let compiled = compiled.unwrap();
+    let mut compiled = compiled.unwrap();
+    // The last agent turn can be a search, escalation, or state normalization
+    // step after the most recent validator cycle. Re-serialize and validate the
+    // exact artifact that will be released so the audit cannot report the
+    // status of an earlier candidate.
+    write_sdrf(&draft_path, &compiled.headers, &compiled.rows)?;
+    let final_external = run_external_validation(opts, &draft_path).await;
+    replace_external_validation_issues(&mut compiled, &final_external);
+    trace.final_external_validation = Some(final_external.clone());
+    fs::write(
+        workspace_dir.join("external_validation.final.json"),
+        serde_json::to_string_pretty(&final_external)?,
+    )?;
+    write_validation_review(&review_path, &compiled.issues)?;
     let validation_errors = compiled
         .issues
         .iter()
         .filter(|issue| issue.level == "error")
         .count();
     let locally_valid = validation_errors == 0;
+    if !locally_valid {
+        trace.terminal_status = "final_validation_failed".into();
+    } else if state.active_task_id.is_empty() {
+        trace.terminal_status = "resolved".into();
+    }
     let final_adjudications = workspace_adjudications(&evidence, &state);
     fs::write(
         workspace_dir.join("adjudications.json"),
@@ -12595,6 +12625,7 @@ async fn run_one_scientific_agent(
         "turns_completed": trace.turns_completed,
         "tool_actions_completed": trace.tool_actions_completed,
         "validator_cycles_completed": trace.validator_cycles_completed,
+        "final_external_validation": trace.final_external_validation.clone(),
         "generation_mode": compiled.generation_mode,
         "relation_mode": compiled.proposal.relation_mode.clone(),
         "locally_valid": locally_valid,
@@ -17643,6 +17674,44 @@ mod tests {
         assert_eq!(cycle.validation_errors, 1);
         assert!(!cycle.external_validator_passed);
         assert_eq!(cycle.external_validator_runs.len(), 0);
+    }
+
+    #[test]
+    fn final_external_validation_replaces_stale_external_issues() {
+        let mut compiled = CompiledWorkspace {
+            proposal: SdrfProposal::default(),
+            headers: Vec::new(),
+            rows: Vec::new(),
+            generation_mode: String::new(),
+            issues: vec![
+                ValidationIssue {
+                    level: "error".into(),
+                    code: "external_validator_instrument".into(),
+                    row: 1,
+                    column: "comment[instrument]".into(),
+                    message: "stale diagnostic".into(),
+                },
+                ValidationIssue {
+                    level: "warning".into(),
+                    code: "local_warning".into(),
+                    row: 0,
+                    column: "comment[instrument]".into(),
+                    message: "retain local warning".into(),
+                },
+            ],
+            deterministic_repairs: Vec::new(),
+            adjudications: Vec::new(),
+            fingerprint: String::new(),
+        };
+        let final_external = ExternalValidationReport {
+            passed: true,
+            ..Default::default()
+        };
+
+        replace_external_validation_issues(&mut compiled, &final_external);
+
+        assert_eq!(compiled.issues.len(), 1);
+        assert_eq!(compiled.issues[0].code, "local_warning");
     }
 
     #[test]
