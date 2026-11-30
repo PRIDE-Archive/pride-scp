@@ -8849,6 +8849,52 @@ fn branch_claims_are_heterogeneous(
     values.len() > 1
 }
 
+fn normalized_cleavage_value(value: &str) -> String {
+    let mut terms = value
+        .split(';')
+        .map(|term| term.trim().to_ascii_lowercase())
+        .filter(|term| !term.is_empty())
+        .collect::<Vec<_>>();
+    terms.sort();
+    terms.dedup();
+    terms.join(";")
+}
+
+fn uniform_scaffold_cleavage_can_survive_branch_mask(
+    evidence: &DatasetEvidence,
+    state: &ScientificWorkspaceState,
+) -> bool {
+    let Some(scaffold) = evidence
+        .metadata_scaffold
+        .values
+        .get("cleavage_agent_details")
+        .filter(|value| concrete_table_value(value))
+    else {
+        return false;
+    };
+    let scaffold_key = normalized_cleavage_value(scaffold);
+    if scaffold_key.is_empty() {
+        return false;
+    }
+
+    let mut branch_values = BTreeSet::new();
+    for claim in state.claims.iter().filter(|claim| {
+        claim.concept_type == "cleavage_agent"
+            && matches!(claim.scope.as_str(), "branch" | "row")
+            && !claim.value.trim().is_empty()
+    }) {
+        let Some((value, _)) = canonical_workspace_claim_value(evidence, state, claim) else {
+            return false;
+        };
+        let value_key = normalized_cleavage_value(&value);
+        if value_key != scaffold_key {
+            return false;
+        }
+        branch_values.insert(value_key);
+    }
+    branch_values.len() == 1
+}
+
 fn clear_proposal_field(proposal: &mut SdrfProposal, field: &str) {
     if let Some(slot) = proposal_field_mut(proposal, field) {
         *slot = "not available".into();
@@ -8956,7 +9002,10 @@ fn apply_scientific_overlay(
         let Some(field) = concept_to_sdrf_field(concept) else {
             continue;
         };
-        if branch_claims_require_project_mask(evidence, state, concept)
+        let uniform_cleavage_scaffold = concept == "cleavage_agent"
+            && uniform_scaffold_cleavage_can_survive_branch_mask(evidence, state);
+        if (!uniform_cleavage_scaffold
+            && branch_claims_require_project_mask(evidence, state, concept))
             || branch_claims_are_heterogeneous(evidence, state, concept)
         {
             let previous = proposal_field_value(proposal, field)
@@ -8980,7 +9029,10 @@ fn apply_scientific_overlay(
         if claim.scope != "project" {
             continue;
         }
-        if branch_claims_require_project_mask(evidence, state, &claim.concept_type)
+        let uniform_cleavage_scaffold = claim.concept_type == "cleavage_agent"
+            && uniform_scaffold_cleavage_can_survive_branch_mask(evidence, state);
+        if (!uniform_cleavage_scaffold
+            && branch_claims_require_project_mask(evidence, state, &claim.concept_type))
             || branch_claims_are_heterogeneous(evidence, state, &claim.concept_type)
         {
             continue;
@@ -15488,6 +15540,90 @@ mod tests {
         assert!(issues
             .iter()
             .any(|issue| issue.code == "scientific_agent_branch_scope_masks_project_value"));
+    }
+
+    #[test]
+    fn uniform_manuscript_backed_cleavage_survives_branch_scope_mask() {
+        let mut evidence = evidence_with(
+            vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "manuscript_semantic_evidence".into(),
+                source_label: "paper.txt".into(),
+                text: "All samples were digested with trypsin.".into(),
+            }],
+            vec!["runA.raw", "runB.raw"],
+        );
+        evidence
+            .metadata_scaffold
+            .values
+            .insert("cleavage_agent_details".into(), "trypsin".into());
+        evidence
+            .metadata_scaffold
+            .evidence_refs
+            .insert("cleavage_agent_details".into(), vec!["E0001".into()]);
+
+        let state = current_state_with_claims(vec![
+            claim("cleavage_agent", "trypsin", "branch", "branch_a"),
+            claim("cleavage_agent", "trypsin", "branch", "branch_b"),
+        ]);
+        let mut proposal = SdrfProposal {
+            cleavage_agent_details: "trypsin".into(),
+            ..Default::default()
+        };
+        proposal
+            .evidence_refs
+            .insert("cleavage_agent_details".into(), vec!["E0001".into()]);
+        let mut issues = Vec::new();
+
+        apply_scientific_overlay(&mut proposal, &evidence, &state, &mut issues);
+
+        assert_eq!(proposal.cleavage_agent_details, "trypsin");
+        assert!(!issues.iter().any(|issue| {
+            issue.code == "scientific_agent_branch_scope_masks_project_value"
+                && issue.column == "comment[cleavage agent details]"
+        }));
+    }
+
+    #[test]
+    fn heterogeneous_branch_cleavage_still_masks_project_baseline() {
+        let mut evidence = evidence_with(
+            vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "manuscript_semantic_evidence".into(),
+                source_label: "paper.txt".into(),
+                text: "The study used trypsin and Lys-C digestion workflows.".into(),
+            }],
+            vec!["runA.raw", "runB.raw"],
+        );
+        evidence
+            .metadata_scaffold
+            .values
+            .insert("cleavage_agent_details".into(), "trypsin".into());
+        evidence
+            .metadata_scaffold
+            .evidence_refs
+            .insert("cleavage_agent_details".into(), vec!["E0001".into()]);
+
+        let state = current_state_with_claims(vec![
+            claim("cleavage_agent", "trypsin", "branch", "branch_a"),
+            claim("cleavage_agent", "Lys-C", "branch", "branch_b"),
+        ]);
+        let mut proposal = SdrfProposal {
+            cleavage_agent_details: "trypsin".into(),
+            ..Default::default()
+        };
+        proposal
+            .evidence_refs
+            .insert("cleavage_agent_details".into(), vec!["E0001".into()]);
+        let mut issues = Vec::new();
+
+        apply_scientific_overlay(&mut proposal, &evidence, &state, &mut issues);
+
+        assert_eq!(proposal.cleavage_agent_details, "not available");
+        assert!(issues.iter().any(|issue| {
+            issue.code == "scientific_agent_branch_scope_masks_project_value"
+                && issue.column == "comment[cleavage agent details]"
+        }));
     }
 
     fn consensus_projection_evidence() -> DatasetEvidence {
