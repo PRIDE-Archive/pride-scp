@@ -9798,7 +9798,7 @@ fn enrich_existing_sdrf_rows(
     let original_has_single_cell_schema = original_headers.iter().any(|header| {
         matches!(
             header.as_str(),
-            SC_SAMPLE_TYPE | SC_ISOLATION_METHOD | SC_CELL_IDENTIFIER | SC_INDIVIDUAL
+            SC_ISOLATION_METHOD | SC_CELL_IDENTIFIER | SC_INDIVIDUAL
         )
     });
     let proposal_has_single_cell_schema = [
@@ -11627,7 +11627,7 @@ fn validate_draft_with_policy(
     let has_single_cell_schema = headers.iter().any(|header| {
         matches!(
             header.as_str(),
-            SC_SAMPLE_TYPE | SC_ISOLATION_METHOD | SC_CELL_IDENTIFIER | SC_INDIVIDUAL
+            SC_ISOLATION_METHOD | SC_CELL_IDENTIFIER | SC_INDIVIDUAL
         )
     });
     let mut required = required;
