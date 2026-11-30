@@ -10876,10 +10876,14 @@ fn draft_rows_with_explicit_mappings(
         set(
             &mut row,
             "comment[proteomics data acquisition method]",
-            serialized_acquisition_value(&reserved_or(
-                &proposal.proteomics_data_acquisition_method,
-                "not available",
-            )),
+            serialized_acquisition_value(
+                &row_scoped_acquisition_from_evidence(&file.file_name, &evidence.evidence)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        concrete_proposal_value(&proposal.proteomics_data_acquisition_method)
+                    })
+                    .unwrap_or_else(|| "not available".to_string()),
+            ),
         );
         set(
             &mut row,
@@ -14228,6 +14232,50 @@ mod tests {
             &[mapping("run_DDA_01.raw"), mapping("run_DIA_01.raw")],
         )
         .unwrap();
+        let acquisition =
+            header_first_index(&headers, "comment[proteomics data acquisition method]").unwrap();
+        assert_eq!(
+            rows[0][acquisition],
+            "NT=data-dependent acquisition;AC=PRIDE:0000627"
+        );
+        assert_eq!(rows[1][acquisition], "Data-independent acquisition");
+    }
+
+    #[test]
+    fn generated_rows_preserve_supported_mixed_acquisition_modes() {
+        let evidence = DatasetEvidence {
+            accession: "PXD000003".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![
+                RawFile {
+                    file_name: "run_DDA_01.raw".into(),
+                    file_uri: String::new(),
+                    category: "RAW".into(),
+                },
+                RawFile {
+                    file_name: "run_DIA_01.raw".into(),
+                    file_uri: String::new(),
+                    category: "RAW".into(),
+                },
+            ],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![EvidenceItem {
+                id: "E-MIXED-ACQ-GENERATED".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "methods".into(),
+                text: "DDA and data-independent acquisition (DIA) were used.".into(),
+            }],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let proposal = SdrfProposal {
+            proteomics_data_acquisition_method: "data-independent acquisition".into(),
+            ..Default::default()
+        };
+        let (headers, rows, _) = draft_rows(&proposal, &evidence).unwrap();
         let acquisition =
             header_first_index(&headers, "comment[proteomics data acquisition method]").unwrap();
         assert_eq!(
