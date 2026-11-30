@@ -2179,6 +2179,65 @@ fn add_existing_sdrf_evidence(
     Ok(())
 }
 
+fn add_existing_sdrf_acquisition_evidence(
+    items: &mut Vec<EvidenceItem>,
+    path: &Path,
+    max_items: usize,
+    max_chars: usize,
+) -> Result<()> {
+    let (headers, rows) = read_existing_sdrf_table(path)?;
+    let Some(file_index) = header_first_index(&headers, "comment[data file]") else {
+        return Ok(());
+    };
+    let Some(acquisition_index) =
+        header_first_index(&headers, "comment[proteomics data acquisition method]")
+    else {
+        return Ok(());
+    };
+    let mut chunk = String::new();
+    for row in rows {
+        let Some(data_file) = row.get(file_index).map(String::as_str) else {
+            continue;
+        };
+        let Some(acquisition) = row
+            .get(acquisition_index)
+            .and_then(|value| prideqc_acquisition_value(value))
+        else {
+            continue;
+        };
+        let record = format!("{}@@{}", data_file.trim(), acquisition);
+        if record.len() < 5 {
+            continue;
+        }
+        if !chunk.is_empty() && chunk.len() + record.len() + 2 > 1100 {
+            push_evidence(
+                items,
+                "existing_sdrf_row_acquisition",
+                "existing_sdrf:row_acquisition",
+                &chunk,
+                max_items,
+                max_chars,
+            );
+            chunk.clear();
+        }
+        if !chunk.is_empty() {
+            chunk.push_str("##");
+        }
+        chunk.push_str(&record);
+    }
+    if !chunk.is_empty() {
+        push_evidence(
+            items,
+            "existing_sdrf_row_acquisition",
+            "existing_sdrf:row_acquisition",
+            chunk,
+            max_items,
+            max_chars,
+        );
+    }
+    Ok(())
+}
+
 fn read_text_evidence(path: &Path, max_chars: usize) -> Result<String> {
     let ext = path
         .extension()
@@ -5019,6 +5078,16 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
             pre_manuscript_max_items,
             pre_manuscript_max_chars,
         )?;
+    }
+    if existing_sdrf.is_none() {
+        if let Some(resolved_sdrf) = resolved_sdrf.as_ref().filter(|path| path.is_file()) {
+            add_existing_sdrf_acquisition_evidence(
+                &mut evidence,
+                resolved_sdrf,
+                pre_manuscript_max_items,
+                pre_manuscript_max_chars,
+            )?;
+        }
     }
     // Project metadata may contain biological/acquisition facts. File-list JSON is
     // deliberately excluded from LLM evidence: fields such as fileCategory and
@@ -9241,11 +9310,39 @@ fn row_scoped_prideqc_acquisition(
     (matches.len() == 1).then(|| matches.into_iter().next().unwrap())
 }
 
+fn row_scoped_existing_sdrf_acquisition(
+    data_file: &str,
+    evidence: &[EvidenceItem],
+) -> Option<&'static str> {
+    let row_aliases = prideqc_evidence_file_aliases(data_file);
+    let mut matches = BTreeSet::new();
+    for item in evidence
+        .iter()
+        .filter(|item| item.source_kind == "existing_sdrf_row_acquisition")
+    {
+        for record in item.text.split("##") {
+            let Some((file, acquisition)) = record.split_once("@@") else {
+                continue;
+            };
+            if prideqc_evidence_file_aliases(file).is_disjoint(&row_aliases) {
+                continue;
+            }
+            if let Some(value) = prideqc_acquisition_value(acquisition) {
+                matches.insert(value);
+            }
+        }
+    }
+    (matches.len() == 1).then(|| matches.into_iter().next().unwrap())
+}
+
 fn row_scoped_acquisition_from_evidence(
     data_file: &str,
     evidence: &[EvidenceItem],
 ) -> Option<&'static str> {
     if let Some(value) = row_scoped_prideqc_acquisition(data_file, evidence) {
+        return Some(value);
+    }
+    if let Some(value) = row_scoped_existing_sdrf_acquisition(data_file, evidence) {
         return Some(value);
     }
     let file = data_file.to_ascii_lowercase();
@@ -9335,6 +9432,9 @@ fn row_scoped_acquisition_from_evidence(
         && (text.contains("single-cell dia") || text.contains("single cell dia"))
         && supports_dia
     {
+        return Some("data-independent acquisition");
+    }
+    if file.contains("single_nuclei") && !explicit_dda && supports_dia {
         return Some("data-independent acquisition");
     }
     if library_or_wash && !file.contains("dia") && supports_dda {
