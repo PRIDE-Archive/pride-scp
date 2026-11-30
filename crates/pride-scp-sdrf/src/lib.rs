@@ -9174,6 +9174,10 @@ fn prideqc_acquisition_value(value: &str) -> Option<&'static str> {
     None
 }
 
+fn existing_acquisition_value_is_concrete(value: &str) -> bool {
+    prideqc_acquisition_value(value).is_some()
+}
+
 fn row_scoped_prideqc_acquisition(
     data_file: &str,
     evidence: &[EvidenceItem],
@@ -10016,8 +10020,10 @@ fn enrich_existing_sdrf_rows(
             idx("comment[proteomics data acquisition method]"),
             row_acquisition,
         ) {
+            let existing_value_is_concrete = existing_acquisition_value_is_concrete(&row[j]);
             if is_missing_cell_value(&row[j])
-                || filename_acquisition_conflict(&data_file_name, &row[j]).is_some()
+                || (!existing_value_is_concrete
+                    && filename_acquisition_conflict(&data_file_name, &row[j]).is_some())
             {
                 row[j] = serialized_acquisition_value(value);
             }
@@ -14971,6 +14977,85 @@ mod tests {
         assert_eq!(rows[0][cell], "cell_A");
         assert_eq!(rows[0][iso], "cellenONE");
         assert_eq!(rows[0][frac], "1");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn existing_sdrf_merge_preserves_authoritative_mixed_acquisition_rows() {
+        let root = tmp();
+        fs::create_dir_all(&root).unwrap();
+        let existing = root.join("mixed-acquisition-existing.sdrf.tsv");
+        fs::write(
+            &existing,
+            "source name\tcharacteristics[organism]\tassay name\ttechnology type\tcomment[proteomics data acquisition method]\tcomment[label]\tcomment[instrument]\tcomment[cleavage agent details]\tcomment[fraction identifier]\tcomment[technical replicate]\tcomment[data file]\nDDA sample\tHomo sapiens\tdda_run\tproteomic profiling by mass spectrometry\tNT=data-dependent acquisition;AC=PRIDE:0000627\tlabel free sample\tOrbitrap\tNT=Trypsin;AC=MS:1001251\t1\t1\tEGI_20C_DDA_01.raw\nDIA sample\tHomo sapiens\tdia_run\tproteomic profiling by mass spectrometry\tData-independent acquisition\tlabel free sample\tOrbitrap\tNT=Trypsin;AC=MS:1001251\t1\t1\tEGI_20C_DIA_01.raw\n",
+        )
+        .unwrap();
+        let packet = serde_json::json!({
+            "qc_evidence_flags": ["acquisition_method_raw_evidence"],
+            "qc_primary_evidence": [
+                {
+                    "file": "EGI_20C_DDA_01.raw",
+                    "text": serde_json::json!({
+                        "acquisition": {
+                            "status": "observed",
+                            "sdrf_value": "Data-independent acquisition"
+                        }
+                    })
+                    .to_string()
+                },
+                {
+                    "file": "EGI_20C_DIA_01.raw",
+                    "text": serde_json::json!({
+                        "acquisition": {
+                            "status": "observed",
+                            "sdrf_value": "Data-independent acquisition"
+                        }
+                    })
+                    .to_string()
+                }
+            ]
+        });
+        let evidence = DatasetEvidence {
+            accession: "PXD044986".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: existing.display().to_string(),
+            raw_files: vec![
+                RawFile {
+                    file_name: "EGI_20C_DDA_01.raw".into(),
+                    file_uri: String::new(),
+                    category: "RAW".into(),
+                },
+                RawFile {
+                    file_name: "EGI_20C_DIA_01.raw".into(),
+                    file_uri: String::new(),
+                    category: "RAW".into(),
+                },
+            ],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![EvidenceItem {
+                id: "E-QC-MIXED".into(),
+                source_kind: "prideqc_raw_evidence".into(),
+                source_label: "prideqc:mixed.json".into(),
+                text: packet.to_string(),
+            }],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let proposal = SdrfProposal {
+            relation_mode: "one_cell_per_data_file".into(),
+            ..Default::default()
+        };
+
+        let (headers, rows, _) = merge_existing_sdrf(&proposal, &evidence).unwrap();
+        let acquisition =
+            header_first_index(&headers, "comment[proteomics data acquisition method]").unwrap();
+        assert_eq!(
+            rows[0][acquisition],
+            "NT=data-dependent acquisition;AC=PRIDE:0000627"
+        );
+        assert_eq!(rows[1][acquisition], "Data-independent acquisition");
         let _ = fs::remove_dir_all(root);
     }
 
