@@ -6358,6 +6358,15 @@ fn repairable_field_for_issue(code: &str) -> Option<&'static str> {
         "multiorganism_project_collapsed_to_single_candidate_organism" => Some("organism"),
         "individual_duplicates_nonindividual_semantic_field" => Some("individual"),
         "data_file_name_acquisition_contradiction" => Some("proteomics_data_acquisition_method"),
+        "external_validator_single_cell_isolation_method" => Some("single_cell_isolation_method"),
+        "external_validator_proteomics_data_acquisition_method" => {
+            Some("proteomics_data_acquisition_method")
+        }
+        "external_validator_organism" => Some("organism"),
+        "external_validator_sample_type" => Some("sample_type"),
+        "external_validator_label" => Some("label"),
+        "external_validator_instrument" => Some("instrument"),
+        "external_validator_cleavage_agent_details" => Some("cleavage_agent_details"),
         _ => None,
     }
 }

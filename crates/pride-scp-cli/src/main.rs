@@ -501,6 +501,12 @@ enum Command {
         max_tool_actions: usize,
         #[arg(long, default_value_t = 3)]
         max_validator_cycles: usize,
+        /// Upstream SDRF validator executable used after every candidate compile.
+        #[arg(long, default_value = "parse_sdrf")]
+        external_validator: PathBuf,
+        /// Template passed to the upstream validator.
+        #[arg(long, default_value = "single-cell")]
+        external_validator_template: String,
         #[arg(long)]
         force: bool,
     },
@@ -980,6 +986,8 @@ async fn main() -> Result<()> {
             max_agent_turns,
             max_tool_actions,
             max_validator_cycles,
+            external_validator,
+            external_validator_template,
             force,
         } => {
             log::info!(
@@ -1013,6 +1021,8 @@ async fn main() -> Result<()> {
                 max_agent_turns,
                 max_tool_actions,
                 max_validator_cycles,
+                external_validator,
+                external_validator_template,
                 force,
                 progress,
             })

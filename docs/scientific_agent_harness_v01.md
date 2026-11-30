@@ -87,6 +87,18 @@ max validator cycles   3
 
 The budgets are global per accession and configurable from the CLI.
 
+Each baseline and edited candidate is validated before the next agent round. The
+agent runs the internal Rust checks, then the configured upstream validator
+(`parse_sdrf` by default) with the single-cell template twice: once with
+`--skip-ontology` for structural/template errors and once with
+`--use_ols_cache_only` for local OLS checks. External diagnostics are converted
+into the same validation history and repair-task stream used by Rust validation.
+An unavailable validator or nonzero exit is a release-blocking error, and a
+candidate is never marked resolved solely because the internal validator passed.
+The CLI options are `--external-validator` and
+`--external-validator-template`. Per-round reports are written as
+`workspaces/PXD.../external_validation.turnNN.json`.
+
 ## First architecture benchmark
 
 Use four sentinels before returning to mixed8:

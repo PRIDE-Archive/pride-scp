@@ -1,6 +1,6 @@
 use super::*;
 
-pub const SCIENTIFIC_AGENT_HARNESS_VERSION: &str = "pride-scp-scientific-workspace-agent-v1.4.5";
+pub const SCIENTIFIC_AGENT_HARNESS_VERSION: &str = "pride-scp-scientific-workspace-agent-v1.4.6";
 const SCIENTIFIC_AGENT_TASK_EVIDENCE_LIMIT: usize = 20;
 const SCIENTIFIC_AGENT_STUDY_STRUCTURE_EVIDENCE_CHECKPOINT: usize = 6;
 const SCIENTIFIC_AGENT_FIELD_NO_PROGRESS_EDIT_LIMIT: usize = 2;
@@ -27,6 +27,10 @@ pub struct SdrfScientificAgentOptions {
     pub max_agent_turns: usize,
     pub max_tool_actions: usize,
     pub max_validator_cycles: usize,
+    /// Upstream `parse_sdrf` executable used as a release-gate validator.
+    /// The agent fails closed when it is unavailable or returns errors.
+    pub external_validator: PathBuf,
+    pub external_validator_template: String,
     pub force: bool,
     pub progress: bool,
 }
@@ -919,6 +923,33 @@ struct AgentValidationCycle {
     error_counts: BTreeMap<String, usize>,
     #[serde(default)]
     representative_messages: Vec<String>,
+    #[serde(default)]
+    external_validator_passed: bool,
+    #[serde(default)]
+    external_validator_runs: Vec<ExternalValidatorRun>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct ExternalValidatorRun {
+    phase: String,
+    command: Vec<String>,
+    #[serde(default)]
+    exit_code: Option<i32>,
+    #[serde(default)]
+    stdout: String,
+    #[serde(default)]
+    stderr: String,
+    #[serde(default)]
+    error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct ExternalValidationReport {
+    passed: bool,
+    #[serde(default)]
+    runs: Vec<ExternalValidatorRun>,
+    #[serde(default)]
+    issues: Vec<ValidationIssue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1003,13 +1034,11 @@ fn concept_to_sdrf_field(concept: &str) -> Option<&'static str> {
         "labeling" => Some("label"),
         "instrument" => Some("instrument"),
         "cleavage_agent" => Some("cleavage_agent_details"),
-        // These are first-class scientific reasoning concepts, but the current
-        // SdrfProposal has no safe one-to-one project field for them. They
-        // therefore remain scientific state until a deterministic row/material
-        // compiler mapping exists; never broadcast them project-wide.
         "cell_line"
         | "cell_identifier"
         | "biological_replicate"
+        | "fraction_identifier"
+        | "technical_replicate"
         | "dissociation_method"
         | "control_role"
         | "biological_condition" => None,
@@ -1189,6 +1218,10 @@ fn concept_for_repair_field(field: &str) -> Option<&'static str> {
         "single_cell_isolation_method" => Some("isolation_method"),
         "proteomics_data_acquisition_method" => Some("acquisition_mode"),
         "organism" => Some("organism"),
+        "sample_type" => Some("sample_type"),
+        "label" => Some("labeling"),
+        "instrument" => Some("instrument"),
+        "cleavage_agent_details" => Some("cleavage_agent"),
         "individual" => Some("individual"),
         _ => None,
     }
@@ -1260,6 +1293,7 @@ fn task_relevance_score(field: &str, item: &EvidenceItem) -> usize {
         ],
         "cell_line" => &["cell line", "hela", "mcf-7", "mcf7", "pd x", "xenograft"],
         "biological_replicate" => &["biological replicate", "replicate", "replicates"],
+        "sample_type" => &["sample type", "single cell", "cell", "control"],
         "sample_preparation" => &[
             "sample preparation",
             "protein extraction",
@@ -1340,7 +1374,7 @@ fn build_scientific_tasks(
             error_count: 1,
             representative_rows: Vec::new(),
             representative_messages: Vec::new(),
-            objective: "Establish a source-grounded study model before field repair: biological/experimental branches, acquisition cardinality, field scope, and only source-supported RAW linkage. Preserve unresolved linkage rather than infer biological identity from filenames. Always preserve the minimum safe conceptual branch model when trusted evidence supports one; unresolved exact linkage, row projection, sample/channel mapping, or finer secondary/post-acquisition subgroup granularity belongs in open questions and does not invalidate supported primary branches. Structural branch creation is independent of downstream SDRF field canonicalization: do not wait for isolation-method vocabulary resolution, and do not treat a field-level template_gap as structural ambiguity. Human review is only for conceptual study structure that cannot itself be established safely. Under v1.4.5, only a hard mutually exclusive conceptual identity conflict that Rust can verify across independent trusted semantic source domains is the automatic human-review path. The deterministic gate currently requires an explicit incompatible biological-subject identity; same-subject design disagreements remain fail-closed instead of being auto-promoted to human review. Independent provenance alone is not sufficient: compatible scope/modality differences or platform variants are demoted to the minimum-safe/evidence-exhausted path. Multiple windows from one publication and RAW/file inventory do not qualify. A non-conflict inability to state a minimum model closes fail-closed as evidence_exhausted after one bounded deferral. This means no minimum source-grounded branch model can be stated without unsupported inference, or trusted evidence for that minimum model directly conflicts.".into(),
+            objective: "Establish a source-grounded study model before field repair: biological/experimental branches, acquisition cardinality, field scope, and only source-supported RAW linkage. Preserve unresolved linkage rather than infer biological identity from filenames. Always preserve the minimum safe conceptual branch model when trusted evidence supports one; unresolved exact linkage, row projection, sample/channel mapping, or finer secondary/post-acquisition subgroup granularity belongs in open questions and does not invalidate supported primary branches. Structural branch creation is independent of downstream SDRF field canonicalization: do not wait for isolation-method vocabulary resolution, and do not treat a field-level template_gap as structural ambiguity. Human review is only for conceptual study structure that cannot itself be established safely. Under v1.4.6, only a hard mutually exclusive conceptual identity conflict that Rust can verify across independent trusted semantic source domains is the automatic human-review path. The deterministic gate currently requires an explicit incompatible biological-subject identity; same-subject design disagreements remain fail-closed instead of being auto-promoted to human review. Independent provenance alone is not sufficient: compatible scope/modality differences or platform variants are demoted to the minimum-safe/evidence-exhausted path. Multiple windows from one publication and RAW/file inventory do not qualify. A non-conflict inability to state a minimum model closes fail-closed as evidence_exhausted after one bounded deferral. This means no minimum source-grounded branch model can be stated without unsupported inference, or trusted evidence for that minimum model directly conflicts.".into(),
             evidence_candidates: task_evidence_candidates(
                 evidence,
                 "study_structure",
@@ -1955,7 +1989,7 @@ fn scientific_agent_prompt(
         "escalate"
     };
     let escalation_contract = if study_structure_active {
-        "escalate_study_structure: use only when the conceptual branch model itself remains unresolved or directly conflicting. In v1.4.5 this means use it only when NO MINIMUM source-grounded conceptual branch model can be safely stated, or when trusted evidence from independent semantic source domains is mutually exclusive about that minimum model. RAW linkage, filename mapping, row projection, validator errors, and downstream field canonicalization are not valid structural escalation blockers. Generic archive/container contents and QC/control-to-branch mapping are also not valid structural escalation blockers. If trusted evidence sources from at least two independent semantic source domains make mutually exclusive claims about the biological subject or primary experimental design, use blocker=conflicting_conceptual_branch_evidence and cite both domains. Do not call compatible modality/scope descriptions or related platform generations/variants a conflict; Rust applies an additional conservative hard-identity gate before human review. Same-subject disagreements that cannot be deterministically proven mutually exclusive fail closed rather than being auto-promoted to human review. Multiple excerpts/windows from one publication, RAW/file inventory, archive contents, and QC/control filename ambiguity do not qualify as independent conceptual conflicts. Otherwise, if primary branches are supported but exact RAW/archive/QC/control linkage, row projection, sample/channel mapping, or finer secondary/post-acquisition subgroup granularity remains unresolved, persist/complete the minimum branches and add the finer ambiguity as an open question instead of escalating. Rust will defer one premature non-conflict escalation before the first safe branch commit; a repeated non-conflict precommit escalation closes task:study_structure fail-closed as evidence_exhausted, not human_review, while only independently source-verified conflicting_conceptual_branch_evidence remains the immediate human-review path."
+        "escalate_study_structure: use only when the conceptual branch model itself remains unresolved or directly conflicting. In v1.4.6 this means use it only when NO MINIMUM source-grounded conceptual branch model can be safely stated, or when trusted evidence from independent semantic source domains is mutually exclusive about that minimum model. RAW linkage, filename mapping, row projection, validator errors, and downstream field canonicalization are not valid structural escalation blockers. Generic archive/container contents and QC/control-to-branch mapping are also not valid structural escalation blockers. If trusted evidence sources from at least two independent semantic source domains make mutually exclusive claims about the biological subject or primary experimental design, use blocker=conflicting_conceptual_branch_evidence and cite both domains. Do not call compatible modality/scope descriptions or related platform generations/variants a conflict; Rust applies an additional conservative hard-identity gate before human review. Same-subject disagreements that cannot be deterministically proven mutually exclusive fail closed rather than being auto-promoted to human review. Multiple excerpts/windows from one publication, RAW/file inventory, archive contents, and QC/control filename ambiguity do not qualify as independent conceptual conflicts. Otherwise, if primary branches are supported but exact RAW/archive/QC/control linkage, row projection, sample/channel mapping, or finer secondary/post-acquisition subgroup granularity remains unresolved, persist/complete the minimum branches and add the finer ambiguity as an open question instead of escalating. Rust will defer one premature non-conflict escalation before the first safe branch commit; a repeated non-conflict precommit escalation closes task:study_structure fail-closed as evidence_exhausted, not human_review, while only independently source-verified conflicting_conceptual_branch_evidence remains the immediate human-review path."
     } else {
         "escalate: use only after relevant focused evidence/context and reasonable trusted search are exhausted or the field-level judgment truly requires human review."
     };
@@ -1982,13 +2016,14 @@ fn scientific_agent_prompt(
     format!(
         "You are the scientific workspace agent for PRIDE single-cell proteomics dataset {acc}.\n\n\
 Your environment behaves like a coding/research workspace. Rust owns persistent state, provenance, controlled-vocabulary canonicalization, task status, compilation, validation, trusted RAW linkage, and all safety gates. You inspect source evidence, build a study model, and record source-faithful scientific observations. Work ONE active task deeply before moving to another task.\n\n\
-SCIENTIFIC WORKSPACE AGENT CONTRACT (v1.4.5):\n\
+SCIENTIFIC WORKSPACE AGENT CONTRACT (v1.4.6):\n\
 - Return exactly ONE executable top-level command for this turn: read_evidence, search_evidence, {edit_command}, or {escalation_command}. Do not narrate a future tool action inside notes; if you need to read E####, the command itself must be read_evidence.\n\
 - Never request the same evidence ref twice. Rust records requested refs as read even when multiple refs resolve to the same materialized source window.\n\
 - After a successful read, Rust enters a decision step: do not keep reading by inertia. Commit a supported study/observation edit, search a genuinely different source/query, or use the task-specific escalation command.\n\
 CURRENT COMMAND POLICY: {read_policy}\n\
 - For task:study_structure, preserve the MINIMUM SAFE conceptual branch model first. The first material structure commit is persistence-only and cannot finalize the task. On the next structural decision, inspect the canonical persisted branches and ensure every explicitly supported primary biological population or experimental arm is represented. Exact RAW linkage, row projection, sample/channel mapping, and uncertainty about finer secondary or post-acquisition subgroup granularity do not invalidate a safe primary branch model; record those finer uncertainties as open questions. A later complete edit may finalize immediately; another full evidence cycle is not required merely because a first commit occurred.\n\
 - FIELD NO-PROGRESS RULE: for validator-backed non-structure tasks, two consecutive material observation edits that leave the deterministic target SDRF field values and validator error signature unchanged terminate that field task fail-closed as evidence_exhausted. Preserve the source-faithful observation; do not keep paraphrasing it to chase a vocabulary match.\n\
+- RELEASE VALIDATION RULE: every candidate is checked by both the internal Rust validator and the configured external parse_sdrf template and OLS validators. Treat external error messages in the validation history as authoritative release blockers. A locally valid candidate is not complete while any external validator run fails.\n\
 - task_id must exactly equal the ACTIVE TASK id. Rust derives task status and chooses when compilation/validation is useful. You do NOT request compile/finish or mark validator-backed tasks resolved.\n\
 - read_evidence: use when an existing promising E#### excerpt is insufficient. Rust reads a larger bounded window from only registered trusted sources and returns it on the next turn.\n\
 - search_evidence: use only when focused candidates plus already-read context do not answer the task. It searches registered/trusted publication, supplement, structured-design, repository metadata, exact-RAW-name, KG, or conflict-evidence sources only; it is NOT arbitrary web browsing.\n\
@@ -10633,7 +10668,7 @@ fn compile_workspace_with_trusted_partial_sdrf(
     issues.extend(row_scaffold_issues);
 
     let mut trusted_partial_mapping_applied = false;
-    // Both the legacy factor-row-role harness and v1.4.5 can use the same
+    // Both the legacy factor-row-role harness and v1.4.6 can use the same
     // explicit, strict-repository-subset trusted partial. No input still
     // means no fusion and leaves the mapping blocker unresolved.
     if (state.harness_version == SCIENTIFIC_AGENT_FACTOR_ROW_ROLE_HARDENED_VERSION
@@ -10801,7 +10836,197 @@ fn compile_workspace_with_trusted_partial_sdrf(
     })
 }
 
+fn external_validator_field(message: &str) -> Option<&'static str> {
+    let value = message.to_ascii_lowercase();
+    let mappings = [
+        ("biological replicate", "biological_replicate"),
+        ("technical replicate", "technical_replicate"),
+        ("fraction identifier", "fraction_identifier"),
+        ("cell identifier", "cell_identifier"),
+        (
+            "single cell isolation protocol",
+            "single_cell_isolation_method",
+        ),
+        ("cleavage agent", "cleavage_agent_details"),
+        ("acquisition method", "proteomics_data_acquisition_method"),
+        (
+            "proteomics data acquisition method",
+            "proteomics_data_acquisition_method",
+        ),
+        ("instrument", "instrument"),
+        ("comment[label]", "label"),
+        ("label", "label"),
+        ("organism", "organism"),
+        ("sample type", "sample_type"),
+    ];
+    mappings
+        .iter()
+        .find_map(|(needle, field)| value.contains(needle).then_some(*field))
+}
+
+fn external_validator_issue(message: &str, row: usize) -> ValidationIssue {
+    let level = if message.trim_start().starts_with("WARNING") {
+        "warning"
+    } else {
+        "error"
+    };
+    let field = external_validator_field(message);
+    let code = field
+        .map(|field| format!("external_validator_{field}"))
+        .unwrap_or_else(|| "external_validator_failure".into());
+    ValidationIssue {
+        level: level.into(),
+        code,
+        row,
+        column: field
+            .map(|field| field_existing_header(field).unwrap_or(field).into())
+            .unwrap_or_else(|| "external_validator".into()),
+        message: message.trim().to_string(),
+    }
+}
+
+fn external_validator_messages(run: &ExternalValidatorRun) -> Vec<String> {
+    run.stdout
+        .lines()
+        .chain(run.stderr.lines())
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty()
+                && (line.starts_with("ERROR")
+                    || line.starts_with("WARNING")
+                    || line.starts_with("Error")
+                    || line.starts_with("Warning"))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+async fn run_external_validation(
+    opts: &SdrfScientificAgentOptions,
+    candidate: &Path,
+) -> ExternalValidationReport {
+    let mut report = ExternalValidationReport::default();
+    let phases = [
+        (
+            "template",
+            vec![
+                "validate-sdrf".to_string(),
+                "--sdrf_file".to_string(),
+                candidate.display().to_string(),
+                "--template".to_string(),
+                opts.external_validator_template.clone(),
+                "--skip-ontology".to_string(),
+            ],
+        ),
+        (
+            "ols",
+            vec![
+                "validate-sdrf".to_string(),
+                "--sdrf_file".to_string(),
+                candidate.display().to_string(),
+                "--template".to_string(),
+                opts.external_validator_template.clone(),
+                "--use_ols_cache_only".to_string(),
+            ],
+        ),
+    ];
+
+    for (phase, args) in phases {
+        let mut run = ExternalValidatorRun {
+            phase: phase.into(),
+            command: std::iter::once(opts.external_validator.display().to_string())
+                .chain(args.iter().cloned())
+                .collect(),
+            ..Default::default()
+        };
+        let validator = opts.external_validator.clone();
+        let validator_args = args.clone();
+        match tokio::task::spawn_blocking(move || {
+            std::process::Command::new(validator)
+                .args(validator_args)
+                .output()
+        })
+        .await
+        {
+            Ok(Ok(output)) => {
+                run.exit_code = output.status.code();
+                run.stdout = String::from_utf8_lossy(&output.stdout).to_string();
+                run.stderr = String::from_utf8_lossy(&output.stderr).to_string();
+            }
+            Ok(Err(error)) => {
+                run.error = error.to_string();
+            }
+            Err(error) => {
+                run.error = format!("validator task failed: {error}");
+            }
+        }
+        let messages = external_validator_messages(&run);
+        let had_messages = !messages.is_empty();
+        let row = messages
+            .iter()
+            .find_map(|message| {
+                Regex::new(r"\brows?\s*:\s*(\d+)")
+                    .ok()
+                    .and_then(|regex| regex.captures(message))
+                    .and_then(|captures| captures.get(1))
+                    .and_then(|match_| match_.as_str().parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        for message in messages {
+            report.issues.push(external_validator_issue(&message, row));
+        }
+        if !run.error.is_empty() {
+            report.issues.push(ValidationIssue {
+                level: "error".into(),
+                code: "external_validator_unavailable".into(),
+                row: 0,
+                column: "external_validator".into(),
+                message: format!(
+                    "{} validator '{}' could not be executed: {}",
+                    phase,
+                    opts.external_validator.display(),
+                    run.error
+                ),
+            });
+        } else if run.exit_code != Some(0) && !had_messages {
+            report.issues.push(ValidationIssue {
+                level: "error".into(),
+                code: "external_validator_failure".into(),
+                row: 0,
+                column: "external_validator".into(),
+                message: format!(
+                    "{} validator exited with status {:?} without a parseable diagnostic",
+                    phase, run.exit_code
+                ),
+            });
+        }
+        report.runs.push(run);
+    }
+
+    report.passed = report
+        .runs
+        .iter()
+        .all(|run| run.exit_code == Some(0) && run.error.is_empty())
+        && report.issues.iter().all(|issue| issue.level != "error");
+    report
+}
+
 fn validation_cycle(cycle: usize, issues: &[ValidationIssue]) -> AgentValidationCycle {
+    validation_cycle_with_external(
+        cycle,
+        issues,
+        &ExternalValidationReport {
+            passed: true,
+            ..Default::default()
+        },
+    )
+}
+
+fn validation_cycle_with_external(
+    cycle: usize,
+    issues: &[ValidationIssue],
+    external: &ExternalValidationReport,
+) -> AgentValidationCycle {
     let mut error_counts = BTreeMap::new();
     let mut representatives = Vec::new();
     for issue in issues {
@@ -10821,6 +11046,8 @@ fn validation_cycle(cycle: usize, issues: &[ValidationIssue]) -> AgentValidation
         validation_warnings: issues.iter().filter(|i| i.level == "warning").count(),
         error_counts,
         representative_messages: representatives,
+        external_validator_passed: external.passed,
+        external_validator_runs: external.runs.clone(),
     }
 }
 
@@ -11274,7 +11501,7 @@ async fn run_one_scientific_agent(
     // before asking the model to reason. The first agent turn therefore sees
     // the actual unresolved scientific tasks instead of inventing a parallel
     // replacement for already-working row structure.
-    let baseline = compile_workspace_with_trusted_partial_sdrf(
+    let mut baseline = compile_workspace_with_trusted_partial_sdrf(
         &evidence,
         &state,
         &explicit_mappings,
@@ -11291,9 +11518,15 @@ async fn run_one_scientific_agent(
         records: baseline.adjudications.clone(),
     });
     write_sdrf(&draft_path, &baseline.headers, &baseline.rows)?;
+    let baseline_external = run_external_validation(opts, &draft_path).await;
+    baseline.issues.extend(baseline_external.issues.clone());
+    fs::write(
+        workspace_dir.join("external_validation.turn00.json"),
+        serde_json::to_string_pretty(&baseline_external)?,
+    )?;
     write_validation_review(&review_path, &baseline.issues)?;
     trace.validator_cycles_completed = 1;
-    let baseline_cycle = validation_cycle(1, &baseline.issues);
+    let baseline_cycle = validation_cycle_with_external(1, &baseline.issues, &baseline_external);
     let baseline_errors = baseline_cycle.validation_errors;
     trace.validation_history.push(baseline_cycle);
     refresh_scientific_tasks(&evidence, &mut state, &baseline.issues);
@@ -11939,7 +12172,7 @@ async fn run_one_scientific_agent(
                         continue;
                     }
 
-                    let compiled_now = compile_workspace_with_trusted_partial_sdrf(
+                    let mut compiled_now = compile_workspace_with_trusted_partial_sdrf(
                         &evidence,
                         &state,
                         &explicit_mappings,
@@ -11998,7 +12231,6 @@ async fn run_one_scientific_agent(
                                 ),
                             );
                             let adjudications = compiled_now.adjudications.clone();
-                            compiled = Some(compiled_now);
                             fs::write(
                                 workspace_dir.join("state.json"),
                                 serde_json::to_string_pretty(&state)?,
@@ -12023,7 +12255,6 @@ async fn run_one_scientific_agent(
                         .is_some_and(|previous| previous == compiled_now.fingerprint.as_str())
                     {
                         let adjudications = compiled_now.adjudications.clone();
-                        compiled = Some(compiled_now);
                         push_harness_feedback(
                             &mut trace.harness_feedback,
                             &mut pending_harness_feedback,
@@ -12057,10 +12288,19 @@ async fn run_one_scientific_agent(
 
                     last_compile_fingerprint = Some(compiled_now.fingerprint.clone());
                     write_sdrf(&draft_path, &compiled_now.headers, &compiled_now.rows)?;
+                    let external = run_external_validation(opts, &draft_path).await;
+                    compiled_now.issues.extend(external.issues.clone());
+                    fs::write(
+                        workspace_dir.join(format!("external_validation.turn{turn:02}.json")),
+                        serde_json::to_string_pretty(&external)?,
+                    )?;
                     write_validation_review(&review_path, &compiled_now.issues)?;
                     trace.validator_cycles_completed += 1;
-                    let cycle =
-                        validation_cycle(trace.validator_cycles_completed, &compiled_now.issues);
+                    let cycle = validation_cycle_with_external(
+                        trace.validator_cycles_completed,
+                        &compiled_now.issues,
+                        &external,
+                    );
                     let errors = cycle.validation_errors;
                     trace.validation_history.push(cycle);
                     fs::write(
@@ -12167,7 +12407,7 @@ async fn run_one_scientific_agent(
         "branches": state.branches.clone(),
         "scientific_observations": state.claims.clone(),
         "observation_adjudications": final_adjudications.clone(),
-        // Backward-compatible aliases for existing audit tooling. v1.4.5 model
+        // Backward-compatible aliases for existing audit tooling. v1.4.6 model
         // commands and prompts use observation terminology exclusively.
         "claims": state.claims.clone(),
         "claim_adjudications": final_adjudications,
@@ -12234,7 +12474,7 @@ pub async fn run_scientific_sdrf_agent(
     }
     if !requested_mode.trim().is_empty() {
         bail!(
-            "unsupported PRIDE_SCP_SCIENTIFIC_AGENT_MODE='{}'; expected '{}', '{}', '{}', '{}', '{}', '{}', or '{}' or unset for the v1.4.5 workspace agent",
+            "unsupported PRIDE_SCP_SCIENTIFIC_AGENT_MODE='{}'; expected '{}', '{}', '{}', '{}', '{}', '{}', or '{}' or unset for the v1.4.6 workspace agent",
             requested_mode,
             SCIENTIFIC_AGENT_FACTOR_ROW_ROLE_HARDENED_MODE,
             SCIENTIFIC_AGENT_FACTOR_SEMANTIC_FIDELITY_HARDENED_MODE,
@@ -13867,6 +14107,8 @@ mod tests {
             max_agent_turns: 4,
             max_tool_actions: 4,
             max_validator_cycles: 1,
+            external_validator: PathBuf::from("parse_sdrf"),
+            external_validator_template: "single-cell".into(),
             force: false,
             progress: false,
         };
@@ -17168,6 +17410,41 @@ mod tests {
         assert_eq!(cycle.validation_errors, 15);
         assert_eq!(cycle.error_counts["single_cell_isolation_unresolved"], 15);
         assert!(cycle.representative_messages.len() <= 12);
+    }
+
+    #[test]
+    fn external_validator_errors_route_to_safe_scientific_fields() {
+        let issue = external_validator_issue(
+            "ERROR: Column 'comment[cleavage agent details]' contains 'not available' values",
+            0,
+        );
+        assert_eq!(issue.code, "external_validator_cleavage_agent_details");
+        assert_eq!(issue.column, "comment[cleavage agent details]");
+        assert_eq!(issue.level, "error");
+
+        let structural = external_validator_issue(
+            "ERROR: Column 'characteristics[biological replicate]' contains 'not available' values",
+            0,
+        );
+        assert_eq!(structural.code, "external_validator_biological_replicate");
+        assert_eq!(structural.column, "biological_replicate");
+        assert!(concept_for_repair_field("biological_replicate").is_none());
+    }
+
+    #[test]
+    fn external_validation_cycle_is_not_locally_valid_when_external_gate_fails() {
+        let external = ExternalValidationReport {
+            passed: false,
+            issues: vec![external_validator_issue(
+                "ERROR: Column 'comment[instrument]' contains 'not available' values",
+                0,
+            )],
+            ..Default::default()
+        };
+        let cycle = validation_cycle_with_external(2, &external.issues, &external);
+        assert_eq!(cycle.validation_errors, 1);
+        assert!(!cycle.external_validator_passed);
+        assert_eq!(cycle.external_validator_runs.len(), 0);
     }
 
     #[test]
