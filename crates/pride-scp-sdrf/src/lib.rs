@@ -11017,12 +11017,7 @@ fn draft_rows_with_explicit_mappings(
         set(
             &mut row,
             "characteristics[biological replicate]",
-            if one_per_file
-                && matches!(
-                    effective_role,
-                    RawFileRole::SingleCell | RawFileRole::FewCell(_) | RawFileRole::Unknown
-                )
-            {
+            if one_per_file {
                 "1".to_string()
             } else {
                 "not applicable".to_string()
@@ -18925,6 +18920,7 @@ mod tests {
         assert_eq!(rows[1][idx(SC_SAMPLE_TYPE)], "not available");
         assert_eq!(rows[1][idx(SC_CELLS_PER_WELL)], "40");
         assert_eq!(rows[1][idx(SC_CELL_IDENTIFIER)], "not applicable");
+        assert_eq!(rows[2][idx("characteristics[biological replicate]")], "1");
         assert_eq!(rows[2][idx(SC_SAMPLE_TYPE)], "empty");
         assert_eq!(rows[2][idx(SC_ISOLATION_METHOD)], "not applicable");
         assert_eq!(rows[2][idx("characteristics[cell type]")], "not applicable");
