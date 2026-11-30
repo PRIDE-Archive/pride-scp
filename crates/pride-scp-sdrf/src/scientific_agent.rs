@@ -1006,6 +1006,8 @@ fn scientific_concept_types() -> Vec<&'static str> {
         "cell_line",
         "cell_identifier",
         "biological_replicate",
+        "technical_replicate",
+        "fraction_identifier",
         "dissociation_method",
         "sample_type",
         "isolation_method",
@@ -1043,6 +1045,39 @@ fn concept_to_sdrf_field(concept: &str) -> Option<&'static str> {
         | "control_role"
         | "biological_condition" => None,
         _ => None,
+    }
+}
+
+fn concept_to_row_field(concept: &str) -> Option<&'static str> {
+    match concept {
+        "biological_replicate" => Some("biological_replicate"),
+        "technical_replicate" => Some("technical_replicate"),
+        "fraction_identifier" => Some("fraction_identifier"),
+        "cell_identifier" => Some("cell_identifier"),
+        _ => None,
+    }
+}
+
+fn canonical_row_scoped_claim_value(
+    evidence: &DatasetEvidence,
+    state: &ScientificWorkspaceState,
+    claim: &ScientificClaim,
+) -> Option<String> {
+    let value = claim.value.trim();
+    if value.is_empty() || canonical_reserved_alias(value).is_some() {
+        return None;
+    }
+    match claim.concept_type.as_str() {
+        "biological_replicate" | "technical_replicate" | "fraction_identifier" => {
+            (value.chars().all(|ch| ch.is_ascii_digit()) && value != "0").then(|| value.to_string())
+        }
+        "cell_identifier" => {
+            let valid = value
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'));
+            valid.then(|| value.to_string())
+        }
+        _ => canonical_workspace_claim_value(evidence, state, claim).map(|(value, _)| value),
     }
 }
 
@@ -1223,6 +1258,10 @@ fn concept_for_repair_field(field: &str) -> Option<&'static str> {
         "instrument" => Some("instrument"),
         "cleavage_agent_details" => Some("cleavage_agent"),
         "individual" => Some("individual"),
+        "biological_replicate" => Some("biological_replicate"),
+        "technical_replicate" => Some("technical_replicate"),
+        "fraction_identifier" => Some("fraction_identifier"),
+        "cell_identifier" => Some("cell_identifier"),
         _ => None,
     }
 }
@@ -1293,6 +1332,14 @@ fn task_relevance_score(field: &str, item: &EvidenceItem) -> usize {
         ],
         "cell_line" => &["cell line", "hela", "mcf-7", "mcf7", "pd x", "xenograft"],
         "biological_replicate" => &["biological replicate", "replicate", "replicates"],
+        "technical_replicate" => &[
+            "technical replicate",
+            "technical replicates",
+            "run",
+            "injection",
+        ],
+        "fraction_identifier" => &["fraction", "fraction identifier", "f1", "f2"],
+        "cell_identifier" => &["cell identifier", "single cell", "cell", "well", "barcode"],
         "sample_type" => &["sample type", "single cell", "cell", "control"],
         "sample_preparation" => &[
             "sample preparation",
@@ -1396,10 +1443,23 @@ fn build_scientific_tasks(
             .into_iter()
             .filter_map(|task| {
                 let concept_type = concept_for_repair_field(&task.field)?.to_string();
-                let objective = format!(
-                    "Resolve {} from trusted source evidence without guessing; {} current validator error(s)",
-                    task.field, task.error_count
-                );
+                let objective = if matches!(
+                    task.field.as_str(),
+                    "biological_replicate"
+                        | "technical_replicate"
+                        | "fraction_identifier"
+                        | "cell_identifier"
+                ) {
+                    format!(
+                        "Resolve row-scoped {} from trusted source evidence; use an exact linked RAW file or approved biological row selector when available, never broadcast a project-wide value or infer sequential replicate IDs; {} current validator error(s)",
+                        task.field, task.error_count
+                    )
+                } else {
+                    format!(
+                        "Resolve {} from trusted source evidence without guessing; {} current validator error(s)",
+                        task.field, task.error_count
+                    )
+                };
                 Some(ScientificTask {
                     id: format!("task:{}", task.field),
                     concept_type,
@@ -10234,6 +10294,124 @@ fn apply_branch_row_selector_isolation_projection(
     issues
 }
 
+fn apply_branch_row_selector_structural_projection(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+    state: &ScientificWorkspaceState,
+    explicit_mappings: &[ExplicitRowMapping],
+    trusted_partial_mapping_applied: bool,
+) -> Vec<ValidationIssue> {
+    let selector_projection_enabled = state.harness_version == SCIENTIFIC_AGENT_HARNESS_VERSION
+        || state.harness_version == SCIENTIFIC_AGENT_FACTOR_ROW_ROLE_HARDENED_VERSION;
+    if !selector_projection_enabled
+        || (evidence.existing_sdrf_path.is_empty()
+            && explicit_mappings.is_empty()
+            && !trusted_partial_mapping_applied)
+    {
+        return Vec::new();
+    }
+
+    let header_index = headers
+        .iter()
+        .enumerate()
+        .map(|(index, header)| (header.to_ascii_lowercase(), index))
+        .collect::<HashMap<_, _>>();
+    let mut candidates = Vec::new();
+    for branch in &state.branches {
+        if branch.status != "supported" || branch.row_selectors.is_empty() {
+            continue;
+        }
+        let selectors = normalize_row_selectors(
+            evidence,
+            &branch.evidence_refs,
+            branch.row_selectors.clone(),
+        );
+        if selectors.is_empty() {
+            continue;
+        }
+        for claim in state.claims.iter().filter(|claim| {
+            claim.status == "supported"
+                && claim.scope == "branch"
+                && claim.branch_id == branch.id
+                && concept_to_row_field(&claim.concept_type).is_some()
+        }) {
+            let Some(field) = concept_to_row_field(&claim.concept_type) else {
+                continue;
+            };
+            let Some(header) = field_existing_header(field) else {
+                continue;
+            };
+            let Some(value) = canonical_row_scoped_claim_value(evidence, state, claim) else {
+                continue;
+            };
+            candidates.push((
+                branch.id.clone(),
+                selectors.clone(),
+                header.to_ascii_lowercase(),
+                value,
+                claim.evidence_refs.clone(),
+            ));
+        }
+    }
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let mut issues = Vec::new();
+    for (row_idx, row) in rows.iter_mut().enumerate() {
+        for (field, candidates_for_field) in candidates
+            .iter()
+            .filter_map(|candidate| {
+                header_index
+                    .contains_key(candidate.2.as_str())
+                    .then_some(candidate)
+            })
+            .fold(
+                BTreeMap::<String, Vec<_>>::new(),
+                |mut grouped, candidate| {
+                    grouped
+                        .entry(candidate.2.clone())
+                        .or_default()
+                        .push(candidate);
+                    grouped
+                },
+            )
+        {
+            let Some(&field_idx) = header_index.get(&field) else {
+                continue;
+            };
+            if field_idx >= row.len() || !row_value_is_unresolved(&row[field_idx]) {
+                continue;
+            }
+            let matched = candidates_for_field
+                .iter()
+                .filter(|candidate| branch_row_matches_selectors(row, &header_index, &candidate.1))
+                .collect::<Vec<_>>();
+            let distinct_values = matched
+                .iter()
+                .map(|candidate| candidate.3.to_ascii_lowercase())
+                .collect::<BTreeSet<_>>();
+            if matched.is_empty() || distinct_values.len() != 1 {
+                continue;
+            }
+            let candidate = matched[0];
+            row[field_idx] = candidate.3.clone();
+            issues.push(ValidationIssue {
+                level: "warning".into(),
+                code: "scientific_agent_branch_row_selector_structural_projected".into(),
+                row: row_idx + 1,
+                column: field.clone(),
+                message: format!(
+                    "projected source-grounded structural value '{}' from branch selector '{}' using refs {:?}",
+                    candidate.3, candidate.0, candidate.4
+                ),
+            });
+        }
+    }
+    issues
+}
+
 fn consensus_projectable_isolation_for_single_cell_regimes(
     evidence: &DatasetEvidence,
     state: &ScientificWorkspaceState,
@@ -10724,7 +10902,9 @@ fn compile_workspace_with_trusted_partial_sdrf(
                     && claim.scope == "branch"
                     && claim.branch_id == branch.id
             }) {
-                let Some(field) = concept_to_sdrf_field(&claim.concept_type) else {
+                let Some(field) = concept_to_sdrf_field(&claim.concept_type)
+                    .or_else(|| concept_to_row_field(&claim.concept_type))
+                else {
                     continue;
                 };
                 let Some(header) = field_existing_header(field) else {
@@ -10740,6 +10920,12 @@ fn compile_workspace_with_trusted_partial_sdrf(
                         continue;
                     };
                     (value, is_extension)
+                } else if concept_to_row_field(&claim.concept_type).is_some() {
+                    let Some(value) = canonical_row_scoped_claim_value(evidence, state, claim)
+                    else {
+                        continue;
+                    };
+                    (value, false)
                 } else {
                     let Some((value, _)) = canonical_workspace_claim_value(evidence, state, claim)
                     else {
@@ -10780,6 +10966,15 @@ fn compile_workspace_with_trusted_partial_sdrf(
     ));
 
     issues.extend(apply_branch_row_selector_isolation_projection(
+        &headers,
+        &mut rows,
+        evidence,
+        state,
+        explicit_mappings,
+        trusted_partial_mapping_applied,
+    ));
+
+    issues.extend(apply_branch_row_selector_structural_projection(
         &headers,
         &mut rows,
         evidence,
@@ -17427,8 +17622,11 @@ mod tests {
             0,
         );
         assert_eq!(structural.code, "external_validator_biological_replicate");
-        assert_eq!(structural.column, "biological_replicate");
-        assert!(concept_for_repair_field("biological_replicate").is_none());
+        assert_eq!(structural.column, "characteristics[biological replicate]");
+        assert_eq!(
+            concept_for_repair_field("biological_replicate"),
+            Some("biological_replicate")
+        );
     }
 
     #[test]
@@ -19199,11 +19397,43 @@ mod tests {
         for concept in [
             "cell_identifier",
             "biological_replicate",
+            "technical_replicate",
+            "fraction_identifier",
             "dissociation_method",
         ] {
             assert!(concepts.contains(&concept));
             assert_eq!(concept_to_sdrf_field(concept), None);
         }
+    }
+
+    #[test]
+    fn structural_external_validator_errors_create_row_scoped_tasks() {
+        let evidence = evidence_with(Vec::new(), vec!["runA.raw"]);
+        let issues = vec![
+            ValidationIssue {
+                level: "error".into(),
+                code: "external_validator_biological_replicate".into(),
+                row: 1,
+                column: "characteristics[biological replicate]".into(),
+                message: "ERROR: biological replicate requires an actual value".into(),
+            },
+            ValidationIssue {
+                level: "error".into(),
+                code: "external_validator_cell_identifier".into(),
+                row: 1,
+                column: "characteristics[cell identifier]".into(),
+                message: "ERROR: cell identifier requires an actual value".into(),
+            },
+        ];
+        let tasks = build_scientific_tasks(&evidence, &issues);
+        assert!(tasks.iter().any(|task| {
+            task.id == "task:biological_replicate"
+                && task.concept_type == "biological_replicate"
+                && task.objective.contains("row-scoped")
+        }));
+        assert!(tasks.iter().any(|task| {
+            task.id == "task:cell_identifier" && task.concept_type == "cell_identifier"
+        }));
     }
 
     #[test]

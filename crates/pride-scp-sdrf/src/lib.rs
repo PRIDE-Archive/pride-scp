@@ -6367,6 +6367,10 @@ fn repairable_field_for_issue(code: &str) -> Option<&'static str> {
         "external_validator_label" => Some("label"),
         "external_validator_instrument" => Some("instrument"),
         "external_validator_cleavage_agent_details" => Some("cleavage_agent_details"),
+        "external_validator_biological_replicate" => Some("biological_replicate"),
+        "external_validator_technical_replicate" => Some("technical_replicate"),
+        "external_validator_fraction_identifier" => Some("fraction_identifier"),
+        "external_validator_cell_identifier" => Some("cell_identifier"),
         _ => None,
     }
 }
@@ -7701,6 +7705,8 @@ fn field_existing_header(field: &str) -> Option<&'static str> {
         "disease" => Some("characteristics[disease]"),
         "cell_type" => Some("characteristics[cell type]"),
         "sample_type" => Some(SC_SAMPLE_TYPE),
+        "biological_replicate" => Some("characteristics[biological replicate]"),
+        "cell_identifier" => Some(SC_CELL_IDENTIFIER),
         "single_cell_isolation_method" => Some(SC_ISOLATION_METHOD),
         "individual" => Some(SC_INDIVIDUAL),
         "sample_preparation_batch" => Some(SC_PREP_BATCH),
@@ -10869,6 +10875,42 @@ fn draft_rows_from_explicit_mappings(
     ))
 }
 
+fn row_generation_files(raw_files: &[RawFile]) -> Vec<RawFile> {
+    let mut groups: Vec<(String, Vec<&RawFile>)> = Vec::new();
+    for file in raw_files {
+        let key = safe_identifier_from_file(&file.file_name).to_ascii_lowercase();
+        if let Some((_, grouped)) = groups.iter_mut().find(|(group_key, _)| *group_key == key) {
+            grouped.push(file);
+        } else {
+            groups.push((key, vec![file]));
+        }
+    }
+
+    let mut selected = Vec::new();
+    for (_, files) in groups {
+        let raw_files = files
+            .iter()
+            .copied()
+            .filter(|file| file.category.eq_ignore_ascii_case("RAW"))
+            .collect::<Vec<_>>();
+        let candidates = if raw_files.is_empty() {
+            files
+        } else {
+            raw_files
+        };
+        for file in candidates {
+            if !selected.iter().any(|selected_file: &RawFile| {
+                selected_file
+                    .file_name
+                    .eq_ignore_ascii_case(&file.file_name)
+            }) {
+                selected.push(file.clone());
+            }
+        }
+    }
+    selected
+}
+
 fn draft_rows_with_explicit_mappings(
     proposal: &SdrfProposal,
     evidence: &DatasetEvidence,
@@ -10919,7 +10961,8 @@ fn draft_rows_with_explicit_mappings(
     } else {
         "generated_skeleton_unresolved_mapping"
     };
-    for (i, file) in evidence.raw_files.iter().enumerate() {
+    let generation_files = row_generation_files(&evidence.raw_files);
+    for (i, file) in generation_files.iter().enumerate() {
         let mut row = vec!["not available".to_string(); headers.len()];
         let stem = safe_identifier_from_file(&file.file_name);
         let inferred_role = if one_per_file {
@@ -10974,7 +11017,16 @@ fn draft_rows_with_explicit_mappings(
         set(
             &mut row,
             "characteristics[biological replicate]",
-            "not available".to_string(),
+            if one_per_file
+                && matches!(
+                    effective_role,
+                    RawFileRole::SingleCell | RawFileRole::FewCell(_) | RawFileRole::Unknown
+                )
+            {
+                "1".to_string()
+            } else {
+                "not applicable".to_string()
+            },
         );
         set(&mut row, "assay name", assay);
         set(
@@ -14154,6 +14206,49 @@ mod tests {
         assert_eq!(sdrf_annotation_tool_value(), "pride-scp-sdrf v0.5.5");
         let issues = validate_draft(&headers, &rows, &evidence);
         assert!(issues.iter().all(|x| x.level != "error"), "{issues:?}");
+    }
+
+    #[test]
+    fn one_cell_per_file_prefers_raw_over_paired_peak_representation() {
+        let evidence = DatasetEvidence {
+            accession: "PXD999998".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![
+                RawFile {
+                    file_name: "cell_001.mzML".into(),
+                    file_uri: "ftp://x/cell_001.mzML".into(),
+                    category: "PEAK".into(),
+                },
+                RawFile {
+                    file_name: "cell_001.raw".into(),
+                    file_uri: "ftp://x/cell_001.raw".into(),
+                    category: "RAW".into(),
+                },
+            ],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let proposal = SdrfProposal {
+            relation_mode: "one_cell_per_data_file".into(),
+            ..Default::default()
+        };
+        let (headers, rows, _) = draft_rows(&proposal, &evidence).unwrap();
+        let data_idx = headers
+            .iter()
+            .position(|header| header == "comment[data file]")
+            .unwrap();
+        let replicate_idx = headers
+            .iter()
+            .position(|header| header == "characteristics[biological replicate]")
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][data_idx], "cell_001.raw");
+        assert_eq!(rows[0][replicate_idx], "1");
     }
 
     #[test]
