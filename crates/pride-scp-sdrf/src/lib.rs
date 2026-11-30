@@ -10077,21 +10077,40 @@ fn enrich_existing_sdrf_rows(
             .map(serialized_cleavage_agent_values)
             .unwrap_or_default();
         if !cleavage_values.is_empty() {
-            let mut cleavage_index = 0;
-            for (header_index, header) in headers.iter().enumerate() {
-                if header != "comment[cleavage agent details]"
-                    || cleavage_index >= cleavage_values.len()
-                {
-                    continue;
+            let cleavage_columns = headers
+                .iter()
+                .enumerate()
+                .filter_map(|(index, header)| {
+                    (header == "comment[cleavage agent details]").then_some(index)
+                })
+                .collect::<Vec<_>>();
+            if cleavage_values.len() == 1 {
+                // Deposited SDRFs occasionally contain duplicate cleavage columns even
+                // though the evidence supports one uniform enzyme. Repeat that single
+                // source-backed value rather than leaving later duplicate columns as
+                // `not available`.
+                for header_index in cleavage_columns {
+                    if row
+                        .get(header_index)
+                        .map(|value| is_missing_cell_value(value))
+                        .unwrap_or(true)
+                    {
+                        row[header_index] = cleavage_values[0].clone();
+                    }
                 }
-                if row
-                    .get(header_index)
-                    .map(|value| is_missing_cell_value(value))
-                    .unwrap_or(true)
-                {
-                    row[header_index] = cleavage_values[cleavage_index].clone();
+            } else {
+                for (cleavage_index, header_index) in cleavage_columns.into_iter().enumerate() {
+                    let Some(value) = cleavage_values.get(cleavage_index) else {
+                        break;
+                    };
+                    if row
+                        .get(header_index)
+                        .map(|cell| is_missing_cell_value(cell))
+                        .unwrap_or(true)
+                    {
+                        row[header_index] = value.clone();
+                    }
                 }
-                cleavage_index += 1;
             }
         }
         if identity_skeleton || uniformly_missing_scaffold_fields.contains("instrument") {
@@ -16914,6 +16933,66 @@ mod tests {
         assert_eq!(
             cleavage,
             vec!["NT=Lys-C;AC=MS:1001309", "NT=Trypsin;AC=MS:1001251"]
+        );
+    }
+
+    #[test]
+    fn uniform_cleavage_evidence_populates_all_duplicate_sdrf_columns() {
+        let items = vec![EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "manuscript:methods.txt:window=1".into(),
+            text: "Proteins were digested with trypsin.".into(),
+        }];
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&items, &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold
+                .values
+                .get("cleavage_agent_details")
+                .map(String::as_str),
+            Some("trypsin")
+        );
+
+        let evidence = DatasetEvidence {
+            accession: "PXD000002".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: scaffold,
+            evidence: items,
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let proposal = SdrfProposal {
+            cleavage_agent_details: "not available".into(),
+            ..Default::default()
+        };
+        let headers = vec![
+            "source name".into(),
+            "comment[data file]".into(),
+            "comment[cleavage agent details]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
+        let rows = vec![vec![
+            "sample_1".into(),
+            "sample_1.raw".into(),
+            "not available".into(),
+            "not available".into(),
+        ]];
+        let (headers, rows, _) =
+            enrich_existing_sdrf_rows(&proposal, &evidence, headers, rows, false).unwrap();
+        let cleavage = headers
+            .iter()
+            .enumerate()
+            .filter(|(_, header)| *header == "comment[cleavage agent details]")
+            .map(|(index, _)| rows[0][index].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            cleavage,
+            vec!["NT=Trypsin;AC=MS:1001251", "NT=Trypsin;AC=MS:1001251"]
         );
     }
 
