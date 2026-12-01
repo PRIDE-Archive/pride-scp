@@ -2384,6 +2384,47 @@ fn manuscript_keyword_windows(text: &str, max_windows: usize) -> Vec<String> {
     out
 }
 
+fn manuscript_keyword_windows_for_accession(
+    text: &str,
+    accession: &str,
+    max_windows: usize,
+) -> Vec<String> {
+    if accession.trim().is_empty() || max_windows == 0 {
+        return manuscript_keyword_windows(text, max_windows);
+    }
+    let mut focused = Vec::new();
+    for (match_start, matched) in text.match_indices(accession) {
+        let start = text[..match_start]
+            .char_indices()
+            .rev()
+            .nth(650)
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+        let end = text[match_start + matched.len()..]
+            .char_indices()
+            .nth(1150)
+            .map(|(index, _)| match_start + matched.len() + index)
+            .unwrap_or(text.len());
+        let window = text[start..end]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(1800)
+            .collect::<String>();
+        if !window.is_empty() && !focused.contains(&window) {
+            focused.push(window);
+        }
+        if focused.len() >= max_windows.min(2) {
+            break;
+        }
+    }
+    focused.extend(manuscript_keyword_windows(text, max_windows));
+    focused.dedup();
+    focused.truncate(max_windows);
+    focused
+}
+
 fn publication_paths_for_accession(manifest: &Path, accession: &str) -> Result<Vec<PathBuf>> {
     if !manifest.is_file() {
         return Ok(Vec::new());
@@ -5285,7 +5326,7 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         match read_manuscript_for_keyword_scan(&path) {
             Ok(text) => {
                 manuscript_sources.push(path.display().to_string());
-                for (i, window) in manuscript_keyword_windows(&text, 24)
+                for (i, window) in manuscript_keyword_windows_for_accession(&text, accession, 24)
                     .into_iter()
                     .enumerate()
                 {
@@ -18749,6 +18790,15 @@ mod tests {
         assert!(windows
             .iter()
             .any(|w| w.to_ascii_lowercase().contains("individually transferred")));
+    }
+
+    #[test]
+    fn accession_focused_manuscript_window_preserves_dataset_branch_mapping() {
+        let text = "Methods describe many experiments. The dataset identifier PXD064501 was used for the FACS dataset (dataset2), while PXD064518 was used for the analytical dataset with manual isolation.";
+        let windows = manuscript_keyword_windows_for_accession(text, "PXD064501", 1);
+        assert_eq!(windows.len(), 1);
+        assert!(windows[0].contains("PXD064501"));
+        assert!(windows[0].contains("FACS dataset"));
     }
 
     #[test]
