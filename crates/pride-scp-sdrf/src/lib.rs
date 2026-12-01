@@ -4634,6 +4634,74 @@ fn structured_project_acquisition(evidence: &[EvidenceItem]) -> Option<(String, 
         .map(|(kind, refs)| (kind.to_string(), refs))
 }
 
+/// PRIDE's structured quantification method is safer than free-text plex
+/// descriptions for the SDRF label field. Keep this deliberately narrow: a
+/// single unambiguous TMT declaration becomes the controlled PRIDE term, while
+/// mixed or unsupported quantification methods remain unresolved.
+fn structured_project_label(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    let mut labels = BTreeMap::<String, Vec<String>>::new();
+    for item in evidence {
+        if item.source_kind != "pride_project" {
+            continue;
+        }
+        let source_label = item.source_label.to_ascii_lowercase();
+        if !(source_label.contains("quantificationmethods[") && source_label.ends_with(".name")) {
+            continue;
+        }
+        let value = item.text.trim();
+        let canonical = if value.eq_ignore_ascii_case("tmt") {
+            "NT=TMT;AC=PRIDE:0000314"
+        } else {
+            continue;
+        };
+        labels
+            .entry(canonical.to_string())
+            .or_default()
+            .push(item.id.clone());
+    }
+    if labels.len() != 1 {
+        return None;
+    }
+    let (value, mut refs) = labels.into_iter().next()?;
+    refs.sort();
+    refs.dedup();
+    Some((value, refs))
+}
+
+/// A single-cell TMT batch is explicitly described as one LC-MS run. This
+/// supports the numeric SDRF defaults for fraction and technical replicate,
+/// but only when the evidence itself names single-cell batches and their shared
+/// LC-MS run. It does not infer biological replicates or cell identities.
+fn structured_single_cell_run_metadata(
+    evidence: &[EvidenceItem],
+    design: &StudyDesignScaffold,
+) -> Option<(String, Vec<String>)> {
+    if design.relation_mode_hint != "multiplexed_cells_per_data_file" {
+        return None;
+    }
+    let refs = evidence
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.source_kind.as_str(),
+                "manuscript_text" | "manuscript_fulltext" | "agent_read_context"
+            )
+        })
+        .filter(|item| {
+            let text = item.text.to_ascii_lowercase();
+            text.contains("single-cell")
+                && text.contains("tmt")
+                && text.contains("same lc")
+                && text.contains("run")
+        })
+        .map(|item| item.id.clone())
+        .collect::<Vec<_>>();
+    if refs.is_empty() {
+        return None;
+    }
+    Some(("1".into(), refs))
+}
+
 fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
     if let Some(structured) = structured_project_acquisition(evidence) {
         return Some(structured);
@@ -4710,6 +4778,16 @@ fn infer_deterministic_metadata_scaffold(
         structured_project_value(evidence, &["instrument.name", "instruments", "instrument"])
     {
         metadata_scaffold_insert(&mut out, "instrument", value, refs);
+    }
+
+    if design.relation_mode_hint == "multiplexed_cells_per_data_file" {
+        if let Some((value, refs)) = structured_project_label(evidence) {
+            metadata_scaffold_insert(&mut out, "label", value, refs);
+        }
+        if let Some((value, refs)) = structured_single_cell_run_metadata(evidence, design) {
+            metadata_scaffold_insert(&mut out, "fraction_identifier", value.clone(), refs.clone());
+            metadata_scaffold_insert(&mut out, "technical_replicate", value, refs);
+        }
     }
 
     let label_free_refs = refs_for_predicate(evidence, "label", |hay| {
@@ -9100,9 +9178,11 @@ fn apply_deterministic_metadata_scaffold(
     }
 
     if let Some(label) = evidence.metadata_scaffold.values.get("label") {
-        if (obviously_invalid_field_value("label", &proposal.label)
-            || canonical_reserved_alias(&proposal.label) == Some("not available"))
-            && concrete_table_value(label)
+        let label_is_unresolved = obviously_invalid_field_value("label", &proposal.label)
+            || canonical_reserved_alias(&proposal.label) == Some("not available");
+        let label_is_unscoped_tmt_description = proposal.label.to_ascii_lowercase().contains("tmt")
+            && proposal.label.trim() != label.trim();
+        if (label_is_unresolved || label_is_unscoped_tmt_description) && concrete_table_value(label)
         {
             proposal.label = label.clone();
             if let Some(refs) = evidence.metadata_scaffold.evidence_refs.get("label") {
@@ -9195,6 +9275,22 @@ fn apply_deterministic_metadata_scaffold(
     apply_metadata_scaffold_field_with_arbitration(
         "single_cell_isolation_method",
         &mut proposal.single_cell_isolation_method,
+        &evidence.metadata_scaffold,
+        &mut proposal.evidence_refs,
+        assessment,
+        &mut issues,
+    );
+    apply_metadata_scaffold_field_with_arbitration(
+        "fraction_identifier",
+        &mut proposal.fraction_identifier,
+        &evidence.metadata_scaffold,
+        &mut proposal.evidence_refs,
+        assessment,
+        &mut issues,
+    );
+    apply_metadata_scaffold_field_with_arbitration(
+        "technical_replicate",
+        &mut proposal.technical_replicate,
         &evidence.metadata_scaffold,
         &mut proposal.evidence_refs,
         assessment,
@@ -21773,6 +21869,89 @@ mod v18_generalization_tests {
             infer_acquisition_method_repair(&with_text).unwrap().0,
             "Data-independent acquisition"
         );
+    }
+
+    #[test]
+    fn structured_tmt_metadata_repairs_label_and_run_fields() {
+        let evidence_items = vec![
+            item(
+                "E1",
+                "pride_project",
+                "project:quantificationMethods[0].name",
+                "TMT",
+            ),
+            item(
+                "E2",
+                "manuscript_text",
+                "methods",
+                "Each single-cell TMT batch contains cells processed and analyzed together in the same LC-MS run.",
+            ),
+        ];
+        let design = StudyDesignScaffold {
+            relation_mode_hint: "multiplexed_cells_per_data_file".into(),
+            ..Default::default()
+        };
+        let scaffold = infer_deterministic_metadata_scaffold(&evidence_items, &design);
+        assert_eq!(
+            scaffold.values.get("label").map(String::as_str),
+            Some("NT=TMT;AC=PRIDE:0000314")
+        );
+        assert_eq!(
+            scaffold
+                .values
+                .get("fraction_identifier")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            scaffold
+                .values
+                .get("technical_replicate")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            scaffold.evidence_refs.get("label"),
+            Some(&vec!["E1".to_string()])
+        );
+
+        let mut evidence = evidence_with(scaffold);
+        evidence.study_design = design;
+        evidence.evidence = evidence_items;
+        let mut proposal = SdrfProposal {
+            label: "TMT 10-plex".into(),
+            fraction_identifier: "not available".into(),
+            technical_replicate: "not available".into(),
+            ..Default::default()
+        };
+        apply_deterministic_metadata_scaffold(&mut proposal, &evidence, None);
+        assert_eq!(proposal.label, "NT=TMT;AC=PRIDE:0000314");
+        assert_eq!(proposal.fraction_identifier, "1");
+        assert_eq!(proposal.technical_replicate, "1");
+        assert_eq!(
+            proposal.evidence_refs.get("fraction_identifier"),
+            Some(&vec!["E2".to_string()])
+        );
+    }
+
+    #[test]
+    fn structured_tmt_metadata_does_not_fill_nonmultiplexed_runs() {
+        let evidence = vec![item(
+            "E1",
+            "pride_project",
+            "project:quantificationMethods[0].name",
+            "TMT",
+        )];
+        let scaffold = infer_deterministic_metadata_scaffold(
+            &evidence,
+            &StudyDesignScaffold {
+                relation_mode_hint: "one_cell_per_data_file".into(),
+                ..Default::default()
+            },
+        );
+        assert!(!scaffold.values.contains_key("label"));
+        assert!(!scaffold.values.contains_key("fraction_identifier"));
+        assert!(!scaffold.values.contains_key("technical_replicate"));
     }
 
     #[test]
