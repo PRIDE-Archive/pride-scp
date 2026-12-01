@@ -2425,6 +2425,62 @@ fn manuscript_keyword_windows_for_accession(
     focused
 }
 
+/// Extract compact windows from a publication table whose header explicitly
+/// links cell identifiers to TMT batch identifiers. This preserves the full
+/// batch linkage for the scientific agent even when the table has no prose
+/// keywords for the generic manuscript scanner to center on. It deliberately
+/// does not infer reporter-channel positions within a batch.
+fn structured_publication_table_windows(text: &str) -> Vec<String> {
+    let mut header_found = false;
+    let mut by_batch = BTreeMap::<String, Vec<String>>::new();
+    for line in text.lines() {
+        let columns = line.split('\t').map(str::trim).collect::<Vec<_>>();
+        if !header_found {
+            if columns.len() >= 2
+                && columns[0].eq_ignore_ascii_case("cell_id")
+                && columns[1].eq_ignore_ascii_case("tmt")
+            {
+                header_found = true;
+            }
+            continue;
+        }
+        if columns.len() < 2 {
+            continue;
+        }
+        let cell = columns[0];
+        let batch = columns[1];
+        if cell.is_empty() || batch.is_empty() {
+            continue;
+        }
+        by_batch
+            .entry(batch.to_string())
+            .or_default()
+            .push(cell.to_string());
+    }
+    if by_batch.is_empty() {
+        return Vec::new();
+    }
+
+    let total_rows: usize = by_batch.values().map(Vec::len).sum();
+    let mut windows = Vec::new();
+    let mut current = format!(
+        "Structured publication table: Cell_Id to TMT batch; rows={total_rows}; batches={}. ",
+        by_batch.len()
+    );
+    for (batch, cells) in by_batch {
+        let entry = format!("{batch}: {}. ", cells.join(", "));
+        if current.len() > 120 && current.len() + entry.len() > 1100 {
+            windows.push(current);
+            current = "Structured publication table continued: ".to_string();
+        }
+        current.push_str(&entry);
+    }
+    if current.len() > "Structured publication table continued: ".len() {
+        windows.push(current);
+    }
+    windows
+}
+
 fn publication_paths_for_accession(manifest: &Path, accession: &str) -> Result<Vec<PathBuf>> {
     if !manifest.is_file() {
         return Ok(Vec::new());
@@ -4906,6 +4962,7 @@ fn infer_study_design_scaffold(
             "carrier proteome",
             "carrier sample",
             "carrier cells",
+            "booster cells",
         ],
     );
     let reference_channel_hints = channel_hints_from_evidence(
@@ -5326,6 +5383,23 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         match read_manuscript_for_keyword_scan(&path) {
             Ok(text) => {
                 manuscript_sources.push(path.display().to_string());
+                for (i, window) in structured_publication_table_windows(&text)
+                    .into_iter()
+                    .enumerate()
+                {
+                    push_evidence(
+                        &mut evidence,
+                        "manuscript_structured_table",
+                        format!(
+                            "manuscript:{accession}:{}:table_window={}",
+                            path.file_name().and_then(|x| x.to_str()).unwrap_or("text"),
+                            i + 1
+                        ),
+                        window,
+                        opts.max_evidence_items,
+                        opts.max_evidence_chars,
+                    );
+                }
                 for (i, window) in manuscript_keyword_windows_for_accession(&text, accession, 24)
                     .into_iter()
                     .enumerate()
@@ -18961,6 +19035,24 @@ mod tests {
             let low = w.to_ascii_lowercase();
             low.contains("manually dissected") && low.contains("tweezers")
         }));
+    }
+
+    #[test]
+    fn structured_publication_table_preserves_cell_to_batch_rows() {
+        let text = "Cell_Id\tTMT\nCELL_B\tTMT_2\nCELL_A\tTMT_1\nCELL_C\tTMT_2\n";
+        let windows = structured_publication_table_windows(text);
+        let joined = windows.join(" ");
+        assert_eq!(windows.len(), 1);
+        assert!(joined.contains("rows=3"));
+        assert!(joined.contains("batches=2"));
+        assert!(joined.contains("TMT_1: CELL_A"));
+        assert!(joined.contains("TMT_2: CELL_B, CELL_C"));
+        assert!(!joined.contains("TMT126"));
+    }
+
+    #[test]
+    fn structured_publication_table_ignores_unrelated_text() {
+        assert!(structured_publication_table_windows("Cell\tBatch\nA\t1\n").is_empty());
     }
 
     #[test]
