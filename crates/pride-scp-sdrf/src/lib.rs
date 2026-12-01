@@ -4149,7 +4149,12 @@ fn isolation_method_in_study_voice_sentence(hay: &str, method: &str) -> bool {
     let needles: &[&str] = match method {
         "FACS" => &["facs", "fluorescence-activated cell sort"],
         "cellenONE" => &["cellenone"],
-        "laser capture microdissection" => &["laser capture", " lcm "],
+        "laser capture microdissection" => &[
+            "laser capture",
+            "laser microdissection",
+            "laser microdissect",
+            " lcm ",
+        ],
         "manual picking" => &["manual", "dissect", "tweezer", "hand-picked"],
         "nanoPOTS" => &["nanopots"],
         "droplet microfluidics" => &["droplet microfluid"],
@@ -4184,6 +4189,7 @@ fn infer_isolation_method_scaffold(evidence: &[EvidenceItem]) -> Option<(String,
                 || hay.contains("cell sorting")
                 || hay.contains("single cell")
                 || hay.contains("single-cell")
+                || (hay.contains("cell") && hay.contains("isolat"))
             {
                 40
             } else {
@@ -4195,8 +4201,11 @@ fn infer_isolation_method_scaffold(evidence: &[EvidenceItem]) -> Option<(String,
             observed.push(("cellenion proteoCHIP", 25));
         }
         if hay.contains("laser capture microdissection")
-            || (hay.contains("laser capture") && hay.contains("cell"))
-            || (hay.contains(" lcm ") && hay.contains("cell"))
+            || ((hay.contains("laser microdissection") || hay.contains("laser microdissect"))
+                && (hay.contains("cell")
+                    || hay.contains("hepatocyte")
+                    || hay.contains("individual")
+                    || hay.contains("single")))
         {
             observed.push(("laser capture microdissection", 25));
         }
@@ -21512,6 +21521,36 @@ mod v18_generalization_tests {
         let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
         assert_eq!(value, "cellenONE");
         assert!(refs.contains(&"E1".to_string()) || refs.contains(&"E2".to_string()));
+    }
+
+    #[test]
+    fn cellenone_agent_context_with_explicit_cell_isolation_is_deterministic() {
+        let evidence = vec![item(
+            "E1",
+            "agent_read_context",
+            "sample_preparation",
+            "HeLa cells isolated and lysed in a 384 well plate using CellenOne.",
+        )];
+
+        let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
+
+        assert_eq!(value, "cellenONE");
+        assert_eq!(refs, vec!["E1"]);
+    }
+
+    #[test]
+    fn laser_microdissection_of_individual_hepatocytes_maps_to_supported_value() {
+        let evidence = vec![item(
+            "E1",
+            "manuscript_text",
+            "methods",
+            "Individual hepatocytes were isolated using laser microdissection.",
+        )];
+
+        let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
+
+        assert_eq!(value, "laser capture microdissection");
+        assert_eq!(refs, vec!["E1"]);
     }
 
     #[test]

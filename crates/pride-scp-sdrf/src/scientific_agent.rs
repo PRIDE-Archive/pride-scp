@@ -1401,6 +1401,28 @@ fn task_evidence_candidates(evidence: &DatasetEvidence, field: &str, limit: usiz
     ranked.into_iter().take(limit).map(|(_, id)| id).collect()
 }
 
+fn study_structure_task_required(evidence: &DatasetEvidence, errors: &[ValidationIssue]) -> bool {
+    let relation_is_assertive = matches!(
+        (
+            evidence.study_design.relation_mode_hint.trim(),
+            evidence.study_design.relation_confidence.trim(),
+        ),
+        (
+            "one_cell_per_data_file" | "multiplexed_cells_per_data_file",
+            "high" | "medium",
+        )
+    );
+    if !relation_is_assertive {
+        return true;
+    }
+
+    // A deterministic cardinality hint is not enough when row roles still
+    // need conceptual resolution. Keep the structure gate for that case.
+    errors
+        .iter()
+        .any(|issue| issue.code == "scientific_agent_raw_file_role_unresolved")
+}
+
 fn build_scientific_tasks(
     evidence: &DatasetEvidence,
     issues: &[ValidationIssue],
@@ -1411,7 +1433,7 @@ fn build_scientific_tasks(
         .cloned()
         .collect::<Vec<_>>();
     let mut tasks = Vec::new();
-    if !errors.is_empty() {
+    if !errors.is_empty() && study_structure_task_required(evidence, &errors) {
         tasks.push(ScientificTask {
             id: "task:study_structure".into(),
             concept_type: "study_structure".into(),
@@ -1764,12 +1786,13 @@ fn active_task_is_study_structure(state: &ScientificWorkspaceState) -> bool {
 }
 
 fn ensure_active_task(state: &mut ScientificWorkspaceState) {
-    // Study structure is a prerequisite for all downstream scientific repair.
-    // If it terminates unresolved (human_review for a true trusted-source conflict,
-    // or evidence_exhausted after repeated non-conflict precommit escalation), do
-    // not rotate into a field task: the conceptual graph has not been established
-    // safely enough for downstream repair to proceed. A later human-resolved or
-    // externally refreshed state can clear this gate and re-enter the task board.
+    // When present, study structure remains a prerequisite for downstream
+    // scientific repair. If it terminates unresolved (human_review for a true
+    // trusted-source conflict, or evidence_exhausted after repeated
+    // non-conflict precommit escalation), do not rotate into a field task: the
+    // conceptual graph has not been established safely enough for downstream
+    // repair to proceed. A later human-resolved or externally refreshed state
+    // can clear this gate and re-enter the task board.
     let study_structure_unresolved_terminal = state.tasks.iter().any(|task| {
         task.sdrf_field == "study_structure"
             && matches!(task.status.as_str(), "human_review" | "evidence_exhausted")
@@ -2083,7 +2106,7 @@ SCIENTIFIC WORKSPACE AGENT CONTRACT (v1.4.6):\n\
 - Never request the same evidence ref twice. Rust records requested refs as read even when multiple refs resolve to the same materialized source window.\n\
 - After a successful read, Rust enters a decision step: do not keep reading by inertia. Commit a supported study/observation edit, search a genuinely different source/query, or use the task-specific escalation command.\n\
 CURRENT COMMAND POLICY: {read_policy}\n\
-- For task:study_structure, preserve the MINIMUM SAFE conceptual branch model first. The first material structure commit is persistence-only and cannot finalize the task. On the next structural decision, inspect the canonical persisted branches and ensure every explicitly supported primary biological population or experimental arm is represented. Exact RAW linkage, row projection, sample/channel mapping, and uncertainty about finer secondary or post-acquisition subgroup granularity do not invalidate a safe primary branch model; record those finer uncertainties as open questions. A later complete edit may finalize immediately; another full evidence cycle is not required merely because a first commit occurred.\n\
+- For task:study_structure, preserve the MINIMUM SAFE conceptual branch model first when Rust creates that task. The first material structure commit is persistence-only and cannot finalize the task. On the next structural decision, inspect the canonical persisted branches and ensure every explicitly supported primary biological population or experimental arm is represented. Exact RAW linkage, row projection, sample/channel mapping, and uncertainty about finer secondary or post-acquisition subgroup granularity do not invalidate a safe primary branch model; record those finer uncertainties as open questions. A later complete edit may finalize immediately; another full evidence cycle is not required merely because a first commit occurred. When deterministic study-design evidence already establishes acquisition cardinality and Rust does not create task:study_structure, work the active field task directly on turn one.\n\
 - FIELD NO-PROGRESS RULE: for validator-backed non-structure tasks, two consecutive material observation edits that leave the deterministic target SDRF field values and validator error signature unchanged terminate that field task fail-closed as evidence_exhausted. Preserve the source-faithful observation; do not keep paraphrasing it to chase a vocabulary match.\n\
 - RELEASE VALIDATION RULE: every candidate is checked by both the internal Rust validator and the configured external parse_sdrf template and OLS validators. Treat external error messages in the validation history as authoritative release blockers. A locally valid candidate is not complete while any external validator run fails.\n\
 - task_id must exactly equal the ACTIVE TASK id. Rust derives task status and chooses when compilation/validation is useful. You do NOT request compile/finish or mark validator-backed tasks resolved.\n\
@@ -2098,7 +2121,7 @@ SCIENTIFIC OBSERVATION -> RUST CANONICALIZATION CONTRACT:\n\
 - Stable observation identity is (concept_type, scope, branch_id). Same evidence-compatible meaning merges. If you intentionally replace a genuinely different prior observation, set supersedes_observed_value exactly to the old observed_value.\n\
 - A branch existing does NOT automatically make every observation branch-scoped. Use project scope only when the trusted source supports one invariant value across all relevant study material and no heterogeneous branch evidence contradicts it. Use branch scope when the method/biology actually differs by branch. Rust masks unsafe project broadcasts whenever heterogeneous branch evidence exists.\n\n\
 STUDY-STRUCTURE CONTRACT:\n\
-- task:study_structure comes first. Establish source-grounded biological/experimental branches, acquisition cardinality, and scope before field repair. Commit supported conceptual structure incrementally: structure_status='continue' persists a safe partial structure and opens another bounded evidence cycle; structure_status='complete' advances when the MINIMUM SAFE conceptual branch model itself is sufficiently captured. A supported primary branch model remains valid even when finer subgroup granularity is unresolved. Conceptual branches may be supported while linked_raw_files remains empty and linkage_status is unresolved; unresolved RAW linkage is NOT a reason to avoid creating or completing the conceptual branch model.\n\
+- When Rust creates task:study_structure, it is the first task. Establish source-grounded biological/experimental branches, acquisition cardinality, and scope before field repair. Commit supported conceptual structure incrementally: structure_status='continue' persists a safe partial structure and opens another bounded evidence cycle; structure_status='complete' advances when the MINIMUM SAFE conceptual branch model itself is sufficiently captured. A supported primary branch model remains valid even when finer subgroup granularity is unresolved. Conceptual branches may be supported while linked_raw_files remains empty and linkage_status is unresolved; unresolved RAW linkage is NOT a reason to avoid creating or completing the conceptual branch model. If deterministic study-design evidence already establishes cardinality and no structure task is present, resolve the active field task directly.\n\
 - Rust enforces a bounded evidence checkpoint for task:study_structure. After six evidence commands since the last material structure edit, another search is blocked. If the final search surfaced unread evidence, one final read may remain available; after that you MUST either commit source-supported structure with edit_study_structure or use typed structural escalation. A material structure_status='continue' edit resets this checkpoint.\n\
 - HARD RULE: a field-level template_gap is NOT structural ambiguity and is NOT a reason for human_review when trusted evidence establishes the conceptual branch. The branch schema intentionally contains no isolation-method field; do not wait for downstream isolation vocabulary or other SDRF field canonicalization before calling edit_study_structure. Rust preserves downstream template gaps separately.\n\
 - linked_raw_files require trusted source evidence explicitly linking exact RAW basenames. Filename words are search hints/contradiction detectors, never biological identity.\n\
@@ -13528,7 +13551,9 @@ mod tests {
             source_label: "stage04_semantic".into(),
             text: "individual single cells were introduced by hydrodynamic injection and processed by on-capillary lysis".into(),
         });
-        let evidence = evidence_with(items, vec!["runA.raw"]);
+        let mut evidence = evidence_with(items, vec!["runA.raw"]);
+        evidence.study_design.relation_mode_hint = "uncertain".into();
+        evidence.study_design.relation_confidence = "low".into();
         let issues = vec![ValidationIssue {
             level: "error".into(),
             code: "single_cell_isolation_unresolved".into(),
@@ -13737,7 +13762,7 @@ mod tests {
 
     #[test]
     fn v141_first_complete_request_persists_then_second_complete_advances() {
-        let evidence = evidence_with(
+        let mut evidence = evidence_with(
             vec![EvidenceItem {
                 id: "E0001".into(),
                 source_kind: "manuscript_semantic_evidence".into(),
@@ -13748,6 +13773,8 @@ mod tests {
             }],
             vec!["runA.raw"],
         );
+        evidence.study_design.relation_mode_hint = "uncertain".into();
+        evidence.study_design.relation_confidence = "low".into();
         let issues = vec![ValidationIssue {
             level: "error".into(),
             code: "single_cell_isolation_unresolved".into(),
@@ -13840,7 +13867,7 @@ mod tests {
 
     #[test]
     fn v141_first_continue_persists_and_enters_review_lock() {
-        let evidence = evidence_with(
+        let mut evidence = evidence_with(
             vec![EvidenceItem {
                 id: "E0001".into(),
                 source_kind: "manuscript_semantic_evidence".into(),
@@ -13849,6 +13876,8 @@ mod tests {
             }],
             vec!["runA.raw"],
         );
+        evidence.study_design.relation_mode_hint = "uncertain".into();
+        evidence.study_design.relation_confidence = "low".into();
         let issues = vec![ValidationIssue {
             level: "error".into(),
             code: "single_cell_isolation_unresolved".into(),
@@ -13913,7 +13942,7 @@ mod tests {
 
     #[test]
     fn v141_second_continue_reopens_bounded_evidence_cycle() {
-        let evidence = evidence_with(
+        let mut evidence = evidence_with(
             vec![EvidenceItem {
                 id: "E0001".into(),
                 source_kind: "manuscript_semantic_evidence".into(),
@@ -13922,6 +13951,8 @@ mod tests {
             }],
             vec!["runA.raw"],
         );
+        evidence.study_design.relation_mode_hint = "uncertain".into();
+        evidence.study_design.relation_confidence = "low".into();
         let issues = vec![ValidationIssue {
             level: "error".into(),
             code: "single_cell_isolation_unresolved".into(),
@@ -14280,7 +14311,7 @@ mod tests {
         assert!(!branch_properties.contains_key("isolation_method"));
         assert!(!branch_properties.contains_key("single_cell_isolation_method"));
 
-        let evidence = evidence_with(
+        let mut evidence = evidence_with(
             vec![EvidenceItem {
                 id: "E0001".into(),
                 source_kind: "manuscript_semantic_evidence".into(),
@@ -14289,6 +14320,8 @@ mod tests {
             }],
             vec!["runA.raw"],
         );
+        evidence.study_design.relation_mode_hint = "uncertain".into();
+        evidence.study_design.relation_confidence = "low".into();
         let issues = vec![ValidationIssue {
             level: "error".into(),
             code: "single_cell_isolation_unresolved".into(),
@@ -19473,6 +19506,82 @@ mod tests {
             assert!(concepts.contains(&concept));
             assert_eq!(concept_to_sdrf_field(concept), None);
         }
+    }
+
+    #[test]
+    fn assertive_relation_routes_field_repairs_on_first_turn() {
+        let evidence = evidence_with(Vec::new(), vec!["runA.raw"]);
+        let issues = vec![
+            ValidationIssue {
+                level: "error".into(),
+                code: "external_validator_cleavage_agent_details".into(),
+                row: 1,
+                column: "comment[cleavage agent details]".into(),
+                message: "ERROR: cleavage agent details requires an actual value".into(),
+            },
+            ValidationIssue {
+                level: "error".into(),
+                code: "external_validator_cleavage_agent_details".into(),
+                row: 2,
+                column: "comment[cleavage agent details]".into(),
+                message: "ERROR: cleavage agent details requires an actual value".into(),
+            },
+            ValidationIssue {
+                level: "error".into(),
+                code: "external_validator_instrument".into(),
+                row: 1,
+                column: "comment[instrument]".into(),
+                message: "ERROR: instrument requires an actual value".into(),
+            },
+        ];
+        let mut state = ScientificWorkspaceState::default();
+        refresh_scientific_tasks(&evidence, &mut state, &issues);
+
+        assert!(!state
+            .tasks
+            .iter()
+            .any(|task| task.id == "task:study_structure"));
+        assert_eq!(state.active_task_id, "task:cleavage_agent_details");
+    }
+
+    #[test]
+    fn uncertain_relation_keeps_structure_task_as_first_turn_gate() {
+        let mut evidence = evidence_with(Vec::new(), vec!["runA.raw"]);
+        evidence.study_design.relation_mode_hint = "uncertain".into();
+        evidence.study_design.relation_confidence = "low".into();
+        let issues = vec![ValidationIssue {
+            level: "error".into(),
+            code: "external_validator_instrument".into(),
+            row: 1,
+            column: "comment[instrument]".into(),
+            message: "ERROR: instrument requires an actual value".into(),
+        }];
+
+        let tasks = build_scientific_tasks(&evidence, &issues);
+
+        assert_eq!(
+            tasks.first().map(|task| task.id.as_str()),
+            Some("task:study_structure")
+        );
+    }
+
+    #[test]
+    fn unresolved_raw_role_keeps_structure_task_with_assertive_relation() {
+        let evidence = evidence_with(Vec::new(), vec!["runA.raw"]);
+        let issues = vec![ValidationIssue {
+            level: "error".into(),
+            code: "scientific_agent_raw_file_role_unresolved".into(),
+            row: 1,
+            column: "comment[data file]".into(),
+            message: "RAW file role is unresolved".into(),
+        }];
+
+        let tasks = build_scientific_tasks(&evidence, &issues);
+
+        assert_eq!(
+            tasks.first().map(|task| task.id.as_str()),
+            Some("task:study_structure")
+        );
     }
 
     #[test]
