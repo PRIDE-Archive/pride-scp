@@ -4668,6 +4668,44 @@ fn structured_project_label(evidence: &[EvidenceItem]) -> Option<(String, Vec<St
     Some((value, refs))
 }
 
+fn structured_project_single_cell_multiplex_refs(evidence: &[EvidenceItem]) -> Vec<String> {
+    let has_tmt_quantification = evidence.iter().any(|item| {
+        item.source_kind == "pride_project"
+            && item
+                .source_label
+                .to_ascii_lowercase()
+                .contains("quantificationmethods[")
+            && item.source_label.to_ascii_lowercase().ends_with(".name")
+            && item.text.trim().eq_ignore_ascii_case("tmt")
+    });
+    if !has_tmt_quantification {
+        return Vec::new();
+    }
+
+    let mut refs = evidence
+        .iter()
+        .filter(|item| item.source_kind == "pride_project")
+        .filter(|item| {
+            let label = item.source_label.to_ascii_lowercase();
+            label.contains("sampleprocessingprotocol") || label.contains("projectdescription")
+        })
+        .filter(|item| {
+            let text = item.text.to_ascii_lowercase();
+            let single_cell = text.contains("single-cell")
+                || text.contains("single cell")
+                || text.contains("single cardiomyocyte")
+                || text.contains("single cardiomyocytes");
+            let tmt = text.contains("tmt") || text.contains("tandem mass tag");
+            single_cell && tmt
+        })
+        .map(|item| item.id.clone())
+        .collect::<Vec<_>>();
+    refs.sort();
+    refs.dedup();
+    refs.truncate(8);
+    refs
+}
+
 /// A single-cell TMT batch is explicitly described as one LC-MS run. This
 /// supports the numeric SDRF defaults for fraction and technical replicate,
 /// but only when the evidence itself names single-cell batches and their shared
@@ -4973,6 +5011,7 @@ fn infer_study_design_scaffold(
     );
     let (linked_isobaric_refs, linked_nonisobaric_refs, _dataset_only_isobaric_refs, plexdia_refs) =
         relation_scope_evidence(evidence);
+    let structured_project_multiplex_refs = structured_project_single_cell_multiplex_refs(evidence);
 
     let mut relation_evidence_refs = Vec::new();
     let (relation_mode_hint, relation_confidence, note) = if !linked_isobaric_refs.is_empty() {
@@ -4981,6 +5020,13 @@ fn infer_study_design_scaffold(
             "multiplexed_cells_per_data_file",
             "high",
             "isobaric reporter/carrier evidence is locally linked to the single-cell branch",
+        )
+    } else if !structured_project_multiplex_refs.is_empty() {
+        relation_evidence_refs.extend(structured_project_multiplex_refs.iter().cloned());
+        (
+            "multiplexed_cells_per_data_file",
+            "high",
+            "structured PRIDE metadata links the single-cell branch to TMT quantification",
         )
     } else if !single_refs.is_empty() && !few_cell_refs.is_empty() {
         relation_evidence_refs.extend(single_refs.iter().cloned());
@@ -21952,6 +21998,28 @@ mod v18_generalization_tests {
         assert!(!scaffold.values.contains_key("label"));
         assert!(!scaffold.values.contains_key("fraction_identifier"));
         assert!(!scaffold.values.contains_key("technical_replicate"));
+    }
+
+    #[test]
+    fn structured_project_single_cell_tmt_establishes_multiplex_relation() {
+        let evidence = vec![
+            item(
+                "E1",
+                "pride_project",
+                "project:quantificationMethods[0].name",
+                "TMT",
+            ),
+            item(
+                "E2",
+                "pride_project",
+                "project:sampleProcessingProtocol",
+                "Single cardiomyocytes were distributed individually and peptides were TMT-labelled.",
+            ),
+        ];
+        let design = infer_study_design_scaffold(&[raw("TMT1.raw", "RAW")], &evidence);
+        assert_eq!(design.relation_mode_hint, "multiplexed_cells_per_data_file");
+        assert_eq!(design.relation_confidence, "high");
+        assert_eq!(design.relation_evidence_refs, vec!["E2".to_string()]);
     }
 
     #[test]
