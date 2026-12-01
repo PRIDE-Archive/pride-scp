@@ -6839,11 +6839,17 @@ fn read_evidence_context(
         };
     }
     let expanded_id = next_agent_evidence_id(evidence);
+    let materialized_text = format!(
+        "Derived from evidence {} at registered source {}.\n\n{}",
+        item.id,
+        path.display(),
+        context
+    );
     evidence.evidence.push(EvidenceItem {
         id: expanded_id.clone(),
         source_kind: "agent_read_context".into(),
         source_label: context_label,
-        text: context,
+        text: materialized_text,
     });
     EvidenceActionResult {
         round: turn,
@@ -13663,6 +13669,7 @@ mod tests {
         assert_eq!(expanded.source_kind, "agent_read_context");
         assert_eq!(expanded.source_label, source_path.display().to_string());
         assert!(expanded.text.contains(phrase));
+        assert!(expanded.text.contains("Derived from evidence E0021"));
         assert!(expanded.text.len() > phrase.len());
         let _ = fs::remove_dir_all(&dir);
     }

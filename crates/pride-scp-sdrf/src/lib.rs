@@ -2179,7 +2179,94 @@ fn add_existing_sdrf_evidence(
             max_chars,
         );
     }
+    add_existing_sdrf_row_mapping_evidence(items, path, &headers, &rows, max_items, max_chars);
     Ok(())
+}
+
+fn add_existing_sdrf_row_mapping_evidence(
+    items: &mut Vec<EvidenceItem>,
+    path: &Path,
+    headers: &[String],
+    rows: &[Vec<String>],
+    max_items: usize,
+    max_chars: usize,
+) {
+    let Some(data_file_idx) = header_first_index(headers, "comment[data file]") else {
+        return;
+    };
+    let fields = [
+        "source name",
+        "characteristics[organism]",
+        "characteristics[organism part]",
+        "characteristics[disease]",
+        "characteristics[cell type]",
+        "characteristics[biological replicate]",
+        SC_SAMPLE_TYPE,
+        SC_ISOLATION_METHOD,
+        SC_CELL_IDENTIFIER,
+        "comment[label]",
+        "comment[fraction identifier]",
+        "comment[technical replicate]",
+    ];
+    let indexes = fields
+        .iter()
+        .filter_map(|field| header_first_index(headers, field).map(|index| (*field, index)))
+        .collect::<Vec<_>>();
+    if indexes.is_empty() {
+        return;
+    }
+
+    let mut chunk = Vec::new();
+    let mut first_row = 0usize;
+    let mut last_row = 0usize;
+    let flush =
+        |items: &mut Vec<EvidenceItem>, chunk: &mut Vec<String>, first: usize, last: usize| {
+            if chunk.is_empty() {
+                return;
+            }
+            push_evidence(
+                items,
+                "existing_sdrf_row_mapping",
+                format!("{}:rows={first}-{last}", path.display()),
+                format!("Existing SDRF row mappings:\n{}", chunk.join("\n")),
+                max_items,
+                max_chars,
+            );
+            chunk.clear();
+        };
+
+    for (row_index, row) in rows.iter().enumerate() {
+        let Some(data_file) = row.get(data_file_idx).map(|value| value.trim()) else {
+            continue;
+        };
+        if data_file.is_empty() {
+            continue;
+        }
+        let mut values = vec![
+            format!("row={}", row_index + 1),
+            format!("data_file={data_file}"),
+        ];
+        for (field, index) in &indexes {
+            let Some(value) = row.get(*index).map(|value| value.trim()) else {
+                continue;
+            };
+            if value.is_empty() {
+                continue;
+            }
+            values.push(format!("{field}={value}"));
+        }
+        let record = values.join("; ");
+        if chunk.is_empty() {
+            first_row = row_index + 1;
+        }
+        if chunk.len() >= 8 || chunk.iter().map(String::len).sum::<usize>() + record.len() > 950 {
+            flush(items, &mut chunk, first_row, last_row);
+            first_row = row_index + 1;
+        }
+        chunk.push(record);
+        last_row = row_index + 1;
+    }
+    flush(items, &mut chunk, first_row, last_row);
 }
 
 fn add_existing_sdrf_acquisition_evidence(
@@ -19250,6 +19337,38 @@ mod tests {
     #[test]
     fn structured_publication_table_ignores_unrelated_text() {
         assert!(structured_publication_table_windows("Cell\tBatch\nA\t1\n").is_empty());
+    }
+
+    #[test]
+    fn existing_sdrf_evidence_preserves_row_to_file_mappings() {
+        let path = std::env::temp_dir().join(format!(
+            "pride_scp_sdrf_existing_rows_{}_{}.tsv",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let text = concat!(
+            "source name\tcharacteristics[organism]\tcharacteristics[cell identifier]\t",
+            "comment[data file]\n",
+            "cell_a\tHomo sapiens\tcell_a\tcell_a.raw\n",
+            "cell_b\tXenopus laevis\tcell_b\tcell_b.raw\n",
+        );
+        std::fs::write(&path, text).unwrap();
+        let (headers, rows) = read_existing_sdrf_table(&path).unwrap();
+        let mut evidence = Vec::new();
+        add_existing_sdrf_evidence(&mut evidence, &path, 32, 20_000).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(evidence.iter().any(|item| {
+            item.source_kind == "existing_sdrf_row_mapping"
+                && item.text.contains("data_file=cell_a.raw")
+                && item.text.contains("characteristics[organism]=Homo sapiens")
+                && item.text.contains("data_file=cell_b.raw")
+        }));
+        assert_eq!(headers.len(), 4);
+        assert_eq!(rows.len(), 2);
     }
 
     #[test]
