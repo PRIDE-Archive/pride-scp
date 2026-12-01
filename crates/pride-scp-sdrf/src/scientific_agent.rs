@@ -1402,6 +1402,16 @@ fn task_evidence_candidates(evidence: &DatasetEvidence, field: &str, limit: usiz
 }
 
 fn study_structure_task_required(evidence: &DatasetEvidence, errors: &[ValidationIssue]) -> bool {
+    // A field task cannot safely create the branch objects required by a
+    // heterogeneous organism claim. Without the structure gate, the model can
+    // correctly report branch-scoped manuscript observations, but normalization
+    // downgrades them because their branch IDs do not exist in the workspace.
+    // Require the conceptual structure pass whenever project evidence names
+    // multiple organisms, even when repository row roles are already known.
+    if evidence_project_values(evidence, "organisms").len() > 1 {
+        return true;
+    }
+
     let relation_is_assertive = matches!(
         (
             evidence.study_design.relation_mode_hint.trim(),
@@ -12878,6 +12888,36 @@ mod tests {
             confidence: "high".into(),
             reason: "test".into(),
         }
+    }
+
+    #[test]
+    fn heterogeneous_project_organisms_require_structure_before_field_repair() {
+        let evidence = evidence_with(
+            vec![
+                EvidenceItem {
+                    id: "E0001".into(),
+                    source_kind: "pride_project".into(),
+                    source_label: "project:organisms[0].name".into(),
+                    text: "Homo sapiens".into(),
+                },
+                EvidenceItem {
+                    id: "E0002".into(),
+                    source_kind: "pride_project".into(),
+                    source_label: "project:organisms[1].name".into(),
+                    text: "Xenopus laevis".into(),
+                },
+            ],
+            vec!["runA.raw"],
+        );
+        let errors = vec![ValidationIssue {
+            level: "error".into(),
+            code: "external_validator_organism".into(),
+            row: 1,
+            column: "characteristics[organism]".into(),
+            message: "organism is unresolved".into(),
+        }];
+
+        assert!(study_structure_task_required(&evidence, &errors));
     }
 
     #[test]
