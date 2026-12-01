@@ -2236,12 +2236,12 @@ fn valid_evidence_refs(evidence: &DatasetEvidence, refs: &[String]) -> Vec<Strin
     let valid = evidence
         .evidence
         .iter()
-        .map(|item| item.id.as_str())
+        .map(|item| item.id.to_ascii_uppercase())
         .collect::<BTreeSet<_>>();
     let mut out = refs
         .iter()
-        .filter(|id| valid.contains(id.as_str()))
-        .cloned()
+        .map(|id| id.trim().to_ascii_uppercase())
+        .filter(|id| valid.contains(id))
         .collect::<Vec<_>>();
     out.sort();
     out.dedup();
@@ -6617,6 +6617,9 @@ fn registered_source_paths(evidence: &DatasetEvidence) -> BTreeSet<String> {
     if !evidence.files_json_path.trim().is_empty() {
         paths.insert(evidence.files_json_path.clone());
     }
+    if !evidence.existing_sdrf_path.trim().is_empty() {
+        paths.insert(evidence.existing_sdrf_path.clone());
+    }
     paths
 }
 
@@ -6627,7 +6630,9 @@ fn registered_source_candidates(evidence: &DatasetEvidence, item: &EvidenceItem)
         paths.push(direct);
     }
     let kind = item.source_kind.to_ascii_lowercase();
-    if kind.contains("manuscript") && !kind.contains("semantic") {
+    if kind.contains("existing_sdrf") && !evidence.existing_sdrf_path.trim().is_empty() {
+        paths.push(PathBuf::from(&evidence.existing_sdrf_path));
+    } else if kind.contains("manuscript") && !kind.contains("semantic") {
         paths.extend(
             evidence
                 .manuscript_sources
@@ -13653,6 +13658,68 @@ mod tests {
         assert_eq!(result.outcome, "context_unavailable");
         assert_eq!(evidence.evidence.len(), 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_evidence_context_opens_existing_sdrf_from_dataset_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "pride-scp-workspace-agent-existing-sdrf-context-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let source_path = dir.join("existing.sdrf.tsv");
+        let phrase = "manual picking of individual cells";
+        fs::write(
+            &source_path,
+            format!("source name\tcomment[data file]\n{phrase}\trunA.raw\n"),
+        )
+        .unwrap();
+
+        let mut evidence = evidence_with(
+            vec![EvidenceItem {
+                id: "E0021".into(),
+                source_kind: "existing_sdrf_structured".into(),
+                source_label: format!("{}:comment[data file]", source_path.display()),
+                text: phrase.into(),
+            }],
+            vec!["runA.raw"],
+        );
+        evidence.existing_sdrf_path = source_path.display().to_string();
+        let mut attempted = BTreeSet::new();
+        let result = read_evidence_context(
+            &mut evidence,
+            "E0021",
+            &["single_cell_isolation_method".into()],
+            "inspect the deposited SDRF row",
+            1,
+            &mut attempted,
+        );
+
+        assert_eq!(result.outcome, "matched");
+        assert_eq!(result.matched_evidence_refs.len(), 1);
+        assert!(evidence
+            .evidence
+            .iter()
+            .any(|item| item.source_kind == "agent_read_context" && item.text.contains(phrase)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn valid_evidence_refs_normalizes_case_and_whitespace() {
+        let evidence = evidence_with(
+            vec![EvidenceItem {
+                id: "E0007".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:title".into(),
+                text: "study".into(),
+            }],
+            vec!["runA.raw"],
+        );
+        assert_eq!(
+            valid_evidence_refs(&evidence, &[" e0007 ".into()]),
+            vec!["E0007"]
+        );
     }
 
     #[test]

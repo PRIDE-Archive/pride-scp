@@ -1019,8 +1019,11 @@ fn relevant_sdrf_metadata_path(path: &str) -> bool {
         "facs",
         "cellenone",
         "nanopots",
+        "sample preparation",
+        "sample_preparation",
         "batch",
         "replicate",
+        "fraction",
         "carrier",
         "reference",
         "channel",
@@ -2112,7 +2115,7 @@ fn add_existing_sdrf_evidence(
     push_evidence(
         items,
         "existing_sdrf_structured",
-        "existing_sdrf:relationship_summary",
+        format!("{}:relationship_summary", path.display()),
         format!(
             "existing SDRF rows={}; unique data files={}; deterministic relation hint={relation}",
             rows.len(),
@@ -2167,7 +2170,7 @@ fn add_existing_sdrf_evidence(
         push_evidence(
             items,
             "existing_sdrf_structured",
-            format!("existing_sdrf:{name}"),
+            format!("{}:{name}", path.display()),
             format!(
                 "{name} values: {}",
                 vals.into_iter().collect::<Vec<_>>().join(" | ")
@@ -2213,7 +2216,7 @@ fn add_existing_sdrf_acquisition_evidence(
             push_evidence(
                 items,
                 "existing_sdrf_row_acquisition",
-                "existing_sdrf:row_acquisition",
+                path.display().to_string(),
                 &chunk,
                 max_items,
                 max_chars,
@@ -2229,7 +2232,7 @@ fn add_existing_sdrf_acquisition_evidence(
         push_evidence(
             items,
             "existing_sdrf_row_acquisition",
-            "existing_sdrf:row_acquisition",
+            path.display().to_string(),
             chunk,
             max_items,
             max_chars,
@@ -13101,7 +13104,7 @@ async fn annotate_one(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Res
             &[],
         )
         .await?;
-        let mut final_repair = initial_repair.clone();
+        let mut final_repair;
         let mut action_results = Vec::new();
         let mut rounds_completed = 0usize;
         let needs_retrieval = VALIDATOR_REPAIR_MAX_ROUNDS > 0
@@ -15829,6 +15832,33 @@ mod tests {
         assert!(relevant_sdrf_metadata_path(
             "sdrf_fields.phenotype[0].value"
         ));
+        assert!(relevant_sdrf_metadata_path("sample_preparation"));
+        assert!(relevant_sdrf_metadata_path(
+            "single_cell_isolation[0].method"
+        ));
+    }
+
+    #[test]
+    fn nested_annotation_sample_preparation_is_retained_for_isolation_inference() {
+        let annotation = serde_json::json!({
+            "sample_preparation": "HeLa cells isolated and lysed in a 384 well plate using CellenOne system"
+        });
+        let mut evidence = Vec::new();
+        add_json_evidence(
+            &mut evidence,
+            "existing_annotation",
+            "annotation:dataset",
+            &annotation,
+            128,
+            60_000,
+        );
+
+        assert!(evidence
+            .iter()
+            .any(|item| item.text.to_ascii_lowercase().contains("cellenone")));
+        let (method, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
+        assert_eq!(method, "cellenONE");
+        assert!(!refs.is_empty());
     }
 
     #[test]
