@@ -2481,6 +2481,17 @@ fn structured_publication_table_windows(text: &str) -> Vec<String> {
     windows
 }
 
+fn has_structured_batch_cell_linkage(evidence: &[EvidenceItem]) -> bool {
+    evidence.iter().any(|item| {
+        item.source_kind == "manuscript_structured_table"
+            && item
+                .text
+                .starts_with("Structured publication table: Cell_Id to TMT batch;")
+            && item.text.contains("rows=")
+            && item.text.contains("batches=")
+    })
+}
+
 fn publication_paths_for_accession(manifest: &Path, accession: &str) -> Result<Vec<PathBuf>> {
     if !manifest.is_file() {
         return Ok(Vec::new());
@@ -4969,8 +4980,11 @@ fn infer_study_design_scaffold(
         evidence,
         &["reference channel", "reference sample", "bridge channel"],
     );
+    let has_batch_cell_linkage = has_structured_batch_cell_linkage(evidence);
     let multiplex_mapping_status = if relation_mode_hint == "multiplexed_cells_per_data_file" {
-        if carrier_channel_hints.is_empty() && reference_channel_hints.is_empty() {
+        if has_batch_cell_linkage {
+            "batch_cell_linkage_known_channel_design_unresolved"
+        } else if carrier_channel_hints.is_empty() && reference_channel_hints.is_empty() {
             "chemistry_detected_channel_mapping_unresolved"
         } else {
             "channel_role_hints_detected_mapping_unresolved"
@@ -4995,7 +5009,13 @@ fn infer_study_design_scaffold(
         reference_channel_hints,
         multiplex_mapping_status,
         file_role_hint_counts: raw_file_role_counts(raw_files),
-        notes: note.to_string(),
+        notes: if has_batch_cell_linkage {
+            format!(
+                "{note}; publication table links cells to batches, but per-batch reporter-channel design is unresolved"
+            )
+        } else {
+            note.to_string()
+        },
     }
 }
 
@@ -7701,6 +7721,7 @@ RULES:\n\
 13. Return factors=[] in this version. Per-row factor reconstruction is deferred.\n\
 14. Repository labels (PRIDE, PXD accessions, fileCategory, URLs) and analysis software must never be copied into biological/MS fields.\n\
 15. Uncertainty is preferable to hallucination.\n\n\
+16. If multiplex_mapping_status is 'batch_cell_linkage_known_channel_design_unresolved', the evidence establishes which cells belong to each multiplex batch, but does not establish the reporter channel for every cell in every batch. Preserve the batch linkage as evidence, but return unresolved channel, carrier, reference, and row-identity fields rather than inferring a repeated or alternating Design A/B pattern.\n\
 RAW FILE COUNT: {nfiles}\n\
 RAW FILE SAMPLE (context only; max {max_files}):\n{files}\n\n\
 FIELD-SPECIFIC EVIDENCE:\n{sections}",
@@ -18939,6 +18960,37 @@ mod tests {
             design.multiplex_mapping_status,
             "channel_role_hints_detected_mapping_unresolved"
         );
+    }
+
+    #[test]
+    fn multiplex_scaffold_distinguishes_known_batch_cells_from_unknown_channels() {
+        let raw = vec![RawFile {
+            file_name: "plex.raw".into(),
+            file_uri: String::new(),
+            category: "RAW".into(),
+        }];
+        let evidence = vec![
+            EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "methods".into(),
+                text: "Single cells were labeled with TMTpro and multiplexed in each data file.".into(),
+            },
+            EvidenceItem {
+                id: "E0002".into(),
+                source_kind: "manuscript_structured_table".into(),
+                source_label: "table".into(),
+                text: "Structured publication table: Cell_Id to TMT batch; rows=8; batches=2. TMT_1: CELL_A, CELL_B. TMT_2: CELL_C, CELL_D.".into(),
+            },
+        ];
+        let design = infer_study_design_scaffold(&raw, &evidence);
+        assert_eq!(
+            design.multiplex_mapping_status,
+            "batch_cell_linkage_known_channel_design_unresolved"
+        );
+        assert!(design
+            .notes
+            .contains("publication table links cells to batches"));
     }
 
     #[test]
