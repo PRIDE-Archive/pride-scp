@@ -2568,6 +2568,118 @@ fn structured_publication_table_windows(text: &str) -> Vec<String> {
     windows
 }
 
+fn structured_publication_row_mapping_windows(text: &str, raw_files: &[RawFile]) -> Vec<String> {
+    let mut windows = Vec::new();
+    let mut current = Vec::new();
+    let mut table_number = 0usize;
+    let mut table_columns: Option<Vec<String>> = None;
+    for line in text.lines() {
+        let columns = line.split('\t').map(str::trim).collect::<Vec<_>>();
+        if columns.len() < 2 {
+            if !current.is_empty() {
+                windows.push(format!(
+                    "Structured publication row mapping table {table_number}: {}",
+                    current.join(" ")
+                ));
+                current.clear();
+            }
+            table_columns = None;
+            continue;
+        }
+        let normalized = columns
+            .iter()
+            .map(|value| value.to_ascii_lowercase().replace([' ', '-'], "_"))
+            .collect::<Vec<_>>();
+        let has_raw_column = normalized.iter().any(|value| {
+            matches!(
+                value.as_str(),
+                "raw" | "raw_file" | "data_file" | "filename" | "file_name"
+            )
+        });
+        let is_header = normalized.iter().any(|value| {
+            matches!(
+                value.as_str(),
+                "cell_id"
+                    | "cell_identifier"
+                    | "organism"
+                    | "sample"
+                    | "sample_id"
+                    | "biological_replicate"
+                    | "technical_replicate"
+                    | "fraction"
+                    | "fraction_identifier"
+                    | "channel"
+                    | "label"
+            )
+        }) && has_raw_column;
+        if is_header {
+            if !current.is_empty() {
+                table_number += 1;
+                windows.push(format!(
+                    "Structured publication row mapping table {table_number}: {}",
+                    current.join(" ")
+                ));
+                current.clear();
+            }
+            table_number += 1;
+            current.push(format!("columns={}", columns.join(" | ")));
+            table_columns = Some(normalized);
+            continue;
+        }
+        let Some(table_columns) = table_columns.as_ref() else {
+            continue;
+        };
+        if columns.len() != table_columns.len() {
+            continue;
+        }
+        let raw_index = table_columns
+            .iter()
+            .position(|value| {
+                matches!(
+                    value.as_str(),
+                    "raw" | "raw_file" | "data_file" | "filename" | "file_name"
+                )
+            })
+            .expect("row-mapping header has a raw-file column");
+        let raw = columns.get(raw_index).copied().unwrap_or_default();
+        let Ok(resolved) = resolve_explicit_raw_file(raw, raw_files) else {
+            continue;
+        };
+        let values = table_columns
+            .iter()
+            .enumerate()
+            .filter_map(|(index, field)| {
+                let value = columns.get(index)?.trim();
+                (!value.is_empty() && index != raw_index).then(|| format!("{field}={value}"))
+            })
+            .collect::<Vec<_>>();
+        if values.is_empty() {
+            continue;
+        }
+        current.push(format!(
+            "raw_file={}; {}",
+            resolved.file_name,
+            values.join("; ")
+        ));
+        if current.len() >= 6 {
+            table_number += 1;
+            windows.push(format!(
+                "Structured publication row mapping table {table_number}: {}",
+                current.join(" ")
+            ));
+            current.clear();
+        }
+    }
+    if !current.is_empty() {
+        table_number += 1;
+        windows.push(format!(
+            "Structured publication row mapping table {table_number}: {}",
+            current.join(" ")
+        ));
+    }
+    windows
+}
+
 fn has_structured_batch_cell_linkage(evidence: &[EvidenceItem]) -> bool {
     evidence.iter().any(|item| {
         item.source_kind == "manuscript_structured_table"
@@ -5626,6 +5738,23 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
                         "manuscript_structured_table",
                         format!(
                             "manuscript:{accession}:{}:table_window={}",
+                            path.file_name().and_then(|x| x.to_str()).unwrap_or("text"),
+                            i + 1
+                        ),
+                        window,
+                        opts.max_evidence_items,
+                        opts.max_evidence_chars,
+                    );
+                }
+                for (i, window) in structured_publication_row_mapping_windows(&text, &raw_files)
+                    .into_iter()
+                    .enumerate()
+                {
+                    push_evidence(
+                        &mut evidence,
+                        "manuscript_structured_row_mapping",
+                        format!(
+                            "manuscript:{accession}:{}:row_mapping_window={}",
                             path.file_name().and_then(|x| x.to_str()).unwrap_or("text"),
                             i + 1
                         ),
@@ -19337,6 +19466,27 @@ mod tests {
     #[test]
     fn structured_publication_table_ignores_unrelated_text() {
         assert!(structured_publication_table_windows("Cell\tBatch\nA\t1\n").is_empty());
+    }
+
+    #[test]
+    fn structured_publication_row_mapping_requires_exact_raw_inventory_match() {
+        let raw_files = vec![RawFile {
+            file_name: "cell_a.raw".into(),
+            file_uri: String::new(),
+            category: "RAW".into(),
+        }];
+        let text = concat!(
+            "data_file\tcell_id\torganism\tbiological_replicate\n",
+            "cell_a.raw\tCELL_A\tHomo sapiens\t1\n",
+            "missing.raw\tCELL_B\tXenopus laevis\t1\n",
+        );
+        let windows = structured_publication_row_mapping_windows(text, &raw_files);
+        let joined = windows.join(" ");
+        assert!(joined.contains("raw_file=cell_a.raw"));
+        assert!(joined.contains("cell_id=CELL_A"));
+        assert!(joined.contains("organism=Homo sapiens"));
+        assert!(!joined.contains("missing.raw"));
+        assert!(!joined.contains("CELL_B"));
     }
 
     #[test]
