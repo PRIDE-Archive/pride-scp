@@ -4717,7 +4717,7 @@ fn structured_single_cell_run_metadata(
     if design.relation_mode_hint != "multiplexed_cells_per_data_file" {
         return None;
     }
-    let refs = evidence
+    let mut refs = evidence
         .iter()
         .filter(|item| {
             matches!(
@@ -4734,6 +4734,9 @@ fn structured_single_cell_run_metadata(
         })
         .map(|item| item.id.clone())
         .collect::<Vec<_>>();
+    if refs.is_empty() {
+        refs = structured_project_single_cell_multiplex_refs(evidence);
+    }
     if refs.is_empty() {
         return None;
     }
@@ -22020,6 +22023,21 @@ mod v18_generalization_tests {
         assert_eq!(design.relation_mode_hint, "multiplexed_cells_per_data_file");
         assert_eq!(design.relation_confidence, "high");
         assert_eq!(design.relation_evidence_refs, vec!["E2".to_string()]);
+        let scaffold = infer_deterministic_metadata_scaffold(&evidence, &design);
+        assert_eq!(
+            scaffold
+                .values
+                .get("fraction_identifier")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            scaffold
+                .values
+                .get("technical_replicate")
+                .map(String::as_str),
+            Some("1")
+        );
     }
 
     #[test]
