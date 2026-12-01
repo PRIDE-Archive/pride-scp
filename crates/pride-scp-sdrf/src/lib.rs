@@ -4196,7 +4196,57 @@ fn isolation_method_in_study_voice_sentence(hay: &str, method: &str) -> bool {
         .any(|s| relation_text_has_study_voice(s) && needles.iter().any(|n| s.contains(n)))
 }
 
+fn accession_scoped_isolation_hint(item: &EvidenceItem, hay: &str) -> Option<&'static str> {
+    let accession = item
+        .source_label
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .find(|token| {
+            token.len() > 3
+                && token[..3].eq_ignore_ascii_case("pxd")
+                && token[3..].chars().all(|c| c.is_ascii_digit())
+        })?
+        .to_ascii_lowercase();
+    for (offset, _) in hay.match_indices(&accession) {
+        let tail = hay[offset..].chars().take(360).collect::<String>();
+        if tail.contains("facs dataset") || tail.contains("facs dataset (dataset") {
+            return Some("FACS");
+        }
+        if tail.contains("manual isolation")
+            && (tail.contains("analytical dataset") || tail.contains("dataset 3"))
+        {
+            return Some("manual picking");
+        }
+    }
+    None
+}
+
 fn infer_isolation_method_scaffold(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    let mut scoped_candidates = BTreeMap::<String, (i32, Vec<String>)>::new();
+    for item in evidence {
+        if !evidence_relevant_to_field("single_cell_isolation_method", item) {
+            continue;
+        }
+        let hay = evidence_hay(item);
+        let Some(value) = accession_scoped_isolation_hint(item, &hay) else {
+            continue;
+        };
+        let entry = scoped_candidates
+            .entry(value.to_string())
+            .or_insert_with(|| (0, Vec::new()));
+        entry.0 += isolation_evidence_source_score(item) + 60;
+        if entry.1.len() < 8 && !entry.1.contains(&item.id) {
+            entry.1.push(item.id.clone());
+        }
+    }
+    if !scoped_candidates.is_empty() {
+        let mut ranked = scoped_candidates.into_iter().collect::<Vec<_>>();
+        ranked.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(&b.0)));
+        if ranked.len() == 1 || ranked[0].1 .0 > ranked[1].1 .0 {
+            let (value, (_, refs)) = ranked.remove(0);
+            return Some((value, refs));
+        }
+    }
+
     let mut candidates: BTreeMap<String, (i32, Vec<String>)> = BTreeMap::new();
 
     for item in evidence {
@@ -5243,7 +5293,7 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
                         &mut evidence,
                         "manuscript_text",
                         format!(
-                            "manuscript:{}:window={}",
+                            "manuscript:{accession}:{}:window={}",
                             path.file_name().and_then(|x| x.to_str()).unwrap_or("text"),
                             i + 1
                         ),
@@ -21639,6 +21689,36 @@ mod v18_generalization_tests {
             "manuscript_text",
             "methods",
             "Single zygotes were dispensed into 384-well plates with a pipette.",
+        )];
+
+        let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
+
+        assert_eq!(value, "manual picking");
+        assert_eq!(refs, vec!["E1"]);
+    }
+
+    #[test]
+    fn accession_scoped_facs_publication_branch_wins_over_manual_branch() {
+        let evidence = vec![item(
+            "E1",
+            "manuscript_text",
+            "manuscript:PXD064501:paper.txt:window=1",
+            "The dataset identifier PXD064501 was used for the FACS dataset (dataset2). The same paper also describes manual isolation.",
+        )];
+
+        let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
+
+        assert_eq!(value, "FACS");
+        assert_eq!(refs, vec!["E1"]);
+    }
+
+    #[test]
+    fn accession_scoped_manual_publication_branch_wins_over_facs_branch() {
+        let evidence = vec![item(
+            "E1",
+            "manuscript_text",
+            "manuscript:PXD064518:paper.txt:window=1",
+            "The dataset identifier PXD064518 was used for the Analytical dataset. Samples correspond to dataset 3 (manual isolation), while another dataset used FACS.",
         )];
 
         let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
