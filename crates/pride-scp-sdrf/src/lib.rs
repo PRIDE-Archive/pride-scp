@@ -4086,9 +4086,26 @@ fn manual_picking_evidence(hay: &str) -> bool {
             && (hay.contains("load") || hay.contains("inject")))
         || (hay.contains("mechanically dissociated") && hay.contains("tweezer"))
         || (hay.contains("mechanically dissociated") && hay.contains("individually transferred"))
+        || (hay.contains("single muscle fiber")
+            && hay.contains("isolat")
+            && (hay.contains("stereomicroscope")
+                || hay.contains("transferred")
+                || hay.contains("collected into")))
+        || ((hay.contains("single zygote") || hay.contains("single blastomere"))
+            && (hay.contains("dispens") || hay.contains("pipette") || hay.contains("transfer")))
         || hay.contains("aspirated using pipettes")
         || hay.contains("aspirated with pipettes")
         || (hay.contains("oocyte") && hay.contains("pipette") && hay.contains("under a microscope"))
+}
+
+fn strong_manual_picking_evidence(hay: &str) -> bool {
+    (hay.contains("single muscle fiber")
+        && hay.contains("isolat")
+        && (hay.contains("stereomicroscope")
+            || hay.contains("transferred")
+            || hay.contains("collected into")))
+        || ((hay.contains("single zygote") || hay.contains("single blastomere"))
+            && (hay.contains("dispens") || hay.contains("pipette") || hay.contains("transfer")))
 }
 
 fn isolation_evidence_source_score(item: &EvidenceItem) -> i32 {
@@ -4158,7 +4175,17 @@ fn isolation_method_in_study_voice_sentence(hay: &str, method: &str) -> bool {
             "laser microdissect",
             " lcm ",
         ],
-        "manual picking" => &["manual", "dissect", "tweezer", "hand-picked"],
+        "manual picking" => &[
+            "manual",
+            "dissect",
+            "tweezer",
+            "hand-picked",
+            "single muscle fiber",
+            "single zygote",
+            "single blastomere",
+            "stereomicroscope",
+            "dispens",
+        ],
         "nanoPOTS" => &["nanopots"],
         "droplet microfluidics" => &["droplet microfluid"],
         "acoustic droplet ejection" => &["acoustic droplet"],
@@ -4181,7 +4208,14 @@ fn infer_isolation_method_scaffold(evidence: &[EvidenceItem]) -> Option<(String,
         let mut observed: Vec<(&str, i32)> = Vec::new();
 
         if manual_picking_evidence(&hay) {
-            observed.push(("manual picking", 30));
+            observed.push((
+                "manual picking",
+                if strong_manual_picking_evidence(&hay) {
+                    40
+                } else {
+                    30
+                },
+            ));
         }
         if explicit_facs_evidence(&hay) {
             observed.push(("FACS", 20));
@@ -21580,6 +21614,36 @@ mod v18_generalization_tests {
         let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
 
         assert_eq!(value, "laser capture microdissection");
+        assert_eq!(refs, vec!["E1"]);
+    }
+
+    #[test]
+    fn explicit_single_muscle_fiber_handling_maps_to_manual_picking() {
+        let evidence = vec![item(
+            "E1",
+            "manuscript_text",
+            "methods",
+            "Single muscle fibers were isolated and transferred into plates using a stereomicroscope.",
+        )];
+
+        let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
+
+        assert_eq!(value, "manual picking");
+        assert_eq!(refs, vec!["E1"]);
+    }
+
+    #[test]
+    fn explicit_single_zygote_dispensing_maps_to_manual_picking() {
+        let evidence = vec![item(
+            "E1",
+            "manuscript_text",
+            "methods",
+            "Single zygotes were dispensed into 384-well plates with a pipette.",
+        )];
+
+        let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
+
+        assert_eq!(value, "manual picking");
         assert_eq!(refs, vec!["E1"]);
     }
 
