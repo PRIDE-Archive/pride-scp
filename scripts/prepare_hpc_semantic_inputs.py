@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Iterable
 
 VERSION = "pride-scp-hpc-semantic-input-bundler-v0.1"
+PUBLICATION_TEXT_EXTENSIONS = {".csv", ".html", ".json", ".md", ".tsv", ".txt", ".xml"}
 
 
 def sha256_file(path: Path) -> str:
@@ -48,6 +49,32 @@ def resolve_content_path(raw: str, manifest: Path) -> Path | None:
     return p
 
 
+def publication_fallback_candidates(manifest: Path, accession: str) -> list[Path]:
+    prefix = accession.strip().lower()
+    if not prefix:
+        return []
+    candidates = []
+    for dirname in ("publication_texts", "publication_content"):
+        directory = manifest.parent / dirname
+        if not directory.is_dir():
+            continue
+        candidates.extend(
+            path
+            for path in directory.iterdir()
+            if path.is_file()
+            and path.name.lower().startswith(prefix)
+            and path.suffix.lower() in PUBLICATION_TEXT_EXTENSIONS
+        )
+    return sorted(
+        set(candidates),
+        key=lambda path: (
+            path.name.lower() != f"{prefix}.txt",
+            "supplement" not in path.name.lower(),
+            str(path),
+        ),
+    )
+
+
 def copy_snapshot(accessions: Iterable[str], snapshot: Path, out: Path) -> dict[str, int]:
     counts = {"projects": 0, "files": 0, "missing_projects": 0, "missing_files": 0}
     for sub in ("projects", "files"):
@@ -78,7 +105,14 @@ def rewrite_manifest(accessions: set[str], manifest: Path, out: Path) -> dict[st
         fieldnames.append("publication_content_text_path")
     selected = []
     copied_by_sha: dict[str, str] = {}
-    counts = {"rows": 0, "texts_copied": 0, "rows_without_local_text": 0}
+    fallback_dir = out / "publication_texts"
+    fallback_dir.mkdir(parents=True, exist_ok=True)
+    counts = {
+        "rows": 0,
+        "texts_copied": 0,
+        "fallback_texts_copied": 0,
+        "rows_without_local_text": 0,
+    }
     for row in rows:
         acc = first(row, "accession", "project_accession", "pxd").upper()
         if acc not in accessions:
@@ -86,6 +120,14 @@ def rewrite_manifest(accessions: set[str], manifest: Path, out: Path) -> dict[st
         counts["rows"] += 1
         raw_path = first(row, "publication_content_text_path", "text_path", "content_text_path")
         src = resolve_content_path(raw_path, manifest)
+        fallbacks = publication_fallback_candidates(manifest, acc)
+        if not src or not src.is_file():
+            src = fallbacks[0] if fallbacks else None
+        for fallback in fallbacks:
+            destination = fallback_dir / fallback.name
+            if not destination.is_file():
+                shutil.copy2(fallback, destination)
+                counts["fallback_texts_copied"] += 1
         if src and src.is_file():
             digest = sha256_file(src)
             if digest in copied_by_sha:
@@ -177,6 +219,16 @@ def self_test() -> None:
         rows = list(csv.DictReader((root/"bundle"/"publication_manifest.tsv").open(), delimiter="\t"))
         rel = Path(rows[0]["publication_content_text_path"])
         assert not rel.is_absolute() and (root/"bundle"/rel).is_file()
+        fallback_dir = root / "publication_texts"
+        fallback_dir.mkdir()
+        fallback = fallback_dir / f"{acc}_supplementary.txt"
+        fallback.write_text("mapping table")
+        manifest.write_text("accession\tpublication_content_text_path\n" + f"{acc}\tmissing.txt\n")
+        run(args)
+        assert (root / "bundle" / "publication_texts" / fallback.name).is_file()
+        rows = list(csv.DictReader((root / "bundle" / "publication_manifest.tsv").open(), delimiter="\t"))
+        rel = Path(rows[0]["publication_content_text_path"])
+        assert (root / "bundle" / rel).is_file()
     print("prepare_hpc_semantic_inputs self-test: PASS")
 
 

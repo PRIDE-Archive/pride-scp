@@ -2732,6 +2732,9 @@ fn publication_paths_for_accession(manifest: &Path, accession: &str) -> Result<V
             }
         }
     }
+    for path in publication_fallback_paths(manifest_dir, accession)? {
+        out.insert(path);
+    }
     Ok(out.into_iter().collect())
 }
 
@@ -2767,6 +2770,90 @@ fn annotation_json_paths(root: &Path, accession: &str) -> Result<Vec<PathBuf>> {
     }
     walk(&dir, &mut out)?;
     out.sort();
+    Ok(out)
+}
+
+fn annotation_evidence_text_paths(root: &Path, accession: &str) -> Result<Vec<PathBuf>> {
+    let dir = root.join(accession);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                walk(&path, out)?;
+            } else if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".evidence.txt"))
+            {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(&dir, &mut out)?;
+    out.sort_by_key(|path| {
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let priority = if name.starts_with("preparation") {
+            0
+        } else if name.starts_with("samples") {
+            1
+        } else if name.starts_with("single_cell") {
+            2
+        } else if name.starts_with("lc") {
+            3
+        } else {
+            4
+        };
+        (priority, path.clone())
+    });
+    Ok(out)
+}
+
+fn publication_fallback_paths(manifest_dir: &Path, accession: &str) -> Result<Vec<PathBuf>> {
+    let prefix = accession.trim().to_ascii_lowercase();
+    if prefix.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for dir_name in ["publication_texts", "publication_content"] {
+        let dir = manifest_dir.join(dir_name);
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("");
+            let extension = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if name.to_ascii_lowercase().starts_with(&prefix)
+                && matches!(
+                    extension.as_str(),
+                    "txt" | "tsv" | "csv" | "md" | "xml" | "html" | "json"
+                )
+            {
+                out.push(path);
+            }
+        }
+    }
+    out.sort_by_key(|path| (publication_path_priority(path), path.clone()));
+    out.dedup();
     Ok(out)
 }
 
@@ -5642,6 +5729,33 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
     );
 
     let mut annotation_sources = Vec::new();
+    for path in annotation_evidence_text_paths(&opts.annotations_dir, accession)?
+        .into_iter()
+        .take(16)
+    {
+        if evidence.len() >= pre_manuscript_max_items {
+            break;
+        }
+        match read_text_evidence(&path, 40_000) {
+            Ok(text) if !text.trim().is_empty() => {
+                annotation_sources.push(path.display().to_string());
+                push_evidence(
+                    &mut evidence,
+                    "manuscript_annotation_excerpt",
+                    path.display().to_string(),
+                    text,
+                    pre_manuscript_max_items,
+                    pre_manuscript_max_chars,
+                );
+            }
+            Ok(_) => {}
+            Err(err) => log::debug!(
+                "{} annotation evidence text skipped {}: {err:#}",
+                accession,
+                path.display()
+            ),
+        }
+    }
     for path in annotation_json_paths(&opts.annotations_dir, accession)? {
         if evidence.len() >= pre_manuscript_max_items {
             break;
@@ -16834,6 +16948,46 @@ mod tests {
 
         let paths = publication_paths_for_accession(&manifest, "PXD123456").unwrap();
         assert_eq!(paths, vec![text_path]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn publication_manifest_falls_back_to_accession_scoped_texts() {
+        let root = tmp();
+        let publication_texts = root.join("publication_texts");
+        fs::create_dir_all(&publication_texts).unwrap();
+        let primary = publication_texts.join("PXD123456.txt");
+        let supplement = publication_texts.join("PXD123456_supplementary.txt");
+        let unrelated = publication_texts.join("PXD654321.txt");
+        fs::write(&primary, "methods").unwrap();
+        fs::write(&supplement, "mapping table").unwrap();
+        fs::write(&unrelated, "other study").unwrap();
+        let manifest = root.join("manifest.tsv");
+        fs::write(
+            &manifest,
+            "accession\tpublication_content_text_path\nPXD123456\tmissing.txt\n",
+        )
+        .unwrap();
+
+        let paths = publication_paths_for_accession(&manifest, "PXD123456").unwrap();
+        assert_eq!(paths, vec![primary, supplement]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn annotation_evidence_text_paths_prioritize_method_files() {
+        let root = tmp();
+        let work = root.join("PXD123456").join("nested");
+        fs::create_dir_all(&work).unwrap();
+        let samples = work.join("samples.evidence.txt");
+        let preparation = work.join("preparation.evidence.txt");
+        let other = work.join("design.evidence.txt");
+        fs::write(&samples, "samples").unwrap();
+        fs::write(&preparation, "preparation").unwrap();
+        fs::write(&other, "design").unwrap();
+
+        let paths = annotation_evidence_text_paths(&root, "PXD123456").unwrap();
+        assert_eq!(paths, vec![preparation, samples, other]);
         let _ = fs::remove_dir_all(root);
     }
 
