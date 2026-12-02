@@ -5644,6 +5644,7 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
     let resolved_repository_sdrf = resolved_sdrf.as_ref().filter(|p| {
         existing_sdrf_has_bidirectional_repository_coverage(p, &raw_files)
             || existing_sdrf_is_strict_repository_subset(p, &raw_files)
+            || existing_sdrf_has_repository_archive_uri_coverage(p, &repository_archives)
             // A staged identity skeleton is an approved row/file identity input.
             // It may name members of generic repository archives that are not
             // present in the PRIDE file inventory. Preserve those protected rows
@@ -12403,6 +12404,46 @@ fn existing_sdrf_has_bidirectional_repository_coverage(path: &Path, raw_files: &
         && stats.sdrf_unique_data_files == stats.snapshot_raw_files
 }
 
+fn existing_sdrf_has_repository_archive_uri_coverage(
+    path: &Path,
+    repository_archives: &[RawFile],
+) -> bool {
+    if repository_archives.is_empty() || !existing_sdrf_is_usable(path) {
+        return false;
+    }
+    let Ok((headers, rows)) = read_existing_sdrf_table(path) else {
+        return false;
+    };
+    let (Some(data_idx), Some(uri_idx)) = (
+        header_first_index(&headers, "comment[data file]"),
+        header_first_index(&headers, "comment[file uri]"),
+    ) else {
+        return false;
+    };
+    let archive_names = repository_archives
+        .iter()
+        .map(|file| file.file_name.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    let mut data_files = BTreeSet::new();
+    for row in rows {
+        let Some(data_file) = row.get(data_idx).map(|value| data_file_basename(value)) else {
+            return false;
+        };
+        let Some(file_uri) = row.get(uri_idx).map(|value| value.trim()) else {
+            return false;
+        };
+        if data_file.is_empty()
+            || file_uri.is_empty()
+            || file_uri.eq_ignore_ascii_case("not available")
+            || !archive_names.contains(&data_file_basename(file_uri).to_ascii_lowercase())
+        {
+            return false;
+        }
+        data_files.insert(data_file.to_ascii_lowercase());
+    }
+    !data_files.is_empty()
+}
+
 fn existing_sdrf_is_strict_repository_subset(path: &Path, raw_files: &[RawFile]) -> bool {
     if raw_files.is_empty() || !existing_sdrf_is_usable(path) {
         return false;
@@ -16860,6 +16901,52 @@ mod tests {
         .unwrap();
         assert_eq!(existing_sdrf_status(&path), "usable");
         assert!(existing_sdrf_is_usable(&path));
+    }
+
+    #[test]
+    fn existing_sdrf_archive_uri_coverage_accepts_depositor_members_in_listed_archives() {
+        let dir = tmp();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("archive-backed.sdrf.tsv");
+        fs::write(
+            &path,
+            concat!(
+                "source name\tcomment[data file]\tcomment[file uri]\n",
+                "cell_1\tmember_1.d\tftp://ftp.pride.ebi.ac.uk/PXD999999/raw_data.rar\n",
+                "cell_2\tmember_2.d\tftp://ftp.pride.ebi.ac.uk/PXD999999/raw_data.rar\n"
+            ),
+        )
+        .unwrap();
+        let archives = vec![RawFile {
+            file_name: "raw_data.rar".into(),
+            file_uri: "ftp://ftp.pride.ebi.ac.uk/PXD999999/raw_data.rar".into(),
+            category: "RAW".into(),
+        }];
+        assert!(existing_sdrf_has_repository_archive_uri_coverage(
+            &path, &archives
+        ));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn existing_sdrf_archive_uri_coverage_rejects_unlisted_archive() {
+        let dir = tmp();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("unknown-archive.sdrf.tsv");
+        fs::write(
+            &path,
+            "source name\tcomment[data file]\tcomment[file uri]\ncell_1\tmember_1.d\tftp://ftp.pride.ebi.ac.uk/PXD999999/unknown.rar\n",
+        )
+        .unwrap();
+        let archives = vec![RawFile {
+            file_name: "raw_data.rar".into(),
+            file_uri: "ftp://ftp.pride.ebi.ac.uk/PXD999999/raw_data.rar".into(),
+            category: "RAW".into(),
+        }];
+        assert!(!existing_sdrf_has_repository_archive_uri_coverage(
+            &path, &archives
+        ));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
