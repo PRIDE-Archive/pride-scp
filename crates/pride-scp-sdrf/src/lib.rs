@@ -11398,6 +11398,7 @@ fn enrich_existing_sdrf_rows(
             "characteristics[organism]"
                 | "characteristics[organism part]"
                 | "characteristics[enrichment process]"
+                | SC_SAMPLE_TYPE
                 | "comment[proteomics data acquisition method]"
                 | "comment[label]"
                 | "comment[instrument]"
