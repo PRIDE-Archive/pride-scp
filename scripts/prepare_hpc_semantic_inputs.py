@@ -6,6 +6,7 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Iterable
@@ -70,6 +71,36 @@ def resolve_content_path(raw: str, manifest: Path) -> Path | None:
     if not p.is_absolute():
         p = manifest.parent / p
     return p
+
+
+def title_tokens(value: str) -> set[str]:
+    return {
+        token
+        for token in re.findall(r"[a-z0-9]{4,}", value.lower())
+        if token not in {"with", "from", "using", "into", "based", "study", "data"}
+    }
+
+
+def publication_content_is_compatible(row: dict[str, str]) -> bool:
+    """Reject an obviously unrelated publication crosswalk entry.
+
+    The publication refresh pipeline can preserve a stale project-reference row.
+    Do not expose its full text to the agent when the manifest has no exact-accession
+    confirmation, no title-overlap score, and the two titles share no meaningful
+    vocabulary. Unknown or incomplete metadata remains eligible for manual review.
+    """
+    content = first(row, "publication_content_text_path", "publication_content_path")
+    if not content:
+        return True
+    exact = first(row, "external_recovery_exact_accession").lower()
+    overlap = first(row, "external_recovery_title_overlap")
+    if exact in {"true", "yes", "1"} or overlap:
+        return True
+    dataset = title_tokens(first(row, "dataset_title"))
+    publication = title_tokens(first(row, "publication_title"))
+    if not dataset or not publication:
+        return True
+    return bool(dataset & publication)
 
 
 def publication_fallback_candidates(manifest: Path, accession: str) -> list[Path]:
@@ -142,6 +173,13 @@ def rewrite_manifest(accessions: set[str], manifest: Path, out: Path) -> dict[st
         if acc not in accessions:
             continue
         counts["rows"] += 1
+        if not publication_content_is_compatible(row):
+            row["publication_content_text_path"] = ""
+            row["publication_content_path"] = ""
+            counts.setdefault("incompatible_publication_rows", 0)
+            counts["incompatible_publication_rows"] += 1
+            selected.append(row)
+            continue
         raw_text_path = first(row, "publication_content_text_path", "text_path", "content_text_path")
         raw_content_path = first(row, "publication_content_path", "content_path", "publication_path")
         text_src = resolve_content_path(raw_text_path, manifest)
@@ -301,6 +339,15 @@ def self_test() -> None:
         rows = list(csv.DictReader((root / "bundle" / "publication_manifest.tsv").open(), delimiter="\t"))
         rel = Path(rows[0]["publication_content_text_path"])
         assert (root / "bundle" / rel).is_file()
+        mismatch = root / "mismatch.txt"
+        mismatch.write_text("unrelated manuscript")
+        manifest.write_text(
+            "accession\tdataset_title\tpublication_title\tpublication_content_path\n"
+            + f"{acc}\tSingle-cell proteomics workflow\tArabidopsis drought response\t{mismatch}\n"
+        )
+        run(args)
+        rows = list(csv.DictReader((root / "bundle" / "publication_manifest.tsv").open(), delimiter="\t"))
+        assert rows[0]["publication_content_path"] == ""
     print("prepare_hpc_semantic_inputs self-test: PASS")
 
 
