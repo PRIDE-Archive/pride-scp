@@ -7523,8 +7523,7 @@ fn validator_repair_decision_is_safe_terminal(
         "set_project_value" => {
             matches!(
                 decision.field.as_str(),
-                "single_cell_isolation_method"
-                    | "proteomics_data_acquisition_method"
+                "single_cell_isolation_method" | "proteomics_data_acquisition_method"
             ) && decision.scope == "project"
                 && design_field_project_arbitration(design_assessment, &decision.field)
                     != ScopeArbitration::Block
@@ -8001,8 +8000,7 @@ fn apply_validator_repair_decisions(
         }
         if !matches!(
             decision.field.as_str(),
-            "single_cell_isolation_method"
-                | "proteomics_data_acquisition_method"
+            "single_cell_isolation_method" | "proteomics_data_acquisition_method"
         ) {
             issues.push(ValidationIssue {
                 level: "warning".into(),
@@ -10522,6 +10520,16 @@ fn serialized_organism_part_value(value: &str) -> String {
     v.to_string()
 }
 
+fn serialized_sample_type_value(value: &str) -> String {
+    let v = value.trim();
+    if v.eq_ignore_ascii_case("control sample") {
+        // PRIDE's ontology accepts the established quality-control term, while
+        // deposited SDRFs sometimes use the equivalent but unsupported label.
+        return "quality control sample".into();
+    }
+    v.to_string()
+}
+
 fn serialized_cleavage_agent_value(value: &str) -> String {
     serialized_cleavage_agent_values(value)
         .into_iter()
@@ -10556,6 +10564,7 @@ fn serialized_field_value(header: &str, value: &str) -> String {
         "characteristics[organism]" => serialized_organism_value(value),
         "characteristics[organism part]" => serialized_organism_part_value(value),
         "characteristics[enrichment process]" => serialized_enrichment_process_value(value),
+        SC_SAMPLE_TYPE => serialized_sample_type_value(value),
         "comment[proteomics data acquisition method]" => serialized_acquisition_value(value),
         "comment[label]" => serialized_label_value(value),
         "comment[instrument]" => serialized_instrument_value(value),
@@ -18727,6 +18736,14 @@ mod tests {
         assert_eq!(
             serialized_label_value("unlabeled"),
             "NT=label free sample;AC=MS:1002038"
+        );
+        assert_eq!(
+            serialized_field_value(SC_SAMPLE_TYPE, "control sample"),
+            "quality control sample"
+        );
+        assert_eq!(
+            serialized_field_value(SC_SAMPLE_TYPE, "single cell"),
+            "single cell"
         );
         assert_eq!(serialized_label_value("TMT-labeling"), "not available");
         assert_eq!(
