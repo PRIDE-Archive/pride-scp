@@ -73,6 +73,22 @@ def resolve_content_path(raw: str, manifest: Path) -> Path | None:
     return p
 
 
+def is_file(path: Path | None) -> bool:
+    if path is None:
+        return False
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 def title_tokens(value: str) -> set[str]:
     return {
         token
@@ -110,12 +126,12 @@ def publication_fallback_candidates(manifest: Path, accession: str) -> list[Path
     candidates = []
     for dirname in ("publication_texts", "publication_content"):
         directory = manifest.parent / dirname
-        if not directory.is_dir():
+        if not is_dir(directory):
             continue
         candidates.extend(
             path
             for path in directory.iterdir()
-            if path.is_file()
+            if is_file(path)
             and path.name.lower().startswith(prefix)
             and path.suffix.lower() in PUBLICATION_CONTENT_EXTENSIONS
         )
@@ -185,24 +201,24 @@ def rewrite_manifest(accessions: set[str], manifest: Path, out: Path) -> dict[st
         text_src = resolve_content_path(raw_text_path, manifest)
         content_src = resolve_content_path(raw_content_path, manifest)
         fallbacks = publication_fallback_candidates(manifest, acc)
-        if not text_src or not text_src.is_file():
+        if not is_file(text_src):
             text_src = next(
                 (path for path in fallbacks if path.suffix.lower() in PUBLICATION_TEXT_EXTENSIONS),
                 None,
             )
-        if not content_src or not content_src.is_file():
+        if not is_file(content_src):
             content_src = next(
                 (path for path in fallbacks if path.suffix.lower() in PUBLICATION_STRUCTURED_EXTENSIONS),
                 None,
             )
         for fallback in fallbacks:
             destination = fallback_dir / fallback.name
-            if not destination.is_file():
+            if not is_file(destination):
                 shutil.copy2(fallback, destination)
                 counts["fallback_texts_copied"] += 1
 
         def copy_content(src: Path | None) -> str:
-            if not src or not src.is_file():
+            if not is_file(src):
                 return ""
             digest = sha256_file(src)
             if digest in copied_by_sha:
