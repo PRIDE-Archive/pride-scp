@@ -29,10 +29,10 @@ pub const SINGLE_CELL_TEMPLATE_URL: &str =
 pub const SDRF_SPEC_URL: &str = "https://sdrf.quantms.org/specification.html";
 pub const GENERATOR_VERSION: &str = "pride-scp-sdrf-v0.5.5";
 pub const DESIGN_AGENT_VERSION: &str = "pride-scp-design-agent-v0.4";
-pub const VALIDATOR_REPAIR_AGENT_VERSION: &str = "pride-scp-validator-repair-v0.3";
+pub const VALIDATOR_REPAIR_AGENT_VERSION: &str = "pride-scp-validator-repair-v0.4";
 const DESIGN_AGENT_MAX_ROUNDS: usize = 3;
 const VALIDATOR_REPAIR_MAX_ROUNDS: usize = 1;
-const VALIDATOR_REPAIR_MAX_TASKS: usize = 4;
+const VALIDATOR_REPAIR_MAX_TASKS: usize = 8;
 const VALIDATOR_REPAIR_MAX_QUERIES_PER_TASK: usize = 4;
 
 fn sdrf_annotation_tool_value() -> String {
@@ -7170,6 +7170,14 @@ fn validator_repair_schema() -> Value {
         "organism",
         "individual",
         "proteomics_data_acquisition_method",
+        "sample_type",
+        "label",
+        "instrument",
+        "cleavage_agent_details",
+        "biological_replicate",
+        "technical_replicate",
+        "fraction_identifier",
+        "cell_identifier",
     ];
     let evidence_query = json!({
         "type":"object",
@@ -7186,7 +7194,7 @@ fn validator_repair_schema() -> Value {
         "type":"object",
         "properties":{
             "repair_agent_version":{"type":"string","maxLength":80},
-            "decisions":{"type":"array","maxItems":4,"items":{"type":"object","properties":{
+            "decisions":{"type":"array","maxItems":VALIDATOR_REPAIR_MAX_TASKS,"items":{"type":"object","properties":{
                 "field":{"type":"string","enum":repair_fields.clone()},
                 "resolution":{"type":"string","enum":["set_project_value","keep_unresolved","template_gap","row_mapping_required","no_change"]},
                 "scope":{"type":"string","enum":["project","role","row","unresolved"]},
@@ -7195,7 +7203,7 @@ fn validator_repair_schema() -> Value {
                 "confidence":{"type":"string","enum":["high","medium","low"]},
                 "reason":{"type":"string","maxLength":500}
             },"required":["field","resolution","scope","value","evidence_refs","confidence","reason"],"additionalProperties":false}},
-            "next_evidence_actions":{"type":"array","maxItems":4,"items":{"type":"object","properties":{
+            "next_evidence_actions":{"type":"array","maxItems":VALIDATOR_REPAIR_MAX_TASKS,"items":{"type":"object","properties":{
                 "action":{"type":"string","enum":["SEARCH_PUBLICATION","SEARCH_SUPPLEMENT","SEARCH_STRUCTURED_DESIGN","SEARCH_REPOSITORY_METADATA","SEARCH_EXACT_RAW_NAME","EXPAND_EVIDENCE_CONTEXT","LOOKUP_KG_TERM","COMPARE_CONFLICTING_EVIDENCE","ABSTAIN"]},
                 "reason":{"type":"string","maxLength":300},
                 "target_fields":{"type":"array","items":{"type":"string","enum":repair_fields.clone()},"minItems":1,"maxItems":1},
@@ -7270,10 +7278,12 @@ HARD SCIENTIFIC CONSTRAINTS:\n\
 4. individual: donor/individual identity must not be an organism part, developmental stage, cell type, cell line, or other semantic field. Do not invent donor IDs. Rust deterministically sanitizes obvious semantic aliases; use keep_unresolved when donor identity is absent.\n\
 5. proteomics_data_acquisition_method: filename DDA/DIA tokens are contradiction detectors only. Identify trusted corroborating evidence; Rust owns final DDA/DIA canonicalization. If different branches use different modes, use row_mapping_required.\n\
 6. set_project_value requires scope='project', one or more E#### refs, and direct field-relevant support. The value is an evidence-grounded intent, not authority over SDRF vocabulary.\n\
-7. row_mapping_required must not contain a project-wide annotation value. keep_unresolved must not contain a concrete value. template_gap must not substitute a nearby allowed annotation term.\n\
-8. A previous design-agent project/group/row scope remains a safety constraint. Do not override an explicit group/row design claim with a project-wide repair.\n\
-9. Emit at most ONE evidence action per nonterminal repair task. Each action MUST target exactly one task field and may contain at most {max_queries} queries. Every nonterminal task gets one evidence-search opportunity before any task receives extra query specificity. Prefer targeted terms/identifiers/DOIs and do not repeat exhausted design-agent searches.\n\
-10. Success is binary per task: source-backed canonicalizable repair, deterministically corroborated template gap, explicit row-mapping requirement, or honest unresolved/abstain. Do not optimize for validator-green output.\n\n\
+7. Row-scoped fields include sample_type, label, instrument, cleavage_agent_details, biological_replicate, technical_replicate, fraction_identifier, and cell_identifier. A row-scoped repair requires exact source linkage to RAW/sample/channel rows. Project evidence alone cannot be copied into every row when values may differ. Use row_mapping_required when the source identifies a field but does not provide complete row linkage.\n\
+8. row_mapping_required must not contain a project-wide annotation value. keep_unresolved must not contain a concrete value. template_gap must not substitute a nearby allowed annotation term.\n\
+9. For label, instrument, cleavage_agent_details, and sample_type, a project repair is allowed only when the concrete value occurs in field-relevant trusted evidence and the same value is supported for all affected rows. Rust still owns deterministic serialization. Do not turn a row mapping problem into a project claim.\n\
+10. A previous design-agent project/group/row scope remains a safety constraint. Do not override an explicit group/row design claim with a project-wide repair.\n\
+11. Emit at most ONE evidence action per nonterminal repair task. Each action MUST target exactly one task field and may contain at most {max_queries} queries. Every nonterminal task gets one evidence-search opportunity before any task receives extra query specificity. Prefer targeted terms/identifiers/DOIs and do not repeat exhausted design-agent searches.\n\
+12. Success is binary per task: source-backed canonicalizable repair, deterministically corroborated template gap, explicit row-mapping requirement, or honest unresolved/abstain. Do not optimize for validator-green output.\n\n\
 CLUSTERED VALIDATION TASKS:\n{task_json}\n\n\
 CURRENT PROPOSAL (context; only task fields may change):\n{proposal_json}\n\n\
 FINAL DESIGN ASSESSMENT (scope safety):\n{design_json}\n\n\
@@ -7481,6 +7491,26 @@ fn canonical_validator_repair_project_value(
             cited.retain(acquisition_repair_evidence_is_source_corroboration);
             infer_acquisition_method_repair(&cited)
         }
+        "sample_type" | "label" | "instrument" | "cleavage_agent_details" => {
+            let refs = recover_value_match_refs(&decision.field, &decision.value, evidence);
+            if refs.is_empty() {
+                return None;
+            }
+            let value = match decision.field.as_str() {
+                "label" => serialized_label_value(&decision.value),
+                "instrument" => serialized_instrument_value(&decision.value),
+                "cleavage_agent_details" => serialized_cleavage_agent_value(&decision.value),
+                _ => decision.value.trim().to_string(),
+            };
+            if value.is_empty()
+                || proposal_value_is_reserved(&decision.field, &value)
+                || obviously_invalid_field_value(&decision.field, &value)
+            {
+                None
+            } else {
+                Some((value, refs))
+            }
+        }
         _ => None,
     }
 }
@@ -7513,7 +7543,12 @@ fn validator_repair_decision_is_safe_terminal(
         "set_project_value" => {
             matches!(
                 decision.field.as_str(),
-                "single_cell_isolation_method" | "proteomics_data_acquisition_method"
+                "single_cell_isolation_method"
+                    | "proteomics_data_acquisition_method"
+                    | "sample_type"
+                    | "label"
+                    | "instrument"
+                    | "cleavage_agent_details"
             ) && decision.scope == "project"
                 && design_field_project_arbitration(design_assessment, &decision.field)
                     != ScopeArbitration::Block
@@ -7531,12 +7566,23 @@ fn validator_repair_decision_is_safe_terminal(
         }
         "template_gap" => corroborated_validator_repair_template_gap(evidence, decision).is_some(),
         "row_mapping_required" => {
-            matches!(decision.field.as_str(), "organism" | "individual")
-                && decision_refs_are_field_relevant(
-                    evidence,
-                    &decision.field,
-                    &decision.evidence_refs,
-                )
+            matches!(
+                decision.field.as_str(),
+                "organism"
+                    | "individual"
+                    | "sample_type"
+                    | "label"
+                    | "instrument"
+                    | "cleavage_agent_details"
+                    | "biological_replicate"
+                    | "technical_replicate"
+                    | "fraction_identifier"
+                    | "cell_identifier"
+            ) && decision_refs_are_field_relevant(
+                evidence,
+                &decision.field,
+                &decision.evidence_refs,
+            )
         }
         _ => false,
     }
@@ -7607,6 +7653,58 @@ fn synthesized_validator_repair_actions(
             "individual" => (
                 "SEARCH_PUBLICATION",
                 vec!["donor", "individual", "subject", "animal"],
+            ),
+            "sample_type" => (
+                "SEARCH_STRUCTURED_DESIGN",
+                vec![
+                    "sample type",
+                    "single cell",
+                    "empty",
+                    "control",
+                    "bulk",
+                    "raw file",
+                ],
+            ),
+            "label" => (
+                "SEARCH_STRUCTURED_DESIGN",
+                vec!["label", "TMT", "iTRAQ", "reporter channel", "raw file"],
+            ),
+            "instrument" => (
+                "SEARCH_PUBLICATION",
+                vec!["mass spectrometer", "instrument", "Orbitrap", "Q Exactive"],
+            ),
+            "cleavage_agent_details" => (
+                "SEARCH_PUBLICATION",
+                vec!["cleavage", "digestion", "trypsin", "Lys-C", "protease"],
+            ),
+            "biological_replicate" => (
+                "SEARCH_STRUCTURED_DESIGN",
+                vec![
+                    "biological replicate",
+                    "donor",
+                    "subject",
+                    "animal",
+                    "sample",
+                    "raw file",
+                ],
+            ),
+            "technical_replicate" => (
+                "SEARCH_STRUCTURED_DESIGN",
+                vec!["technical replicate", "run", "acquisition", "raw file"],
+            ),
+            "fraction_identifier" => (
+                "SEARCH_STRUCTURED_DESIGN",
+                vec!["fraction", "fractionation", "aliquot", "raw file"],
+            ),
+            "cell_identifier" => (
+                "SEARCH_STRUCTURED_DESIGN",
+                vec![
+                    "cell identifier",
+                    "cell",
+                    "sample",
+                    "single cell",
+                    "raw file",
+                ],
             ),
             _ => continue,
         };
@@ -7927,7 +8025,12 @@ fn apply_validator_repair_decisions(
         }
         if !matches!(
             decision.field.as_str(),
-            "single_cell_isolation_method" | "proteomics_data_acquisition_method"
+            "single_cell_isolation_method"
+                | "proteomics_data_acquisition_method"
+                | "sample_type"
+                | "label"
+                | "instrument"
+                | "cleavage_agent_details"
         ) {
             issues.push(ValidationIssue {
                 level: "warning".into(),
@@ -8765,8 +8868,33 @@ fn evidence_relevant_to_field(field: &str, item: &EvidenceItem) -> bool {
             "top-down proteomics",
             "intact protein",
         ],
-        "fraction_identifier" => &["fraction", "fractionation"],
-        "technical_replicate" => &["technical replicate", "replicate"],
+        "biological_replicate" => &[
+            "biological replicate",
+            "biological repetition",
+            "replicate",
+            "donor",
+            "subject",
+            "animal",
+            "sample",
+            "raw file",
+        ],
+        "technical_replicate" => &[
+            "technical replicate",
+            "technical repetition",
+            "replicate",
+            "run",
+            "acquisition",
+            "raw file",
+        ],
+        "fraction_identifier" => &["fraction", "fractionation", "aliquot", "raw file"],
+        "cell_identifier" => &[
+            "cell identifier",
+            "cell id",
+            "single cell",
+            "single-cell",
+            "sample",
+            "raw file",
+        ],
         "carrier_channel" => &[
             "carrier channel",
             "carrier proteome",
@@ -21242,6 +21370,121 @@ mod tests {
         let (value, refs) = canonical_validator_repair_project_value(&evidence, &decision).unwrap();
         assert_eq!(value, "manual picking");
         assert_eq!(refs, vec!["E0001".to_string()]);
+    }
+
+    #[test]
+    fn validator_repair_schema_exposes_row_level_blocker_fields() {
+        let schema = validator_repair_schema();
+        let fields = schema["properties"]["decisions"]["items"]["properties"]["field"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<BTreeSet<_>>();
+        for field in [
+            "sample_type",
+            "label",
+            "instrument",
+            "cleavage_agent_details",
+            "biological_replicate",
+            "technical_replicate",
+            "fraction_identifier",
+            "cell_identifier",
+        ] {
+            assert!(
+                fields.contains(field),
+                "missing repair schema field {field}"
+            );
+        }
+        assert_eq!(
+            schema["properties"]["decisions"]["maxItems"],
+            json!(VALIDATOR_REPAIR_MAX_TASKS)
+        );
+    }
+
+    #[test]
+    fn validator_repair_accepts_source_backed_row_mapping_for_cell_identifier() {
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "structured_design".into(),
+                source_label: "design.tsv".into(),
+                text: "raw file cell_01.raw maps to cell identifier Cell_01".into(),
+            }],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let decision = ValidatorRepairDecision {
+            field: "cell_identifier".into(),
+            resolution: "row_mapping_required".into(),
+            scope: "row".into(),
+            value: String::new(),
+            evidence_refs: vec!["E0001".into()],
+            confidence: "high".into(),
+            reason: "source links identifiers to RAW rows".into(),
+        };
+        assert!(validator_repair_decision_is_safe_terminal(
+            &evidence, None, &decision
+        ));
+        let tasks = vec![ValidatorRepairTask {
+            field: "cell_identifier".into(),
+            error_count: 1,
+            ..Default::default()
+        }];
+        let assessment = ValidatorRepairAssessment {
+            decisions: vec![decision],
+            ..Default::default()
+        };
+        assert!(
+            synthesized_validator_repair_actions(&evidence, None, &tasks, &assessment).is_empty()
+        );
+    }
+
+    #[test]
+    fn validator_repair_canonicalizes_exact_evidence_backed_instrument() {
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "publication".into(),
+                source_label: "methods:instrument".into(),
+                text: "Peptides were analyzed on an Orbitrap Elite mass spectrometer.".into(),
+            }],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let decision = ValidatorRepairDecision {
+            field: "instrument".into(),
+            resolution: "set_project_value".into(),
+            scope: "project".into(),
+            value: "Orbitrap Elite".into(),
+            evidence_refs: vec!["E0001".into()],
+            confidence: "high".into(),
+            reason: "the manuscript names one instrument for the study".into(),
+        };
+        assert_eq!(
+            canonical_validator_repair_project_value(&evidence, &decision),
+            Some((
+                "NT=Orbitrap Elite;AC=MS:1001910".into(),
+                vec!["E0001".into()]
+            ))
+        );
+        assert!(validator_repair_decision_is_safe_terminal(
+            &evidence, None, &decision
+        ));
     }
 
     #[test]
