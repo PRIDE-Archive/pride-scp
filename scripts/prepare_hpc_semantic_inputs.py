@@ -271,6 +271,46 @@ def copy_explicit_mapping_manifest(src: Path | None, out: Path) -> str:
     return destination.name
 
 
+def copy_annotations(
+    accessions: Iterable[str],
+    annotations_root: Path | None,
+    out: Path,
+) -> dict[str, int]:
+    counts = {
+        "accessions_with_annotations": 0,
+        "accessions_without_annotations": 0,
+        "files_copied": 0,
+        "bytes_copied": 0,
+    }
+    accessions = list(accessions)
+    if annotations_root is None:
+        counts["accessions_without_annotations"] = len(accessions)
+        return counts
+    root = annotations_root.resolve()
+    destination_root = out / "annotations"
+    for accession in accessions:
+        source = root / accession
+        if not source.is_dir():
+            counts["accessions_without_annotations"] += 1
+            continue
+        copied_for_accession = 0
+        for path in sorted(source.rglob("*")):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(source)
+            destination = destination_root / accession / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, destination)
+            counts["files_copied"] += 1
+            counts["bytes_copied"] += path.stat().st_size
+            copied_for_accession += 1
+        if copied_for_accession:
+            counts["accessions_with_annotations"] += 1
+        else:
+            counts["accessions_without_annotations"] += 1
+    return counts
+
+
 def run(args: argparse.Namespace) -> int:
     accessions = read_accessions(args.accessions_file)
     if not accessions:
@@ -282,6 +322,11 @@ def run(args: argparse.Namespace) -> int:
     (out / "accessions.txt").write_text("\n".join(accessions) + "\n")
     snapshot_counts = copy_snapshot(accessions, args.snapshot.resolve(), out)
     manifest_counts = rewrite_manifest(set(accessions), args.publication_manifest.resolve(), out)
+    annotation_counts = copy_annotations(
+        accessions,
+        args.annotations_root.resolve() if args.annotations_root else None,
+        out,
+    )
     v053_files = copy_v053(args.v053_audit.resolve() if args.v053_audit else None, out)
     explicit_mapping_manifest = copy_explicit_mapping_manifest(
         args.explicit_row_mapping_manifest.resolve() if args.explicit_row_mapping_manifest else None,
@@ -300,6 +345,7 @@ def run(args: argparse.Namespace) -> int:
         "accessions": len(accessions),
         "snapshot": snapshot_counts,
         "publication_manifest": manifest_counts,
+        "annotations": annotation_counts,
         "v053_files": v053_files,
         "explicit_row_mapping_manifest": explicit_mapping_manifest,
         "seed_graph": seed_graph,
@@ -333,6 +379,7 @@ def self_test() -> None:
             snapshot=snap,
             publication_manifest=manifest,
             output=root / "bundle",
+            annotations_root=None,
             seed_graph=None,
             v053_audit=None,
             explicit_row_mapping_manifest=None,
@@ -364,6 +411,16 @@ def self_test() -> None:
         run(args)
         rows = list(csv.DictReader((root / "bundle" / "publication_manifest.tsv").open(), delimiter="\t"))
         assert rows[0]["publication_content_path"] == ""
+
+        annotations = root / "annotations" / acc
+        annotations.mkdir(parents=True)
+        annotation_file = annotations / "samples.evidence.txt"
+        annotation_file.write_text("raw_01.RAW maps to sample 1")
+        args.annotations_root = root / "annotations"
+        run(args)
+        copied = root / "bundle" / "annotations" / acc / annotation_file.name
+        assert copied.read_text() == annotation_file.read_text()
+        assert json.loads((root / "bundle" / "bundle_summary.json").read_text())["annotations"]["files_copied"] == 1
     print("prepare_hpc_semantic_inputs self-test: PASS")
 
 
@@ -373,6 +430,7 @@ def main() -> int:
     p.add_argument("--snapshot", type=Path)
     p.add_argument("--publication-manifest", type=Path)
     p.add_argument("--output", type=Path)
+    p.add_argument("--annotations-root", type=Path)
     p.add_argument("--seed-graph", type=Path)
     p.add_argument("--v053-audit", type=Path)
     p.add_argument("--explicit-row-mapping-manifest", type=Path)

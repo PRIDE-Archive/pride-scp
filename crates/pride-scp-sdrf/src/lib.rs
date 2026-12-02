@@ -7491,26 +7491,6 @@ fn canonical_validator_repair_project_value(
             cited.retain(acquisition_repair_evidence_is_source_corroboration);
             infer_acquisition_method_repair(&cited)
         }
-        "sample_type" | "label" | "instrument" | "cleavage_agent_details" => {
-            let refs = recover_value_match_refs(&decision.field, &decision.value, evidence);
-            if refs.is_empty() {
-                return None;
-            }
-            let value = match decision.field.as_str() {
-                "label" => serialized_label_value(&decision.value),
-                "instrument" => serialized_instrument_value(&decision.value),
-                "cleavage_agent_details" => serialized_cleavage_agent_value(&decision.value),
-                _ => decision.value.trim().to_string(),
-            };
-            if value.is_empty()
-                || proposal_value_is_reserved(&decision.field, &value)
-                || obviously_invalid_field_value(&decision.field, &value)
-            {
-                None
-            } else {
-                Some((value, refs))
-            }
-        }
         _ => None,
     }
 }
@@ -7545,10 +7525,6 @@ fn validator_repair_decision_is_safe_terminal(
                 decision.field.as_str(),
                 "single_cell_isolation_method"
                     | "proteomics_data_acquisition_method"
-                    | "sample_type"
-                    | "label"
-                    | "instrument"
-                    | "cleavage_agent_details"
             ) && decision.scope == "project"
                 && design_field_project_arbitration(design_assessment, &decision.field)
                     != ScopeArbitration::Block
@@ -8027,10 +8003,6 @@ fn apply_validator_repair_decisions(
             decision.field.as_str(),
             "single_cell_isolation_method"
                 | "proteomics_data_acquisition_method"
-                | "sample_type"
-                | "label"
-                | "instrument"
-                | "cleavage_agent_details"
         ) {
             issues.push(ValidationIssue {
                 level: "warning".into(),
@@ -21448,7 +21420,7 @@ mod tests {
     }
 
     #[test]
-    fn validator_repair_canonicalizes_exact_evidence_backed_instrument() {
+    fn validator_repair_does_not_broadcast_instrument_project_value() {
         let evidence = DatasetEvidence {
             accession: "PXD000001".into(),
             project_json_path: String::new(),
@@ -21475,14 +21447,8 @@ mod tests {
             confidence: "high".into(),
             reason: "the manuscript names one instrument for the study".into(),
         };
-        assert_eq!(
-            canonical_validator_repair_project_value(&evidence, &decision),
-            Some((
-                "NT=Orbitrap Elite;AC=MS:1001910".into(),
-                vec!["E0001".into()]
-            ))
-        );
-        assert!(validator_repair_decision_is_safe_terminal(
+        assert!(canonical_validator_repair_project_value(&evidence, &decision).is_none());
+        assert!(!validator_repair_decision_is_safe_terminal(
             &evidence, None, &decision
         ));
     }
