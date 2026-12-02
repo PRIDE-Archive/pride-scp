@@ -11,7 +11,30 @@ from pathlib import Path
 from typing import Iterable
 
 VERSION = "pride-scp-hpc-semantic-input-bundler-v0.1"
-PUBLICATION_TEXT_EXTENSIONS = {".csv", ".html", ".json", ".md", ".tsv", ".txt", ".xml"}
+PUBLICATION_CONTENT_EXTENSIONS = {
+    ".csv",
+    ".html",
+    ".json",
+    ".jsonl",
+    ".md",
+    ".pdf",
+    ".tsv",
+    ".txt",
+    ".xml",
+    ".xls",
+    ".xlsx",
+}
+PUBLICATION_TEXT_EXTENSIONS = {
+    ".csv",
+    ".html",
+    ".json",
+    ".jsonl",
+    ".md",
+    ".tsv",
+    ".txt",
+    ".xml",
+}
+PUBLICATION_STRUCTURED_EXTENSIONS = {".csv", ".json", ".jsonl", ".tsv", ".xls", ".xlsx"}
 
 
 def sha256_file(path: Path) -> str:
@@ -63,7 +86,7 @@ def publication_fallback_candidates(manifest: Path, accession: str) -> list[Path
             for path in directory.iterdir()
             if path.is_file()
             and path.name.lower().startswith(prefix)
-            and path.suffix.lower() in PUBLICATION_TEXT_EXTENSIONS
+            and path.suffix.lower() in PUBLICATION_CONTENT_EXTENSIONS
         )
     return sorted(
         set(candidates),
@@ -101,8 +124,9 @@ def rewrite_manifest(accessions: set[str], manifest: Path, out: Path) -> dict[st
         reader = csv.DictReader(fh, delimiter="\t")
         fieldnames = list(reader.fieldnames or [])
         rows = list(reader)
-    if "publication_content_text_path" not in fieldnames:
-        fieldnames.append("publication_content_text_path")
+    for field in ("publication_content_text_path", "publication_content_path"):
+        if field not in fieldnames:
+            fieldnames.append(field)
     selected = []
     copied_by_sha: dict[str, str] = {}
     fallback_dir = out / "publication_texts"
@@ -118,31 +142,49 @@ def rewrite_manifest(accessions: set[str], manifest: Path, out: Path) -> dict[st
         if acc not in accessions:
             continue
         counts["rows"] += 1
-        raw_path = first(row, "publication_content_text_path", "text_path", "content_text_path")
-        src = resolve_content_path(raw_path, manifest)
+        raw_text_path = first(row, "publication_content_text_path", "text_path", "content_text_path")
+        raw_content_path = first(row, "publication_content_path", "content_path", "publication_path")
+        text_src = resolve_content_path(raw_text_path, manifest)
+        content_src = resolve_content_path(raw_content_path, manifest)
         fallbacks = publication_fallback_candidates(manifest, acc)
-        if not src or not src.is_file():
-            src = fallbacks[0] if fallbacks else None
+        if not text_src or not text_src.is_file():
+            text_src = next(
+                (path for path in fallbacks if path.suffix.lower() in PUBLICATION_TEXT_EXTENSIONS),
+                None,
+            )
+        if not content_src or not content_src.is_file():
+            content_src = next(
+                (path for path in fallbacks if path.suffix.lower() in PUBLICATION_STRUCTURED_EXTENSIONS),
+                None,
+            )
         for fallback in fallbacks:
             destination = fallback_dir / fallback.name
             if not destination.is_file():
                 shutil.copy2(fallback, destination)
                 counts["fallback_texts_copied"] += 1
-        if src and src.is_file():
+
+        def copy_content(src: Path | None) -> str:
+            if not src or not src.is_file():
+                return ""
             digest = sha256_file(src)
             if digest in copied_by_sha:
-                rel = copied_by_sha[digest]
+                return copied_by_sha[digest]
             else:
                 safe_name = src.name.replace(" ", "_")
                 dst_name = f"{digest[:16]}_{safe_name}"
                 dst = content_dir / dst_name
-                shutil.copy2(src, dst)
+                if not dst.is_file():
+                    shutil.copy2(src, dst)
                 rel = str(Path("publication_content") / dst_name)
                 copied_by_sha[digest] = rel
                 counts["texts_copied"] += 1
-            row["publication_content_text_path"] = rel
-        else:
-            row["publication_content_text_path"] = ""
+            return rel
+
+        text_rel = copy_content(text_src)
+        content_rel = copy_content(content_src)
+        row["publication_content_text_path"] = text_rel
+        row["publication_content_path"] = content_rel
+        if not text_rel and not content_rel:
             counts["rows_without_local_text"] += 1
         selected.append(row)
     out_manifest = out / "publication_manifest.tsv"
@@ -165,6 +207,16 @@ def copy_v053(src: Path | None, out: Path) -> int:
     return copied
 
 
+def copy_explicit_mapping_manifest(src: Path | None, out: Path) -> str:
+    if not src:
+        return ""
+    if not src.is_file():
+        raise SystemExit(f"explicit row-mapping manifest missing: {src}")
+    destination = out / "explicit_row_mapping_manifest.tsv"
+    shutil.copy2(src, destination)
+    return destination.name
+
+
 def run(args: argparse.Namespace) -> int:
     accessions = read_accessions(args.accessions_file)
     if not accessions:
@@ -177,6 +229,10 @@ def run(args: argparse.Namespace) -> int:
     snapshot_counts = copy_snapshot(accessions, args.snapshot.resolve(), out)
     manifest_counts = rewrite_manifest(set(accessions), args.publication_manifest.resolve(), out)
     v053_files = copy_v053(args.v053_audit.resolve() if args.v053_audit else None, out)
+    explicit_mapping_manifest = copy_explicit_mapping_manifest(
+        args.explicit_row_mapping_manifest.resolve() if args.explicit_row_mapping_manifest else None,
+        out,
+    )
     seed_graph = ""
     if args.seed_graph:
         src = args.seed_graph.resolve()
@@ -191,6 +247,7 @@ def run(args: argparse.Namespace) -> int:
         "snapshot": snapshot_counts,
         "publication_manifest": manifest_counts,
         "v053_files": v053_files,
+        "explicit_row_mapping_manifest": explicit_mapping_manifest,
         "seed_graph": seed_graph,
         "bundle_root": str(out),
     }
@@ -212,9 +269,21 @@ def self_test() -> None:
         (snap / "files" / f"{acc}.json").write_text('[]')
         txt = root / "paper.txt"; txt.write_text("single cell proteomics")
         manifest = root / "manifest.tsv"
-        manifest.write_text("accession\tpublication_content_text_path\n" + f"{acc}\t{txt}\n")
+        manifest.write_text(
+            "accession\tpublication_content_text_path\tpublication_content_path\n"
+            + f"{acc}\t{txt}\t{txt}\n"
+        )
         al = root / "accessions.txt"; al.write_text(acc + "\n")
-        args = argparse.Namespace(accessions_file=al, snapshot=snap, publication_manifest=manifest, output=root/"bundle", seed_graph=None, v053_audit=None, rebuild=True)
+        args = argparse.Namespace(
+            accessions_file=al,
+            snapshot=snap,
+            publication_manifest=manifest,
+            output=root / "bundle",
+            seed_graph=None,
+            v053_audit=None,
+            explicit_row_mapping_manifest=None,
+            rebuild=True,
+        )
         run(args)
         rows = list(csv.DictReader((root/"bundle"/"publication_manifest.tsv").open(), delimiter="\t"))
         rel = Path(rows[0]["publication_content_text_path"])
@@ -223,7 +292,10 @@ def self_test() -> None:
         fallback_dir.mkdir()
         fallback = fallback_dir / f"{acc}_supplementary.txt"
         fallback.write_text("mapping table")
-        manifest.write_text("accession\tpublication_content_text_path\n" + f"{acc}\tmissing.txt\n")
+        manifest.write_text(
+            "accession\tpublication_content_text_path\tpublication_content_path\n"
+            + f"{acc}\tmissing.txt\tmissing.txt\n"
+        )
         run(args)
         assert (root / "bundle" / "publication_texts" / fallback.name).is_file()
         rows = list(csv.DictReader((root / "bundle" / "publication_manifest.tsv").open(), delimiter="\t"))
@@ -240,6 +312,7 @@ def main() -> int:
     p.add_argument("--output", type=Path)
     p.add_argument("--seed-graph", type=Path)
     p.add_argument("--v053-audit", type=Path)
+    p.add_argument("--explicit-row-mapping-manifest", type=Path)
     p.add_argument("--rebuild", action="store_true")
     p.add_argument("--self-test", action="store_true")
     args = p.parse_args()

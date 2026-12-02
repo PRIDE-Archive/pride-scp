@@ -21,9 +21,15 @@ MAPPING_FIELDS = [
     "accession",
     "raw_file",
     "source_name",
+    "cell_identifier",
+    "organism_part",
+    "disease",
+    "treatment",
     "biological_replicate",
     "technical_replicate",
     "sample_type",
+    "cells_per_well",
+    "fraction_identifier",
     "label",
     "carrier_channel",
     "reference_channel",
@@ -62,13 +68,27 @@ def source_paths(manifest: Path, accession: str) -> list[Path]:
     for row in read_tsv(manifest):
         if row.get("accession", "").strip().upper() != accession.upper():
             continue
-        for key in ("publication_content_text_path", "publication_content_path"):
+        for key in (
+            "publication_content_text_path",
+            "publication_content_path",
+            "publication_supplementary_path",
+        ):
             value = row.get(key, "").strip()
             if value:
                 path = Path(value)
                 if not path.is_absolute():
                     path = base / path
-                if path.is_file() and path.suffix.lower() == ".txt":
+                if path.is_file() and path.suffix.lower() in {
+                    ".csv",
+                    ".json",
+                    ".jsonl",
+                    ".md",
+                    ".tsv",
+                    ".txt",
+                    ".xml",
+                    ".xls",
+                    ".xlsx",
+                }:
                     paths.add(path.resolve())
     return sorted(paths)
 
@@ -113,6 +133,16 @@ def extract_claims(paths: list[Path]) -> list[dict[str, Any]]:
     claims: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
     for path in paths:
+        if path.suffix.lower() not in {
+            ".csv",
+            ".json",
+            ".jsonl",
+            ".md",
+            ".tsv",
+            ".txt",
+            ".xml",
+        }:
+            continue
         text = path.read_text(encoding="utf-8", errors="replace")
         for field, value, pattern, scope in rules:
             found = quote_for(text, pattern, value)
@@ -132,6 +162,16 @@ def extract_mappings(accession: str, raws: list[str], paths: list[Path]) -> list
     seen: set[str] = set()
     source_pattern = re.compile(r"\b(?:Sample[ _-]?\d+|B\d{8})\b", re.I)
     for path in paths:
+        if path.suffix.lower() not in {
+            ".csv",
+            ".json",
+            ".jsonl",
+            ".md",
+            ".tsv",
+            ".txt",
+            ".xml",
+        }:
+            continue
         text = path.read_text(encoding="utf-8", errors="replace")
         for line_number, line in enumerate(text.splitlines(), 1):
             matches = [raw for raw, pattern in patterns.items() if pattern.search(line)]
@@ -147,9 +187,15 @@ def extract_mappings(accession: str, raws: list[str], paths: list[Path]) -> list
                     "accession": accession,
                     "raw_file": raw,
                     "source_name": identifier,
+                    "cell_identifier": "not applicable",
+                    "organism_part": "not available",
+                    "disease": "not available",
+                    "treatment": "not available",
                     "biological_replicate": "not applicable",
                     "technical_replicate": "1",
                     "sample_type": "not available",
+                    "cells_per_well": "not applicable",
+                    "fraction_identifier": "1",
                     "label": "not applicable",
                     "carrier_channel": "not applicable",
                     "reference_channel": "not applicable",

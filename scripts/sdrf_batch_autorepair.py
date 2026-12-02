@@ -309,6 +309,9 @@ def run_agent(
     ]
     if args.publication_manifest and args.publication_manifest.is_file():
         cmd.extend(["--publication-manifest", str(args.publication_manifest)])
+    explicit_manifest = getattr(args, "explicit_row_mapping_manifest", None)
+    if explicit_manifest and explicit_manifest.is_file():
+        cmd.extend(["--explicit-row-mapping-manifest", str(explicit_manifest)])
     env = os.environ.copy()
     env.pop("PRIDE_SCP_SCIENTIFIC_AGENT_MODE", None)
     env["PRIDE_SCP_SCIENTIFIC_AGENT_READINESS_TASKS_DIR"] = str(tasks)
@@ -699,6 +702,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--seed-readiness-dir", type=Path)
     p.add_argument("--stage1-root", type=Path)
     p.add_argument("--publication-manifest", type=Path)
+    p.add_argument("--explicit-row-mapping-manifest", type=Path)
     p.add_argument("--skills-root", type=Path)
     p.add_argument("--output", type=Path)
     p.add_argument("--model", default="qwen3.6:27b")

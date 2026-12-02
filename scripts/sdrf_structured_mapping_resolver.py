@@ -93,6 +93,8 @@ FIELD_ALIASES: dict[str, tuple[str, ...]] = {
     ),
     "characteristics[organism]": ("characteristics[organism]", "organism", "species"),
     "characteristics[organism part]": ("characteristics[organism part]", "organism part", "organism_part", "tissue"),
+    "characteristics[disease]": ("characteristics[disease]", "disease", "condition", "disease state", "disease_state"),
+    "characteristics[treatment]": ("characteristics[treatment]", "treatment", "treatment group", "treatment_group"),
     "characteristics[sample type]": ("characteristics[sample type]", "sample type", "sample_type"),
     "characteristics[single cell isolation protocol]": (
         "characteristics[single cell isolation protocol]", "single cell isolation protocol",
@@ -118,6 +120,12 @@ FIELD_ALIASES: dict[str, tuple[str, ...]] = {
         "comment[label]", "label", "channel", "channel name", "channel_name", "channelname",
         "reporter channel", "reporter_channel", "reporter channel name", "reporter_channel_name",
         "tmt channel", "tmt_channel", "quan channel", "quan_channel",
+    ),
+    "comment[carrier channel]": (
+        "comment[carrier channel]", "carrier channel", "carrier_channel", "carrier", "carrier label",
+    ),
+    "comment[reference channel]": (
+        "comment[reference channel]", "reference channel", "reference_channel", "reference", "reference label",
     ),
 }
 
@@ -255,6 +263,10 @@ def canonical_record(row: dict[str, Any], source: Path) -> dict[str, str] | None
             field
             and (
                 row_specific_value(field, sval)
+                or (
+                    field in {"comment[carrier channel]", "comment[reference channel]"}
+                    and norm_text(sval) in {"not applicable", "not available"}
+                )
                 or (
                     is_trusted_community_sdrf_source(source)
                     and community_explicit_value(field, sval)

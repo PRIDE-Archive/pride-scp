@@ -241,6 +241,9 @@ def run_bridge(args: argparse.Namespace, accs: list[str], candidate_root: Path, 
         cmd += ["--seed-readiness-dir", str(seed)]
     if args.publication_manifest and args.publication_manifest.is_file():
         cmd += ["--publication-manifest", str(args.publication_manifest)]
+    explicit_manifest = getattr(args, "explicit_row_mapping_manifest", None)
+    if explicit_manifest and explicit_manifest.is_file():
+        cmd += ["--explicit-row-mapping-manifest", str(explicit_manifest)]
     if args.agent_sif:
         cmd += ["--agent-sif", str(args.agent_sif)]
     if args.readiness_sif:
@@ -803,6 +806,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--output", type=Path)
     p.add_argument("--seed-readiness-dir", type=Path)
     p.add_argument("--publication-manifest", type=Path)
+    p.add_argument("--explicit-row-mapping-manifest", type=Path)
     p.add_argument("--repo-root", type=Path, default=Path.cwd())
     p.add_argument("--model", default="qwen3.6:27b")
     p.add_argument("--review-model", default="")
