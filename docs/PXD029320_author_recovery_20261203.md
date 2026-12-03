@@ -151,7 +151,7 @@ replicates and resolving reporter/standard roles and identifiers remains necessa
 The 116 reporter observations without wells and 39 unexpanded RAW rows must not
 be relabeled as single cells merely to satisfy the single-cell validator.
 
-Acceptance details are saved as `validation/native-v184-acceptance.json` in the
+Acceptance details are saved as `native-source-safety-acceptance.json` in the
 remote package and `work/pxd029320_recovery_20261203/native-v184-acceptance.json`
 locally. Full native artifacts are retained in the remote `output-agent` and local
 `work/pxd029320_recovery_20261203/native-v184` directories. Final local checks passed:
