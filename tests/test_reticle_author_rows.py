@@ -54,6 +54,86 @@ class RecoveryTests(unittest.TestCase):
             with self.subTest(data=data[-20:]), self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
                 mod.recover(self.sources(), {"run.raw"}, path)
 
+    def preparation_inputs(self):
+        primary = self.manuscript()
+        reference = primary.with_name("schoof-2021-primary.txt")
+        project = Path(__file__).parents[1] / "work/python/pride_project_cache/projects/PXD029320.json"
+        if not reference.exists() or not project.exists():
+            self.skipTest("local reviewed reference or project unavailable")
+        return primary, reference, json.loads(project.read_text())
+
+    def test_standard_chain_requires_pins_sections_and_complete_preparation(self):
+        primary, reference, protocol = self.preparation_inputs()
+        proof = mod.standard_preparation_proof(primary, reference, protocol)
+        self.assertEqual(proof["reference"]["doi"], mod.REFERENCE_DOI)
+        changed_path = self.root / "reference.txt"
+        changed_path.write_bytes(reference.read_bytes() + b"tamper")
+        with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
+            mod.standard_preparation_proof(primary, changed_path, protocol)
+        for missing_primary, missing_protocol in ((None, protocol), (primary, None)):
+            with self.assertRaisesRegex(ValueError, "requires primary manuscript and project protocol"):
+                mod.standard_preparation_proof(missing_primary, reference, missing_protocol)
+        for claim in (mod.REFERENCE_DOI,
+                      "Mass spectrometry sample preparation of MS3 bulk data.",
+                      "Mass spectrometry sample preparation of single-cell samples.",
+                      "MS3 bulk data was treated the same as a booster plate",
+                      "For the booster plates, the amount of trypsin",
+                      "was increased to 10 ng", "was labeled so that an equal number of wells"):
+            changed = reference.read_bytes().replace(claim.encode(), b"missing")
+            changed_path.write_bytes(changed)
+            with self.subTest(claim=claim), patch.object(mod, "REFERENCE_TEXT_SHA256", hashlib.sha256(changed).hexdigest()):
+                with self.assertRaisesRegex(ValueError, "chain proof missing"):
+                    mod.standard_preparation_proof(primary, changed_path, protocol)
+        for claim in ("Sample Preparation of Diluted Standard", "described (7)",
+                      "MS3 reference library", "7. Schoof, E. M.", "A bulk-sorted OCI-AML8227 carrier was added"):
+            changed = primary.read_bytes().replace(claim.encode(), b"missing")
+            changed_path.write_bytes(changed)
+            with self.subTest(claim=claim), patch.object(mod, "MANUSCRIPT_TEXT_SHA256", hashlib.sha256(changed).hexdigest()):
+                with self.assertRaisesRegex(ValueError, "chain proof missing"):
+                    mod.standard_preparation_proof(changed_path, reference, protocol)
+        missing = copy.deepcopy(protocol)
+        missing["sampleProcessingProtocol"] = " ".join(missing["sampleProcessingProtocol"].split()).casefold().replace(
+            "for the carrier plates, the amount of trypsin was increased to 10 ng", "missing")
+        with self.assertRaisesRegex(ValueError, "supporting carrier trypsin"):
+            mod.standard_preparation_proof(primary, reference, missing)
+
+    def test_real_standard_chain_only_changes_39_standard_enzymes(self):
+        import csv
+        primary, reference, protocol = self.preparation_inputs()
+        evidence = primary.parent.parent
+        with (evidence / "PXD029320.v177-baseline.sdrf.tsv").open() as handle:
+            reader = csv.DictReader(handle, delimiter="\t")
+            headers, rows = reader.fieldnames, list(reader)
+        sources = mod.Sources(evidence / "author_sources", evidence / "author_repository_tree.json")
+        inventory = {row["comment[data file]"] for row in rows}
+        previous_observations, _ = mod.recover(sources, inventory, primary)
+        observations, summary = mod.recover(sources, inventory, primary, reference, protocol)
+        previous = mod.candidate_rows(headers, rows, previous_observations, protocol)
+        output = mod.candidate_rows(headers, rows, observations, protocol)
+        self.assertEqual(len(output), 967)
+        standards = [o for o in observations if "standard_preparation_source" in o]
+        self.assertEqual(len(standards), 39)
+        self.assertEqual(summary["standard_preparation_proof"]["reference"]["text_sha256"], mod.REFERENCE_TEXT_SHA256)
+        self.assertTrue(all(o.get("author_sample_role") == "diluted standard" for o in standards))
+        self.assertTrue(all("standard_preparation_source" not in o for o in observations if o.get("author_channel")))
+        self.assertEqual(sum(r[mod.CLEAVAGE_AGENT] == mod.TRYPSIN for r in output), 909)
+        self.assertEqual(sum(r[mod.CLEAVAGE_AGENT] == "not available" for r in output), 58)
+        for before, after in zip(previous, output):
+            if after["characteristics[sample type]"] == "standard":
+                self.assertEqual(before[mod.CLEAVAGE_AGENT], "not available")
+                self.assertEqual(after[mod.CLEAVAGE_AGENT], mod.TRYPSIN)
+                self.assertEqual({k: v for k, v in before.items() if k != mod.CLEAVAGE_AGENT},
+                                 {k: v for k, v in after.items() if k != mod.CLEAVAGE_AGENT})
+            else:
+                self.assertEqual(before, after)
+        conflicting = copy.deepcopy(rows)
+        raw = standards[0]["raw_file"]
+        next(r for r in conflicting if r["comment[data file]"] == raw)[mod.CLEAVAGE_AGENT] = "NT=Lys-C;AC=MS:1001309"
+        with self.assertRaisesRegex(ValueError, "concrete conflict"):
+            mod.candidate_rows(headers, conflicting, observations, protocol)
+        with self.assertRaisesRegex(ValueError, "supporting carrier trypsin"):
+            mod.candidate_rows(headers, rows, observations)
+
     def test_manuscript_requires_doi_accession_section_and_assertion(self):
         original = self.manuscript().read_bytes()
         for claim in (mod.MANUSCRIPT_DOI, "PXD029320", "Experimental Design and Statistical Rationale",

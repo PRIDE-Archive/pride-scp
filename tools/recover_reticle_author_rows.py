@@ -46,6 +46,11 @@ MANUSCRIPT_TEXT_SHA256 = "c67b478690d6bcb0aed3cd85bd9bfc119e7a50b26f7e35ce599450
 MANUSCRIPT_PDF_SHA256 = "f9e6cdf84ec8fefd9dd49c3c120c6b5e6ecfa724a4ec6eeceab5889d30a8723a"
 BIOLOGICAL_REPLICATE = "characteristics[biological replicate]"
 POPULATIONS = {"CD34-", "CD34+CD38-", "CD34+CD38+"}
+REFERENCE_DOI = "10.1038/s41467-021-23667-y"
+REFERENCE_TEXT_SHA256 = "50080e3642024e50439e7d445836b0b6dd47ac48633cce08dd2de953e2ab83ce"
+REFERENCE_PDF_SHA256 = "748ef0f37643e191f49edfd57619328050a3c080be49def0efbf47dbe93473a7"
+CLEAVAGE_AGENT = "comment[cleavage agent details]"
+TRYPSIN = "NT=Trypsin;AC=MS:1001251"
 
 
 def manuscript_proof(path: Path) -> dict:
@@ -200,8 +205,69 @@ def closeout_mapping(sources: Sources) -> list[dict]:
     return mappings
 
 
-def recover(sources: Sources, inventory: set[str], manuscript_text: Path | None = None) -> tuple[list[dict], dict]:
+def carrier_preparation_supported(protocol: dict) -> bool:
+    text = " ".join(protocol.get("sampleProcessingProtocol", "").split()).casefold()
+    return protocol.get("accession") == "PXD029320" and all(claim.casefold() in text for claim in (
+        "the 500-cell carrier plate wells were labeled with 13 mM of TMTPro-126 reagent in each well",
+        "the carrier plate was pooled and desalted",
+        "14 single cells plus the equivalent of 200 carrier channel cells",
+        "For the carrier plates, the amount of trypsin was increased to 10 ng",
+    ))
+
+
+def standard_preparation_proof(manuscript: Path | None, reference: Path, protocol: dict | None) -> dict:
+    """Follow preparation statements in two pinned primary sources, not search settings."""
+    if manuscript is None or protocol is None:
+        raise ValueError("standard preparation chain requires primary manuscript and project protocol")
+    primary = manuscript_proof(manuscript)
+    current = " ".join(manuscript.read_text().split())
+    diluted = current.split("Sample Preparation of Diluted Standard", 1)[-1].split(
+        "Sample Preparation of Single-Cell Samples", 1)[0]
+    if "Sample Preparation of Diluted Standard" not in current or not all(claim in diluted for claim in (
+        "Peptide concentration of the TMTpro labeled OCI-AML8227 sample",
+        "that was used to measure the MS3 reference library as previously",
+        "described (7) was determined via nanodrop",
+        "A bulk-sorted OCI-AML8227 carrier was added",
+    )) or not all(claim in current for claim in (
+        "7. Schoof, E. M.", "Nat. Commun. 12, 3341",
+        "titative single-cell proteomics as a tool to characterize cellular hierarchies.",
+    )):
+        raise ValueError("primary manuscript standard preparation chain proof missing")
+    data = reference.read_bytes()
+    if hashlib.sha256(data).hexdigest() != REFERENCE_TEXT_SHA256:
+        raise ValueError("reference manuscript text SHA256 mismatch")
+    text = " ".join(data.decode("utf-8").split())
+    single = text.split("Mass spectrometry sample preparation of single-cell samples.", 1)
+    bulk = text.split("Mass spectrometry sample preparation of MS3 bulk data.", 1)
+    if (REFERENCE_DOI not in text or len(single) != 2 or len(bulk) != 2
+            or not all(claim in single[-1].split("Mass spectrometry sample preparation of MS3 bulk data.", 1)[0]
+                       for claim in ("For the booster plates, the amount of trypsin",
+                                     "was increased to 10 ng in order to digest"))
+            or not all(claim in bulk[-1].split("Mass spectrometry data collection", 1)[0]
+                       for claim in ("MS3 bulk data was treated the same as a booster plate, with the exception that it",
+                                     "was labeled so that an equal number of wells"))):
+        raise ValueError("reference manuscript standard preparation chain proof missing")
+    # Reuse the single-cell protocol gate and require explicit carrier preparation.
+    candidate_rows([], [], [], protocol)
+    if not carrier_preparation_supported(protocol):
+        raise ValueError("standard preparation chain requires project protocol supporting carrier trypsin")
+    return {"primary": primary, "primary_section": "Sample Preparation of Diluted Standard",
+            "reference_number": 7,
+            "reference": {"doi": REFERENCE_DOI, "text_sha256": REFERENCE_TEXT_SHA256,
+                          "pdf_sha256": REFERENCE_PDF_SHA256,
+                          "sections": ["Mass spectrometry sample preparation of MS3 bulk data",
+                                       "Mass spectrometry sample preparation of single-cell samples"]},
+            "project_accession": "PXD029320",
+            "project_protocol_sha256": hashlib.sha256(protocol["sampleProcessingProtocol"].encode()).hexdigest(),
+            "scope": "exact author-mapped diluted standards only",
+            "proof": "cited MS3 bulk preparation equals booster except labelling; booster uses 10 ng trypsin; project protocol supports added carrier digestion"}
+
+
+def recover(sources: Sources, inventory: set[str], manuscript_text: Path | None = None,
+            reference_manuscript_text: Path | None = None, protocol: dict | None = None) -> tuple[list[dict], dict]:
     proof = manuscript_proof(manuscript_text) if manuscript_text is not None else None
+    standard_proof = (standard_preparation_proof(manuscript_text, reference_manuscript_text, protocol)
+                      if reference_manuscript_text is not None else None)
     observations = []
     seen = set()
     cells = set()
@@ -301,10 +367,16 @@ def recover(sources: Sources, inventory: set[str], manuscript_text: Path | None 
         observations.append(item)
     if not observations:
         raise ValueError("no author reporter metadata found")
+    if standard_proof is not None:
+        for item in observations:
+            if item.get("author_sample_role") == "diluted standard":
+                item[CLEAVAGE_AGENT] = TRYPSIN
+                item["standard_preparation_source"] = copy.deepcopy(standard_proof)
     if proof is not None:
         canonical_biological_units(observations, proof)
     return observations, {
         "biological_unit_proof": proof,
+        "standard_preparation_proof": standard_proof,
         "canonical_biological_unit_observations": sum(BIOLOGICAL_REPLICATE in x for x in observations),
         "author_commit": sources.commit,
         "mapped_raws": len(raw_groups),
@@ -338,12 +410,11 @@ def candidate_rows(headers: list[str], rows: list[dict], observations: list[dict
             "the carrier plate was pooled and desalted",
             "14 single cells plus the equivalent of 200 carrier channel cells",
         ))
-        carrier_trypsin_supported = carrier_supported and (
-            "For the carrier plates, the amount of trypsin was increased to 10 ng"
-            .casefold() in text.casefold()
-        )
+        carrier_trypsin_supported = carrier_preparation_supported(protocol)
         supported.add("characteristics[biological replicate]")
         supported.update({"characteristics[sample type]", "characteristics[cells per well]", "characteristics[single cell isolation protocol]", "comment[cleavage agent details]"})
+    if any("standard_preparation_source" in item for item in observations) and not carrier_trypsin_supported:
+        raise ValueError("standard preparation chain requires project protocol supporting carrier trypsin")
     by_raw = {}
     for item in observations:
         by_raw.setdefault(item["raw_file"], []).append(item)
@@ -370,6 +441,13 @@ def candidate_rows(headers: list[str], rows: list[dict], observations: list[dict
                     raise ValueError(f"standard has a concrete cell identity: {raw}")
                 row = copy.deepcopy(base)
                 row["characteristics[sample type]"] = "standard"
+                if "standard_preparation_source" in item:
+                    if item.get(CLEAVAGE_AGENT) != TRYPSIN:
+                        raise ValueError("standard preparation chain cleavage claim missing")
+                    if row.get(CLEAVAGE_AGENT, "") not in {"", "not available", "not applicable", TRYPSIN}:
+                        raise ValueError(f"concrete conflict: {raw}/{CLEAVAGE_AGENT}")
+                    if CLEAVAGE_AGENT in headers:
+                        row[CLEAVAGE_AGENT] = TRYPSIN
                 result.append(row)
                 continue
             is_carrier = carrier_supported and item.get("author_channel") == "126" and "characteristics[cell identifier]" not in item
@@ -422,14 +500,15 @@ def main() -> None:
     p.add_argument("--output-dir", required=True, type=Path)
     p.add_argument("--project-json", type=Path, help="Optional deposited PXD029320 protocol for exact well-scoped preparation fields")
     p.add_argument("--manuscript-text", type=Path, help="Optional SHA256-pinned primary manuscript extraction for exact cell biological units")
+    p.add_argument("--reference-manuscript-text", type=Path, help="Optional SHA256-pinned cited preparation extraction for exact standards, requires manuscript and project protocol")
     args = p.parse_args()
     if args.fetch:
         fetch_sources(args.source_root, args.source_tree)
     with args.candidate.open(newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
         headers, rows = list(reader.fieldnames or []), list(reader)
-    observations, summary = recover(Sources(args.source_root, args.source_tree), {r["comment[data file]"] for r in rows}, args.manuscript_text)
     protocol = json.loads(args.project_json.read_text()) if args.project_json else None
+    observations, summary = recover(Sources(args.source_root, args.source_tree), {r["comment[data file]"] for r in rows}, args.manuscript_text, args.reference_manuscript_text, protocol)
     output = candidate_rows(headers, rows, observations, protocol)
     if args.project_json:
         summary["project_sha256"] = hashlib.sha256(args.project_json.read_bytes()).hexdigest()
