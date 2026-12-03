@@ -42,6 +42,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_fetch_pins_revision_and_verifies_downloaded_sources(self):
         self.add_standard()
+        self.add_closeout()
         self.sources()
         tree_data = (self.root / "tree.json").read_bytes()
         urls = []
@@ -57,9 +58,10 @@ class RecoveryTests(unittest.TestCase):
         root, tree = self.root / "fetched", self.root / "fetched/tree.json"
         with patch.object(mod, "urlopen", side_effect=response):
             mod.fetch_sources(root, tree)
-        recovered, _ = mod.recover(mod.Sources(root, tree), {"run.raw", "standard.raw"})
-        self.assertEqual(len(recovered), 3)
+        recovered, _ = mod.recover(mod.Sources(root, tree), {"run.raw", "standard.raw", "a.raw", "b.raw", "c.raw"})
+        self.assertEqual(len(recovered), 6)
         self.assertTrue(any(url.endswith("100x/mapping.csv") for url in urls))
+        self.assertTrue(any(url.endswith(mod.CLOSEOUT_NOTEBOOK) for url in urls))
         self.assertTrue(all(mod.AUTHOR_COMMIT in url for url in urls))
 
     def add_standard(self, raw="standard.raw"):
@@ -187,7 +189,7 @@ class RecoveryTests(unittest.TestCase):
         root = Path(__file__).parents[1]
         evidence = root / "work/pxd029320_recovery_20261203"
         project = root / "work/python/pride_project_cache/projects/PXD029320.json"
-        if not project.exists():
+        if not project.exists() or not (evidence / "author_repository_tree.json").exists() or not (evidence / "PXD029320.v177-baseline.sdrf.tsv").exists():
             self.skipTest("local deposited protocol unavailable")
         import csv
         sources = mod.Sources(evidence / "author_sources", evidence / "author_repository_tree.json")
@@ -230,6 +232,60 @@ class RecoveryTests(unittest.TestCase):
             next(r for r in changed if r["comment[data file]"] == raw)[field] = value
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "concrete conflict"):
                 mod.candidate_rows(headers, changed, observations, protocol)
+
+    def test_carrier_requires_every_explicit_protocol_claim(self):
+        claims = [
+            "the 500-cell carrier plate wells were labeled with 13 mM of TMTPro-126 reagent in each well",
+            "the carrier plate was pooled and desalted",
+            "14 single cells plus the equivalent of 200 carrier channel cells",
+        ]
+        protocol = {"accession": "PXD029320", "sampleProcessingProtocol":
+                    "sorted at single-cell resolution. Cell sorting was done on a FACSAria III instrument. "
+                    "protein lysates from the single cells were digested with 2 ng of Trypsin. "
+                    "peptides were labeled with TMTPro reagents. " + ". ".join(claims)}
+        name = "results/scMS/MS2_500/meta.txt"
+        self.names[name] += "run.raw\t127C\t1\t13\t\t\t\t\n"
+        observations, _ = mod.recover(self.sources(), {"run.raw"})
+        row = {"comment[data file]": "run.raw", "source name": "original",
+               "characteristics[sample type]": "not available",
+               "characteristics[cell identifier]": "not available",
+               "characteristics[biological replicate]": "not applicable",
+               "characteristics[cells per well]": "not available", "comment[label]": "TMTpro"}
+        original = copy.deepcopy(row)
+        output = mod.candidate_rows(list(row), [row], observations, protocol)
+        self.assertEqual(row, original)
+        self.assertEqual(output[1]["characteristics[sample type]"], "carrier")
+        self.assertEqual(output[1]["characteristics[biological replicate]"], "pooled")
+        self.assertEqual(output[1]["characteristics[cell identifier]"], "carrier")
+        self.assertEqual(output[1]["characteristics[cells per well]"], "not available")
+        self.assertEqual(output[2]["characteristics[sample type]"], "not available")
+        self.assertEqual(output[2]["characteristics[cell identifier]"], "not available")
+        for claim in claims:
+            missing = dict(protocol, sampleProcessingProtocol=protocol["sampleProcessingProtocol"].replace(claim, ""))
+            with self.subTest(missing=claim):
+                result = mod.candidate_rows(list(row), [row], observations, missing)
+                self.assertEqual(result[1]["characteristics[sample type]"], "not available")
+        with self.assertRaisesRegex(ValueError, "does not support"):
+            mod.candidate_rows(list(row), [row], observations, dict(protocol, accession="PXD000000"))
+        for field, value in [("characteristics[sample type]", "single cell"),
+                             ("characteristics[cell identifier]", "concrete"),
+                             ("characteristics[biological replicate]", "1")]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                mod.candidate_rows(list(row), [dict(row, **{field: value})], observations, protocol)
+
+    def test_closeout_notebook_hash_and_separate_cell_scope(self):
+        self.add_closeout()
+        sources = self.sources()
+        (self.root / mod.CLOSEOUT_NOTEBOOK).write_text("tampered")
+        with self.assertRaisesRegex(ValueError, "blob mismatch"):
+            mod.recover(sources, {"run.raw", "a.raw", "b.raw", "c.raw"})
+        notebook = json.loads(self.names[mod.CLOSEOUT_NOTEBOOK])
+        read, mapping = notebook["cells"][0]["source"][0].splitlines()
+        notebook["cells"] = [{"cell_type": "code", "source": [read]},
+                             {"cell_type": "code", "source": [mapping]}]
+        self.names[mod.CLOSEOUT_NOTEBOOK] = json.dumps(notebook)
+        with self.assertRaisesRegex(ValueError, "no exact literal"):
+            mod.recover(self.sources(), {"run.raw", "a.raw", "b.raw", "c.raw"})
 
     def test_closeout_tampering_rejected(self):
         self.add_closeout()
