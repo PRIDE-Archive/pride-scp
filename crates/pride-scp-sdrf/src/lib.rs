@@ -1056,6 +1056,12 @@ fn add_json_evidence(
 ) {
     let mut leaves = Vec::new();
     json_string_leaves(value, "", &mut leaves);
+    if kind == "pride_project" {
+        // CV bookkeeping can exhaust the item cap before this late-sorted
+        // protocol is reached. Keep its head, tail and continuations together
+        // ahead of lower-priority project leaves, without changing other order.
+        leaves.sort_by_key(|(path, _)| !path.eq_ignore_ascii_case("sampleProcessingProtocol"));
+    }
     for (path, text) in leaves {
         if relevant_sdrf_metadata_path(&path) {
             let label = format!("{prefix}:{path}");
@@ -20009,7 +20015,15 @@ mod tests {
             "μ  \n".repeat(800),
             "z".repeat(1800),
         );
-        let project = serde_json::json!({"sampleProcessingProtocol": protocol});
+        let project = serde_json::json!({
+            "sampleProcessingProtocol": protocol,
+            // Actual project JSON includes many relevant CV leaves before the
+            // alphabetically late protocol. Reserved capacity alone is not
+            // enough if this bookkeeping still fills every reserved item.
+            "organisms": (0..50).map(|i| serde_json::json!({
+                "name": format!("organism {i}"), "cvLabel": "NEWT"
+            })).collect::<Vec<_>>()
+        });
         // Exercise both byte-limited and item-limited source excerpts using the
         // same cap and helper sequence as build_evidence.
         for max_items in [128, 32] {
