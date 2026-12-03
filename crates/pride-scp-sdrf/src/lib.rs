@@ -6748,12 +6748,32 @@ fn retrieve_from_registered_sources(
 }
 
 const PRIDEQC_ACTION: &str = "RUN_PRIDEQC_TMT_REPORTER_EVIDENCE";
+const DEFAULT_PRIDEQC_PACKAGE: &str =
+    "prideQC @ git+https://github.com/PRIDE-Archive/prideQC.git@1710121";
+
+fn verify_prideqc_raw_evidence(prefix: &[String]) -> Result<()> {
+    let output = run_prideqc_command(prefix, &["raw-evidence".into(), "--help".into()])
+        .context("probe prideQC raw-evidence support")?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let mut detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if detail.is_empty() {
+        detail = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    }
+    if detail.is_empty() {
+        detail = format!("command exited with {}", output.status);
+    }
+    bail!("prideQC does not provide the required raw-evidence command: {detail}");
+}
 
 fn prideqc_command_prefix(runtime: &PrideQcRuntime) -> Result<Vec<String>> {
     if let Ok(path) = std::env::var("PRIDEQC_BIN") {
         let path = PathBuf::from(path);
         if path.is_file() {
-            return Ok(vec![path.display().to_string()]);
+            let prefix = vec![path.display().to_string()];
+            verify_prideqc_raw_evidence(&prefix)?;
+            return Ok(prefix);
         }
         bail!("PRIDEQC_BIN is not an executable file: {}", path.display());
     }
@@ -6761,21 +6781,27 @@ fn prideqc_command_prefix(runtime: &PrideQcRuntime) -> Result<Vec<String>> {
     if let Ok(python) = std::env::var("PRIDEQC_PYTHON") {
         let python = PathBuf::from(python);
         if python.is_file() {
-            return Ok(vec![
+            let prefix = vec![
                 python.display().to_string(),
                 "-c".into(),
                 "from prideqc.cli import main; main()".into(),
-            ]);
+            ];
+            verify_prideqc_raw_evidence(&prefix)?;
+            return Ok(prefix);
         }
         bail!("PRIDEQC_PYTHON is not a file: {}", python.display());
     }
 
-    if Command::new("prideqc").arg("--help").output().is_ok() {
-        return Ok(vec!["prideqc".into()]);
+    let path_prefix = vec!["prideqc".into()];
+    if let Ok(output) = run_prideqc_command(&path_prefix, &["raw-evidence".into(), "--help".into()])
+    {
+        if output.status.success() {
+            return Ok(path_prefix);
+        }
     }
     if !runtime.install_if_missing {
         bail!(
-            "prideQC is not available on PATH; rerun with --prideqc-install-if-missing or set PRIDEQC_BIN"
+            "prideQC with raw-evidence support is not available on PATH; rerun with --prideqc-install-if-missing or set PRIDEQC_BIN"
         );
     }
     if Command::new("uv").arg("--version").output().is_err() {
@@ -6800,7 +6826,10 @@ fn prideqc_command_prefix(runtime: &PrideQcRuntime) -> Result<Vec<String>> {
     let install = Command::new("uv")
         .args(["pip", "install", "--python"])
         .arg(&python)
-        .arg("prideQC")
+        .arg(
+            std::env::var("PRIDEQC_PACKAGE")
+                .unwrap_or_else(|_| DEFAULT_PRIDEQC_PACKAGE.to_string()),
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -6818,7 +6847,15 @@ fn prideqc_command_prefix(runtime: &PrideQcRuntime) -> Result<Vec<String>> {
             executable.display()
         );
     }
-    Ok(vec![executable.display().to_string()])
+    let prefix = vec![executable.display().to_string()];
+    verify_prideqc_raw_evidence(&prefix).with_context(|| {
+        format!(
+            "installed prideQC from {}; use PRIDEQC_PACKAGE to override the package source",
+            std::env::var("PRIDEQC_PACKAGE")
+                .unwrap_or_else(|_| DEFAULT_PRIDEQC_PACKAGE.to_string())
+        )
+    })?;
+    Ok(prefix)
 }
 
 fn run_prideqc_command(prefix: &[String], args: &[String]) -> Result<std::process::Output> {
