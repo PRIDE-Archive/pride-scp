@@ -267,3 +267,70 @@ v186 package after verifying candidate, adapter, binary, and both manuscript
 hashes remotely. No native v186 passing result is claimed before that job and
 its source-preservation audit finish. This remains a source-specific recovery
 step feeding the native agent, not autonomous general-purpose web discovery.
+
+## Separate diagnostic: recovered single-cell rows pass, 18:13 UTC
+
+A read-only projection of the completed v185 native artifact selected exactly
+its 812 rows whose supported sample role is `single cell`. No field values were
+changed. The pinned external single-cell validator passed this diagnostic with
+`--use_ols_cache_only`, including ontology checks: exit `0`, no errors, and the
+validator's success message. The source artifact SHA256 is
+`8783ca0cfb1e9ead1f1b254b1d4c3b55384423bba1597d250952f5983b2c2308`.
+
+This verifies the recovered single-cell branch, not the complete accession.
+The other 155 rows remain in the full native artifact. They were excluded only
+from the explicitly named diagnostic, not silently removed from a submission
+candidate. Full-project readiness is still false. The diagnostic and its exact
+command are retained under the v185 package's `diagnostic-single-cell-only/`
+directory. The 58 unassigned 127C reporter observations still need source-backed
+role/material mapping, and the validator still rejects non-single-cell
+`not applicable` biological-replicate values in the complete table.
+
+## Final native v186 outcome, 18:19 UTC
+
+Slurm job `47968315` completed `0:0` in 6m20s. The strengthened native audit
+passed: all 967 rows, 97 RAW identities, 812 cell mappings and biological-unit
+indices, 39 standards, and 58 carriers survived. All 909 source-supported
+trypsin assignments remained exact, and all 58 unsupported enzyme assignments
+remained unknown. No unresolved cell identity or biological unit was invented.
+The evidence packet stayed at 128 items and 51,787 UTF-8 bytes.
+
+The complete SDRF still does **not** pass external validation. The nine repeated
+reports have the same codes as v185, despite reducing unknown enzymes from 97
+rows to 58. Counts of validator messages are therefore not a measure of the
+number of repaired rows. Exact unresolved row groups in the final native output:
+
+| Group | Rows | Remaining validation-relevant state |
+| --- | ---: | --- |
+| Single cells | 812 | Supported identities and biological units preserved; the independent single-cell-only ontology diagnostic passes. |
+| Standards | 39 | Enzyme now source-supported; biological replicate remains `not applicable`, which the pinned single-cell template rejects. |
+| Pooled carriers | 58 | Carrier identities, pooled biological-unit value, and scoped enzyme are preserved. |
+| Unassigned TMT127C observations | 58 | Physical sample role, cell identity, and enzyme remain unsupported; baseline biological replicate remains `not applicable`. |
+
+The author analysis excludes both 126 and 127C before single-cell analysis, but
+this alone does not prove whether the 127C material is a blank, reference,
+carrier, or unused measurement channel. A statement about empty 127C in the
+different diluted-standard layout is not evidence for these single-cell runs.
+The 58 observations remain in the full candidate, rather than being silently
+dropped or given guessed metadata to obtain a validator pass.
+
+The remaining source clarification must identify the physical role of 127C in
+each of the 58 exact RAW/run mappings. If it contains material, its preparation
+and applicable sample/unit identity are needed. If it is genuinely unassigned,
+that requires explicit source evidence before choosing a physical-sample SDRF
+projection. Separately, the template's requirement for concrete biological
+replicates on standard rows needs a source-supported representation or an
+agreed role-aware validation policy. Arbitrary replicate numbers are not a fix.
+No validator rules were weakened in this work.
+
+Remote acceptance evidence:
+`/nfs/research/juan/singj/PXD029320_AUTHOR_RECOVERY_20261203_v186/native-role-scope-acceptance.json`.
+The exact final validator output remains under
+`output-agent/workspaces/PXD029320/external_validation.final.json` in that package.
+Both files and the final native table were downloaded to
+`work/pxd029320_recovery_20261203/native-v186/`.
+
+All 33 focused adapter tests pass. The unchanged native acceptance binary was
+built after 421 Rust library tests passed with one ignored test. These changes
+are committed source-recovery and safety improvements with real native
+acceptance, but not a passing full accession or a fresh 23-project score.
