@@ -4494,6 +4494,14 @@ fn manual_picking_evidence(hay: &str) -> bool {
         || ((hay.contains("oocyte-cumulus complex") || hay.contains("oocyte cumulus complex"))
             && (hay.contains("retrieved under binocular microscope")
                 || hay.contains("retrieved under a binocular microscope")))
+        || (hay.contains("micro knife")
+            && (hay.contains("blastomere")
+                || hay.contains("single cell")
+                || hay.contains("single-cell")))
+        || ((hay.contains("individually pipetted") || hay.contains("individually pipetting"))
+            && (hay.contains("blastomere")
+                || hay.contains("single cell")
+                || hay.contains("single-cell")))
 }
 
 fn strong_manual_picking_evidence(hay: &str) -> bool {
@@ -22919,6 +22927,21 @@ mod v18_generalization_tests {
             "manuscript_text",
             "publication:methods",
             "Oocyte-cumulus complexes were retrieved under binocular microscope.",
+        )];
+
+        let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
+
+        assert_eq!(value, "manual picking");
+        assert_eq!(refs, vec!["E1"]);
+    }
+
+    #[test]
+    fn microknife_and_individual_blastomere_pipetting_map_to_manual_picking() {
+        let evidence = vec![item(
+            "E1",
+            "manuscript_text",
+            "publication:methods",
+            "The animal cap was dissected using a micro knife, and the resulting blastomeres were individually pipetted into an array.",
         )];
 
         let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
