@@ -5645,7 +5645,6 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         existing_sdrf_has_bidirectional_repository_coverage(p, &raw_files)
             || existing_sdrf_is_strict_repository_subset(p, &raw_files)
             || existing_sdrf_has_repository_archive_uri_coverage(p, &repository_archives)
-            || existing_sdrf_has_explicit_source_rows(p)
             // A staged identity skeleton is an approved row/file identity input.
             // It may name members of generic repository archives that are not
             // present in the PRIDE file inventory. Preserve those protected rows
@@ -12445,32 +12444,6 @@ fn existing_sdrf_has_repository_archive_uri_coverage(
     !data_files.is_empty()
 }
 
-fn existing_sdrf_has_explicit_source_rows(path: &Path) -> bool {
-    if !existing_sdrf_is_usable(path) {
-        return false;
-    }
-    let Ok((headers, rows)) = read_existing_sdrf_table(path) else {
-        return false;
-    };
-    let Some(data_idx) = header_first_index(&headers, "comment[data file]") else {
-        return false;
-    };
-    let mut data_files = BTreeSet::new();
-    for row in rows {
-        let Some(data_file) = row.get(data_idx).map(|value| data_file_basename(value)) else {
-            return false;
-        };
-        if data_file.is_empty()
-            || data_file.eq_ignore_ascii_case("not available")
-            || data_file.eq_ignore_ascii_case("not applicable")
-        {
-            return false;
-        }
-        data_files.insert(data_file.to_ascii_lowercase());
-    }
-    data_files.len() >= 2
-}
-
 fn existing_sdrf_is_strict_repository_subset(path: &Path, raw_files: &[RawFile]) -> bool {
     if raw_files.is_empty() || !existing_sdrf_is_usable(path) {
         return false;
@@ -16973,42 +16946,6 @@ mod tests {
         assert!(!existing_sdrf_has_repository_archive_uri_coverage(
             &path, &archives
         ));
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn explicit_public_sdrf_rows_do_not_require_file_uri_column() {
-        let dir = tmp();
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("public-source.sdrf.tsv");
-        fs::write(
-            &path,
-            concat!(
-                "source name\tcomment[data file]\n",
-                "sample_1\tcell_1.d\n",
-                "sample_2\tcell_2.d\n"
-            ),
-        )
-        .unwrap();
-        assert!(existing_sdrf_has_explicit_source_rows(&path));
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn explicit_public_sdrf_rows_reject_unresolved_data_file_values() {
-        let dir = tmp();
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("unresolved-source.sdrf.tsv");
-        fs::write(
-            &path,
-            concat!(
-                "source name\tcomment[data file]\n",
-                "sample_1\tcell_1.d\n",
-                "sample_2\tnot available\n"
-            ),
-        )
-        .unwrap();
-        assert!(!existing_sdrf_has_explicit_source_rows(&path));
         let _ = fs::remove_dir_all(dir);
     }
 
