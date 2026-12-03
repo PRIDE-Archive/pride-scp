@@ -194,3 +194,76 @@ Source-gated canonical labels for those explicitly author-defined units are now
 being implemented. No numeric well suffix, encounter order, or arbitrary claim
 text is accepted as proof of replication. An isolated v185 package is staged,
 but no native acceptance or passing SDRF result is claimed before that rerun.
+
+## Primary-source unit recovery and native v185 outcome, 18:10 UTC
+
+Commits `151d6f1` and `9c597d2` implement the optional `--manuscript-text`
+proof gate. The reviewed primary manuscript extraction must match its pinned
+SHA256 and explicitly establish biological replication. Exact author-defined
+plate/well identities then receive globally unique canonical labels `1..812`.
+These are generated SDRF indices for supported experimental units, not original
+author replicate numbers and not numbers inferred from well suffixes. The
+observation sidecar records the source proof and generated-index provenance.
+Repeated occurrences of an identified cell retain the same label. Standards,
+carriers, and unresolved reporters do not receive single-cell unit indices.
+The generic native well-number inference remains disabled.
+
+Real native Slurm job `47963079` completed with exit `0:0` using native commit
+`014d409` and debug binary SHA256
+`d01b649581d4e40ee2d6c0a7130bcd89e94540d77fd01ec36ea644d7341b3940`.
+Its isolated package is
+`/nfs/research/juan/singj/PXD029320_AUTHOR_RECOVERY_20261203_v185`.
+The source-preservation acceptance checks passed:
+
+- All 967 rows and 97 RAW identities survived.
+- All 812 exact cell mappings and source-defined biological unit indices survived.
+- Roles remained 812 single-cell, 39 standard, 58 carrier, and 58 unresolved.
+- The 58 unresolved reporters retained unknown cell identities and biological units.
+- The 97 source-unknown enzyme assignments remained unknown, without fallback
+  from project-level preparation claims.
+- Initial evidence remained within budget: 128 items and 51,787 UTF-8 bytes.
+
+External validation still failed. Nine repeated reports across template and
+ontology modes concern biological replicate, cleavage agent, and cell identifier
+fields, including the unresolved identifier pattern check. In particular, the
+biological-replicate complaint is now about `not applicable` in non-single-cell
+rows, not missing indices on the 812 supported single cells. These validator
+reports must not be misreported as nine distinct missing scientific facts.
+
+## Scoped standard preparation citation chain, 18:11 UTC
+
+Commit `3807bde` adds optional `--reference-manuscript-text` support. Both primary
+manuscript extractions must match reviewed SHA256 values. The RETICLE preparation
+section explicitly reuses the reference-7 MS3 reference preparation for its
+diluted standard. Reference 7, DOI `10.1038/s41467-021-23667-y`, explicitly connects
+that bulk preparation to the trypsin-treated booster preparation. The current
+deposited protocol also must contain the independently checked carrier
+preparation context. Search-engine enzyme settings alone are not sufficient.
+
+Reference-7 publisher PDF SHA256:
+`748ef0f37643e191f49edfd57619328050a3c080be49def0efbf47dbe93473a7`.
+Its reviewed `pdftotext -layout` extraction SHA256:
+`50080e3642024e50439e7d445836b0b6dd47ac48633cce08dd2de953e2ab83ce`.
+Source locations and the explicit citation chain are recorded in
+`work/pxd029320_recovery_20261203/manuscript/standard_preparation_source_manifest.json`.
+
+Independent focused tests passed: 33 tests. Comparing real v185 and v186 inputs
+shows exactly 39 changed fields, all standard-row cleavage-agent values. No
+identity, role, replicate, cell identifier, or other field changed. The new
+candidate contains 909 supported trypsin assignments and 58 unresolved enzyme
+assignments, all in the unassigned reporter group. Its SHA256 is
+`06cbe0266ca6a653e458fc85fa7a701eb62b4f030e430854f8bb94ac205b3447`.
+
+To reproduce the latest recovery, use the earlier command with both additional
+options, pointing to the reviewed local extractions:
+
+```sh
+--manuscript-text work/pxd029320_recovery_20261203/manuscript/reticle-primary.txt \
+--reference-manuscript-text work/pxd029320_recovery_20261203/manuscript/schoof-2021-primary.txt
+```
+
+Final native acceptance job `47968315` was submitted once against the separate
+v186 package after verifying candidate, adapter, binary, and both manuscript
+hashes remotely. No native v186 passing result is claimed before that job and
+its source-preservation audit finish. This remains a source-specific recovery
+step feeding the native agent, not autonomous general-purpose web discovery.
