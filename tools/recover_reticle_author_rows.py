@@ -264,6 +264,7 @@ def recover(sources: Sources, inventory: set[str]) -> tuple[list[dict], dict]:
 def candidate_rows(headers: list[str], rows: list[dict], observations: list[dict], protocol: dict | None = None) -> list[dict]:
     supported = {"source name", "characteristics[cell identifier]", "comment[label]", "characteristics[sample type]"}
     carrier_supported = False
+    carrier_trypsin_supported = False
     if protocol is not None:
         text = " ".join(protocol.get("sampleProcessingProtocol", "").split())
         claims = [
@@ -279,6 +280,10 @@ def candidate_rows(headers: list[str], rows: list[dict], observations: list[dict
             "the carrier plate was pooled and desalted",
             "14 single cells plus the equivalent of 200 carrier channel cells",
         ))
+        carrier_trypsin_supported = carrier_supported and (
+            "For the carrier plates, the amount of trypsin was increased to 10 ng"
+            .casefold() in text.casefold()
+        )
         supported.add("characteristics[biological replicate]")
         supported.update({"characteristics[sample type]", "characteristics[cells per well]", "characteristics[single cell isolation protocol]", "comment[cleavage agent details]"})
     by_raw = {}
@@ -316,6 +321,8 @@ def candidate_rows(headers: list[str], rows: list[dict], observations: list[dict
                 item.update({"characteristics[sample type]": "carrier",
                              "characteristics[cell identifier]": "carrier",
                              "characteristics[biological replicate]": "pooled"})
+                if carrier_trypsin_supported:
+                    item["comment[cleavage agent details]"] = "NT=Trypsin;AC=MS:1001251"
             if protocol is not None and "characteristics[cell identifier]" in item and not is_carrier:
                 item.update({
                     "characteristics[sample type]": "single cell",

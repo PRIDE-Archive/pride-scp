@@ -287,6 +287,32 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no exact literal"):
             mod.recover(self.sources(), {"run.raw", "a.raw", "b.raw", "c.raw"})
 
+    def test_carrier_enzyme_requires_its_own_preparation_evidence(self):
+        observations, _ = mod.recover(self.sources(), {"run.raw"})
+        text = (
+            "Cell sorting was done on a FACSAria III instrument. Sorted at single-cell resolution. "
+            "Protein lysates from the single cells were digested with 2 ng of Trypsin. "
+            "Peptides were labeled with TMTPro reagents. "
+            "The 500-cell carrier plate wells were labeled with 13 mM of TMTPro-126 reagent in each well. "
+            "The carrier plate was pooled and desalted. "
+            "14 single cells plus the equivalent of 200 carrier channel cells. "
+        )
+        digest = "For the carrier plates, the amount of trypsin was increased to 10 ng."
+        row = {"comment[data file]": "run.raw", "source name": "run_1",
+               "comment[label]": "not available", "characteristics[sample type]": "not available",
+               "characteristics[cell identifier]": "not available", "characteristics[cells per well]": "not available",
+               "characteristics[biological replicate]": "not applicable", "comment[cleavage agent details]": "not available"}
+        for has_digest in (False, True):
+            protocol = {"accession": "PXD029320", "sampleProcessingProtocol": text + (digest if has_digest else "")}
+            output = mod.candidate_rows(list(row), [row], observations, protocol)
+            cell, carrier = output
+            self.assertEqual(cell["comment[cleavage agent details]"], "NT=Trypsin;AC=MS:1001251")
+            self.assertEqual(carrier["characteristics[sample type]"], "carrier")
+            self.assertEqual(carrier["characteristics[biological replicate]"], "pooled")
+            self.assertEqual(carrier["characteristics[cells per well]"], "not available")
+            self.assertEqual(carrier["comment[cleavage agent details]"],
+                             "NT=Trypsin;AC=MS:1001251" if has_digest else "not available")
+
     def test_closeout_tampering_rejected(self):
         self.add_closeout()
         sources = self.sources()
