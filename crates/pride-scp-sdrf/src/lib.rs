@@ -11185,14 +11185,9 @@ fn enrich_existing_sdrf_rows(
                 Some(proposal.technical_replicate.trim().to_string()),
             );
         }
-        set_missing(
-            row,
-            idx("characteristics[biological replicate]"),
-            Some(
-                trailing_numeric_identifier(&source_name)
-                    .unwrap_or_else(|| source_occurrence.to_string()),
-            ),
-        );
+        // Source identifiers (including plate/well coordinates) and row occurrences
+        // are not biological-replicate evidence. Preserve imported unknowns here;
+        // concrete replicates require source values or structured row mappings.
         set_missing(
             row,
             idx("comment[technical replicate]"),
@@ -18481,6 +18476,52 @@ mod tests {
     }
 
     #[test]
+    fn imported_plate_well_names_do_not_infer_biological_replicates() {
+        let evidence = DatasetEvidence {
+            accession: "PXD029320".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let headers = vec![
+            "source name".into(),
+            "characteristics[biological replicate]".into(),
+            "comment[data file]".into(),
+        ];
+        let rows = [
+            ("plate3_M5", "not available"),
+            ("plate3_E21", "not available"),
+            ("plate3_M5", "2"),
+            ("plate3_E21", "donor_A"),
+            ("unnumbered_cell", "not available"),
+        ]
+        .into_iter()
+        .map(|(source, replicate)| vec![source.into(), replicate.into(), format!("{source}.raw")])
+        .collect::<Vec<_>>();
+        for canonicalize in [false, true] {
+            let (headers, enriched, _) = enrich_existing_sdrf_rows(
+                &SdrfProposal::default(),
+                &evidence,
+                headers.clone(),
+                rows.clone(),
+                canonicalize,
+            )
+            .unwrap();
+            let biological =
+                header_first_index(&headers, "characteristics[biological replicate]").unwrap();
+            for (original, enriched) in rows.iter().zip(&enriched) {
+                assert_eq!(enriched[biological], original[1]);
+            }
+        }
+    }
+
+    #[test]
     fn existing_rows_get_validator_required_defaults_and_factor_columns_last() {
         let evidence = DatasetEvidence {
             accession: "PXD000001".into(),
@@ -18558,8 +18599,9 @@ mod tests {
             .iter()
             .position(|header| header == "comment[fraction identifier]")
             .unwrap();
-        assert_eq!(rows[0][biological], "7");
-        assert_eq!(rows[1][biological], "7");
+        // A sample-name suffix is not evidence of biological replication.
+        assert_eq!(rows[0][biological], "not available");
+        assert_eq!(rows[1][biological], "not available");
         assert_eq!(rows[0][technical], "1");
         assert_eq!(rows[1][technical], "2");
         assert_eq!(rows[0][fraction], "1");
