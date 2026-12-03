@@ -8,6 +8,7 @@ Unmapped RAWs and non-cell reporter channels are preserved unchanged or unknown.
 """
 from __future__ import annotations
 
+import ast
 import argparse
 import copy
 import csv
@@ -17,6 +18,9 @@ import json
 import re
 from pathlib import Path
 from urllib.request import urlopen
+
+CLOSEOUT_NOTEBOOK = "code/diluted_sample.ipynb"
+CLOSEOUT_TABLE = "../data/diluted_sample/100x/RETICLE_closeout_PSMs.txt"
 
 STANDARD_MAPS = (
     "data/diluted_sample/100x/mapping.csv",
@@ -54,7 +58,7 @@ def fetch_sources(root: Path, tree_path: Path) -> None:
         names.append(f"data/{name.split('/')[2]}/file_sample_mapping.txt")
     if not names:
         raise ValueError("author tree contains no reporter maps")
-    names.extend(name for name in STANDARD_MAPS if name in paths)
+    names.extend(name for name in (*STANDARD_MAPS, CLOSEOUT_NOTEBOOK) if name in paths)
     for name in names:
         data = download(f"https://raw.githubusercontent.com/bfurtwa/RETICLE/{AUTHOR_COMMIT}/{name}")
         digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
@@ -86,6 +90,62 @@ class Sources:
 
     def reference(self, name: str, row: int) -> str:
         return f"https://github.com/bfurtwa/RETICLE/blob/{self.commit}/{name}#L{row}"
+
+
+def closeout_mapping(sources: Sources) -> list[dict]:
+    """Parse only literal replacements in the code cell reading the exact table.
+
+    No notebook code is evaluated, imported, compiled or executed.
+    """
+    if CLOSEOUT_NOTEBOOK not in sources.blobs:
+        return []
+    notebook = json.loads(sources.read(CLOSEOUT_NOTEBOOK))
+    mappings = []
+    for index, cell in enumerate(notebook["cells"]):
+        if cell.get("cell_type") != "code":
+            continue
+        code = "".join(cell.get("source", []))
+        if CLOSEOUT_TABLE not in code:
+            continue
+        tree = ast.parse(code)
+        reads = [node for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                 and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                 and node.targets[0].id == "psms_closeout"
+                 and isinstance(node.value, ast.Call)
+                 and isinstance(node.value.func, ast.Attribute)
+                 and isinstance(node.value.func.value, ast.Name)
+                 and node.value.func.value.id == "pd" and node.value.func.attr == "read_table"
+                 and len(node.value.args) == 1
+                 and isinstance(node.value.args[0], ast.Constant)
+                 and node.value.args[0].value == CLOSEOUT_TABLE]
+        if len(reads) != 1:
+            raise ValueError("unsupported closeout table scope")
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+                continue
+            target = node.targets[0]
+            if ast.unparse(target) != "df['Spectrum File']":
+                continue
+            call = node.value
+            if (not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute)
+                    or call.func.attr != "replace" or ast.unparse(call.func.value) != "df['Spectrum File']"
+                    or len(call.args) != 1 or call.keywords or not isinstance(call.args[0], ast.Dict)):
+                raise ValueError("unsupported closeout literal replacement")
+            literal = call.args[0]
+            keys = [ast.literal_eval(key) for key in literal.keys]
+            values = [ast.literal_eval(value) for value in literal.values]
+            if len(keys) != len(set(keys)) or sorted(values) != ["10", "4", "No Close-Out"]:
+                raise ValueError("conflicting closeout mapping")
+            for raw, value in zip(keys, values):
+                if not isinstance(raw, str) or not raw.endswith(".raw") or "/" in raw or "\\" in raw:
+                    raise ValueError("invalid closeout RAW")
+                mappings.append({"raw_file": raw, "author_sample_role": "diluted standard",
+                                 "characteristics[sample type]": "standard",
+                                 "author_closeout": value,
+                                 "mapping_ref": sources.reference(CLOSEOUT_NOTEBOOK, 1) + f";codecell={index};line={node.lineno}"})
+    if not mappings:
+        raise ValueError("no exact literal closeout mapping found")
+    return mappings
 
 
 def recover(sources: Sources, inventory: set[str]) -> tuple[list[dict], dict]:
@@ -178,6 +238,14 @@ def recover(sources: Sources, inventory: set[str]) -> tuple[list[dict], dict]:
                 "author_cells": row["cells"],
                 "mapping_ref": sources.reference(name, number),
             })
+    for item in closeout_mapping(sources):
+        raw = item["raw_file"]
+        if raw not in inventory:
+            raise ValueError(f"author RAW absent from candidate inventory: {raw}")
+        if raw in raw_groups or raw in standard_raws:
+            raise ValueError(f"overlapping author standard RAW scope: {raw}")
+        standard_raws.add(raw)
+        observations.append(item)
     if not observations:
         raise ValueError("no author reporter metadata found")
     return observations, {
@@ -195,6 +263,7 @@ def recover(sources: Sources, inventory: set[str]) -> tuple[list[dict], dict]:
 
 def candidate_rows(headers: list[str], rows: list[dict], observations: list[dict], protocol: dict | None = None) -> list[dict]:
     supported = {"source name", "characteristics[cell identifier]", "comment[label]", "characteristics[sample type]"}
+    carrier_supported = False
     if protocol is not None:
         text = " ".join(protocol.get("sampleProcessingProtocol", "").split())
         claims = [
@@ -205,6 +274,12 @@ def candidate_rows(headers: list[str], rows: list[dict], observations: list[dict
         ]
         if protocol.get("accession") != "PXD029320" or not all(claim.casefold() in text.casefold() for claim in claims):
             raise ValueError("project does not support the required single-cell preparation claims")
+        carrier_supported = all(claim.casefold() in text.casefold() for claim in (
+            "the 500-cell carrier plate wells were labeled with 13 mM of TMTPro-126 reagent in each well",
+            "the carrier plate was pooled and desalted",
+            "14 single cells plus the equivalent of 200 carrier channel cells",
+        ))
+        supported.add("characteristics[biological replicate]")
         supported.update({"characteristics[sample type]", "characteristics[cells per well]", "characteristics[single cell isolation protocol]", "comment[cleavage agent details]"})
     by_raw = {}
     for item in observations:
@@ -234,14 +309,21 @@ def candidate_rows(headers: list[str], rows: list[dict], observations: list[dict
                 row["characteristics[sample type]"] = "standard"
                 result.append(row)
                 continue
-            if protocol is not None and "characteristics[cell identifier]" in item:
+            is_carrier = carrier_supported and item.get("author_channel") == "126" and "characteristics[cell identifier]" not in item
+            if is_carrier:
+                if base.get("characteristics[sample type]", "") not in {"", "not available", "carrier"}:
+                    raise ValueError(f"candidate has a conflicting mapped sample role: {raw}")
+                item.update({"characteristics[sample type]": "carrier",
+                             "characteristics[cell identifier]": "carrier",
+                             "characteristics[biological replicate]": "pooled"})
+            if protocol is not None and "characteristics[cell identifier]" in item and not is_carrier:
                 item.update({
                     "characteristics[sample type]": "single cell",
                     "characteristics[cells per well]": "1",
                     "characteristics[single cell isolation protocol]": "FACS",
                     "comment[cleavage agent details]": "NT=Trypsin;AC=MS:1001251",
                 })
-            if base.get("characteristics[sample type]", "") not in {"", "not available", "single cell"}:
+            if not is_carrier and base.get("characteristics[sample type]", "") not in {"", "not available", "single cell"}:
                 raise ValueError(f"candidate has a conflicting mapped sample role: {raw}")
             row = copy.deepcopy(base)
             if "characteristics[cell identifier]" in item and row.get("characteristics[biological replicate]") == "not applicable":
@@ -259,8 +341,9 @@ def candidate_rows(headers: list[str], rows: list[dict], observations: list[dict
             if "source name" not in item:
                 row["source name"] = f"{base['source name']}_reporter_{item['author_channel']}"
                 # An explicit reporter identity is not evidence of a single cell.
-                row["characteristics[cell identifier]"] = "not available"
-                row["characteristics[sample type]"] = "not available"
+                if not is_carrier:
+                    row["characteristics[cell identifier]"] = "not available"
+                    row["characteristics[sample type]"] = "not available"
             result.append(row)
     return result
 

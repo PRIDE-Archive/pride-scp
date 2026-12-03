@@ -149,8 +149,8 @@ class RecoveryTests(unittest.TestCase):
         observations, summary = mod.recover(sources, {r["comment[data file]"] for r in rows})
         self.assertEqual((summary["mapped_raws"], summary["reporter_observations"],
                           summary["standard_raws"], summary["well_mapped_observations"]),
-                         (58, 928, 36, 812))
-        self.assertEqual(len(summary["unmapped_raws"]), 3)
+                         (58, 928, 39, 812))
+        self.assertEqual(summary["unmapped_raws"], [])
         output = mod.candidate_rows(headers, rows, observations)
         self.assertEqual(len(output), 967)
         standards = {o["raw_file"] for o in observations if o.get("author_sample_role") == "diluted standard"}
@@ -158,6 +158,85 @@ class RecoveryTests(unittest.TestCase):
             if base["comment[data file]"] in standards:
                 expected = dict(base, **{"characteristics[sample type]": "standard"})
                 self.assertIn(expected, output)
+
+    def add_closeout(self, extra=""):
+        code = "psms_closeout = pd.read_table(" + repr(mod.CLOSEOUT_TABLE) + ")\n"
+        code += "df['Spectrum File'] = df['Spectrum File'].replace({'a.raw': '4', 'b.raw': 'No Close-Out', 'c.raw': '10'})\n" + extra
+        self.names[mod.CLOSEOUT_NOTEBOOK] = json.dumps({"cells": [{"cell_type": "code", "source": [code]}]})
+
+    def test_closeout_ast_only_and_scope_rejections(self):
+        self.add_closeout("raise RuntimeError('must not execute')")
+        observations, summary = mod.recover(self.sources(), {"run.raw", "a.raw", "b.raw", "c.raw"})
+        self.assertEqual(summary["standard_raws"], 3)
+        self.assertEqual([o["author_closeout"] for o in observations[-3:]], ["4", "No Close-Out", "10"])
+        with self.assertRaisesRegex(ValueError, "absent from candidate"):
+            mod.recover(self.sources(), {"run.raw"})
+        self.add_standard("a.raw")
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            mod.recover(self.sources(), {"run.raw", "a.raw", "b.raw", "c.raw"})
+        del self.names[mod.STANDARD_MAPS[0]]
+        for old, new in [(mod.CLOSEOUT_TABLE, "../foreign/RETICLE_closeout_PSMs.txt"),
+                         ("'c.raw': '10'", "'a.raw': '10'"),
+                         ("'c.raw': '10'", "'c.raw': dangerous()")]:
+            self.add_closeout()
+            self.names[mod.CLOSEOUT_NOTEBOOK] = self.names[mod.CLOSEOUT_NOTEBOOK].replace(old, new)
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                mod.recover(self.sources(), {"run.raw", "a.raw", "b.raw", "c.raw"})
+
+    def test_real_carriers_preserve_all_cells_and_unknown_127c(self):
+        root = Path(__file__).parents[1]
+        evidence = root / "work/pxd029320_recovery_20261203"
+        project = root / "work/python/pride_project_cache/projects/PXD029320.json"
+        if not project.exists():
+            self.skipTest("local deposited protocol unavailable")
+        import csv
+        sources = mod.Sources(evidence / "author_sources", evidence / "author_repository_tree.json")
+        with (evidence / "PXD029320.v177-baseline.sdrf.tsv").open() as handle:
+            reader = csv.DictReader(handle, delimiter="\t")
+            headers, rows = reader.fieldnames, list(reader)
+        observations, summary = mod.recover(sources, {r["comment[data file]"] for r in rows})
+        protocol = json.loads(project.read_text())
+        output = mod.candidate_rows(headers, rows, observations, protocol)
+        without_carrier = copy.deepcopy(protocol)
+        without_carrier["sampleProcessingProtocol"] = without_carrier["sampleProcessingProtocol"].replace("TMTPro-126", "unspecified")
+        previous = mod.candidate_rows(headers, rows, observations, without_carrier)
+        cells = lambda data: [r for r in data if r["characteristics[sample type]"] == "single cell"]
+        self.assertEqual(cells(output), cells(previous))
+        self.assertEqual(len(cells(output)), 812)
+        from collections import Counter
+        counts = Counter(r["characteristics[sample type]"] for r in output)
+        self.assertEqual((counts["standard"], counts["carrier"]), (39, 58))
+        self.assertEqual(len(output), 967)
+        for claim in ["TMTPro-126", "the carrier plate was pooled and desalted",
+                      "14 single cells plus the equivalent of 200 carrier channel cells"]:
+            missing = copy.deepcopy(protocol)
+            missing["sampleProcessingProtocol"] = missing["sampleProcessingProtocol"].replace(claim, "unspecified")
+            rejected = mod.candidate_rows(headers, rows, observations, missing)
+            self.assertFalse(any(r["characteristics[sample type]"] == "carrier" for r in rejected))
+        foreign = dict(protocol, accession="PXD999999")
+        with self.assertRaisesRegex(ValueError, "does not support"):
+            mod.candidate_rows(headers, rows, observations, foreign)
+        for row in output:
+            if row["characteristics[sample type]"] == "carrier":
+                self.assertEqual(row["characteristics[biological replicate]"], "pooled")
+                self.assertEqual(row["characteristics[cell identifier]"], "carrier")
+                self.assertEqual(row["characteristics[cells per well]"], "not available")
+            if row["comment[label]"] == "NT=TMT127C;AC=PRIDE:0000518":
+                self.assertEqual(row["characteristics[sample type]"], "not available")
+        for field, value in [("characteristics[biological replicate]", "1"),
+                             ("characteristics[cell identifier]", "cell123")]:
+            changed = copy.deepcopy(rows)
+            raw = next(o["raw_file"] for o in observations if o.get("author_channel") == "126")
+            next(r for r in changed if r["comment[data file]"] == raw)[field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "concrete conflict"):
+                mod.candidate_rows(headers, changed, observations, protocol)
+
+    def test_closeout_tampering_rejected(self):
+        self.add_closeout()
+        sources = self.sources()
+        (self.root / mod.CLOSEOUT_NOTEBOOK).write_text("{}")
+        with self.assertRaisesRegex(ValueError, "blob mismatch"):
+            mod.recover(sources, {"run.raw", "a.raw", "b.raw", "c.raw"})
 
     def test_fetch_rejects_incomplete_tree(self):
         with patch.object(mod, "urlopen", return_value=io.BytesIO(b'{"truncated":true}')):
