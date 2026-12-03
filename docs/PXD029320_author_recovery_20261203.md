@@ -157,3 +157,40 @@ locally. Full native artifacts are retained in the remote `output-agent` and loc
 `work/pxd029320_recovery_20261203/native-v184` directories. Final local checks passed:
 420 Rust library tests, one ignored test, 13 extractor tests, formatting, and diff
 checks. No fresh full-23-project pass count is claimed.
+
+## Further source-role and scope repairs, 17:58 UTC
+
+The earlier counts above are historical, not the current recovery ceiling.
+Commits `54307a3` and `535fc6c` recover all 39 standard RAW roles: 36 exact
+rows in the author's two diluted-standard mapping tables and three literal
+close-out mappings in the pinned author notebook. Notebook code is parsed with
+AST and never executed. The deposited preparation protocol independently
+supports 58 pooled TMT126 carrier rows. The 812 exact single-cell mappings are
+unchanged. All 97 RAW identities remain present, and all RAW roles now have an
+author source. There are still 58 TMT127C observations with no supported physical
+sample role. They have not been relabeled as cells, blanks, or controls.
+
+Commit `014d409` closes a native scope bug: when an imported table has enzyme
+values on some rows and missing values on others, a project-level trypsin claim
+must not be broadcast into those unknown rows. Commit `84ffea0` separately
+recovers trypsin for pooled carriers only when their own preparation sentence
+supports it. The resulting provisional table has 870 source-supported trypsin
+rows, and 97 rows whose enzyme remains unknown. The complete Rust library suite
+passes with 421 tests and one ignored test. All 26 Python adapter tests pass.
+These are regression and candidate checks, not a new passing native result.
+
+A newly retrieved primary manuscript, DOI `10.1016/j.mcpro.2022.100219`, explicitly
+identifies the measured real single cells as biological replicates in
+“Experimental Design and Statistical Rationale.” This changes the available
+source evidence, not the generic rule against deriving biological replication
+from plate/well names. The institutional publisher PDF has SHA256
+`f9e6cdf84ec8fefd9dd49c3c120c6b5e6ecfa724a4ec6eeceab5889d30a8723a`.
+The local `pdftotext -layout` extraction has SHA256
+`c67b478690d6bcb0aed3cd85bd9bfc119e7a50b26f7e35ce599450b124920ded`.
+Source URL and hashes are recorded under
+`work/pxd029320_recovery_20261203/manuscript/source_manifest.json`.
+
+Source-gated canonical labels for those explicitly author-defined units are now
+being implemented. No numeric well suffix, encounter order, or arbitrary claim
+text is accepted as proof of replication. An isolated v185 package is staged,
+but no native acceptance or passing SDRF result is claimed before that rerun.
