@@ -10926,6 +10926,25 @@ fn enrich_existing_sdrf_rows(
     let cell_idx = idx(SC_CELL_IDENTIFIER);
     let isolation_idx = idx(SC_ISOLATION_METHOD);
     let cells_idx = idx(SC_CELLS_PER_WELL);
+    let cleavage_columns = headers
+        .iter()
+        .enumerate()
+        .filter_map(|(index, header)| {
+            (header == "comment[cleavage agent details]").then_some(index)
+        })
+        .collect::<Vec<_>>();
+    let row_has_cleavage = |row: &[String]| {
+        cleavage_columns.iter().any(|&index| {
+            row.get(index)
+                .is_some_and(|value| !is_missing_cell_value(value))
+        })
+    };
+    // A partially annotated import scopes enzyme evidence to its annotated rows.
+    // Project-wide proposals must not extend that scope to unknown rows. Inspect
+    // all duplicate columns together so a missing duplicate is not a missing row.
+    let partially_scoped_cleavage = !identity_skeleton
+        && rows.iter().any(|row| row_has_cleavage(row))
+        && rows.iter().any(|row| !row_has_cleavage(row));
     let uniformly_missing_scaffold_fields = evidence
         .metadata_scaffold
         .values
@@ -11105,27 +11124,24 @@ fn enrich_existing_sdrf_rows(
         } else {
             None
         };
-        let cleavage_source = scaffold_cleavage
-            .or_else(|| concrete_proposal_value(&proposal.cleavage_agent_details))
-            .or_else(|| evidence_no_enzymatic_cleavage.then(|| "not applicable".to_string()));
+        let cleavage_source = if partially_scoped_cleavage && !row_has_cleavage(row) {
+            None
+        } else {
+            scaffold_cleavage
+                .or_else(|| concrete_proposal_value(&proposal.cleavage_agent_details))
+                .or_else(|| evidence_no_enzymatic_cleavage.then(|| "not applicable".to_string()))
+        };
         let cleavage_values = cleavage_source
             .as_deref()
             .map(serialized_cleavage_agent_values)
             .unwrap_or_default();
         if !cleavage_values.is_empty() {
-            let cleavage_columns = headers
-                .iter()
-                .enumerate()
-                .filter_map(|(index, header)| {
-                    (header == "comment[cleavage agent details]").then_some(index)
-                })
-                .collect::<Vec<_>>();
             if cleavage_values.len() == 1 {
                 // Deposited SDRFs occasionally contain duplicate cleavage columns even
                 // though the evidence supports one uniform enzyme. Repeat that single
                 // source-backed value rather than leaving later duplicate columns as
                 // `not available`.
-                for header_index in cleavage_columns {
+                for &header_index in &cleavage_columns {
                     if row
                         .get(header_index)
                         .map(|value| is_missing_cell_value(value))
@@ -11135,7 +11151,7 @@ fn enrich_existing_sdrf_rows(
                     }
                 }
             } else {
-                for (cleavage_index, header_index) in cleavage_columns.into_iter().enumerate() {
+                for (cleavage_index, &header_index) in cleavage_columns.iter().enumerate() {
                     let Some(value) = cleavage_values.get(cleavage_index) else {
                         break;
                     };
@@ -18473,6 +18489,87 @@ mod tests {
             cleavage,
             vec!["NT=Trypsin;AC=MS:1001251", "NT=Trypsin;AC=MS:1001251"]
         );
+    }
+
+    #[test]
+    fn partially_scoped_imported_cleavage_does_not_fill_unknown_standard_rows() {
+        let evidence = DatasetEvidence {
+            accession: "PXD000003".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+        };
+        let proposal = SdrfProposal {
+            cleavage_agent_details: "trypsin".into(),
+            ..Default::default()
+        };
+        let headers = vec![
+            "source name".into(),
+            "comment[data file]".into(),
+            SC_SAMPLE_TYPE.into(),
+            "comment[cleavage agent details]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
+        let rows = vec![
+            vec![
+                "cell_1",
+                "cell_1.raw",
+                "single cell",
+                "NT=Trypsin;AC=MS:1001251",
+                "not available",
+            ],
+            vec![
+                "standard_1",
+                "standard_1.raw",
+                "standard",
+                "not available",
+                "not available",
+            ],
+            vec![
+                "standard_2",
+                "standard_2.raw",
+                "standard",
+                "",
+                "not available",
+            ],
+        ]
+        .into_iter()
+        .map(|row| row.into_iter().map(str::to_string).collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+        for canonicalize in [false, true] {
+            let (headers, enriched, _) = enrich_existing_sdrf_rows(
+                &proposal,
+                &evidence,
+                headers.clone(),
+                rows.clone(),
+                canonicalize,
+            )
+            .unwrap();
+            let cleavage_columns = headers
+                .iter()
+                .enumerate()
+                .filter_map(|(index, header)| {
+                    (header == "comment[cleavage agent details]").then_some(index)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(enriched[0][cleavage_columns[0]], "NT=Trypsin;AC=MS:1001251");
+            assert_eq!(enriched[0][cleavage_columns[1]], "NT=Trypsin;AC=MS:1001251");
+            for row in &enriched[1..] {
+                for &column in &cleavage_columns {
+                    assert!(
+                        is_missing_cell_value(&row[column]),
+                        "unexpected enzyme: {}",
+                        row[column]
+                    );
+                }
+            }
+        }
     }
 
     #[test]
