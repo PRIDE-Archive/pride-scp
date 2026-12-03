@@ -435,6 +435,18 @@ enum Command {
         /// Optional prideQC JSON/JSONL raw-evidence packet file.
         #[arg(long)]
         prideqc_raw_evidence: Option<PathBuf>,
+        /// Allow the scientific agent to invoke prideQC for bounded RAW evidence.
+        #[arg(long)]
+        prideqc: bool,
+        /// Work directory for prideQC discovery, installation, downloads, and output.
+        #[arg(long)]
+        prideqc_work_dir: Option<PathBuf>,
+        /// Install prideQC into an isolated environment when it is not already available.
+        #[arg(long)]
+        prideqc_install_if_missing: bool,
+        /// Maximum repository RAW files selected for one prideQC action.
+        #[arg(long, default_value_t = 128)]
+        prideqc_max_files: usize,
         #[arg(long, default_value = "data/sdrf_annotation")]
         output: PathBuf,
         #[arg(long, default_value = "qwen2.5:3b")]
@@ -481,6 +493,18 @@ enum Command {
         /// Optional prideQC JSON/JSONL raw-evidence packet file.
         #[arg(long)]
         prideqc_raw_evidence: Option<PathBuf>,
+        /// Allow the scientific agent to invoke prideQC for bounded RAW evidence.
+        #[arg(long)]
+        prideqc: bool,
+        /// Work directory for prideQC discovery, installation, downloads, and output.
+        #[arg(long)]
+        prideqc_work_dir: Option<PathBuf>,
+        /// Install prideQC into an isolated environment when it is not already available.
+        #[arg(long)]
+        prideqc_install_if_missing: bool,
+        /// Maximum repository RAW files selected for one prideQC action.
+        #[arg(long, default_value_t = 128)]
+        prideqc_max_files: usize,
         #[arg(long, default_value = "data/sdrf_scientific_agent")]
         output: PathBuf,
         #[arg(long, default_value = "qwen2.5:3b")]
@@ -926,6 +950,10 @@ async fn main() -> Result<()> {
             resolved_sdrf_dir,
             explicit_row_mapping_manifest,
             prideqc_raw_evidence,
+            prideqc,
+            prideqc_work_dir,
+            prideqc_install_if_missing,
+            prideqc_max_files,
             output,
             model,
             ollama_url,
@@ -954,6 +982,10 @@ async fn main() -> Result<()> {
                 resolved_sdrf_dir,
                 explicit_row_mapping_manifest,
                 prideqc_raw_evidence,
+                prideqc_enabled: prideqc,
+                prideqc_work_dir,
+                prideqc_install_if_missing,
+                prideqc_max_files,
                 model,
                 ollama_url,
                 timeout_seconds: timeout,
@@ -976,6 +1008,10 @@ async fn main() -> Result<()> {
             resolved_sdrf_dir,
             explicit_row_mapping_manifest,
             prideqc_raw_evidence,
+            prideqc,
+            prideqc_work_dir,
+            prideqc_install_if_missing,
+            prideqc_max_files,
             output,
             model,
             ollama_url,
@@ -1012,6 +1048,10 @@ async fn main() -> Result<()> {
                 resolved_sdrf_dir,
                 explicit_row_mapping_manifest,
                 prideqc_raw_evidence,
+                prideqc_enabled: prideqc,
+                prideqc_work_dir,
+                prideqc_install_if_missing,
+                prideqc_max_files,
                 model,
                 ollama_url,
                 timeout_seconds: timeout,

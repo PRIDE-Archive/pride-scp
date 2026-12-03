@@ -18,6 +18,14 @@ pub struct SdrfScientificAgentOptions {
     pub explicit_row_mapping_manifest: Option<PathBuf>,
     /// Optional JSONL/JSON raw-evidence packets keyed by accession.
     pub prideqc_raw_evidence: Option<PathBuf>,
+    /// Enable the bounded prideQC evidence action.
+    pub prideqc_enabled: bool,
+    /// Work directory for prideQC downloads, installation, and evidence output.
+    pub prideqc_work_dir: Option<PathBuf>,
+    /// Install prideQC into an isolated environment when no executable is found.
+    pub prideqc_install_if_missing: bool,
+    /// Maximum repository RAW files selected for one prideQC action.
+    pub prideqc_max_files: usize,
     pub model: String,
     pub ollama_url: String,
     pub timeout_seconds: u64,
@@ -48,6 +56,10 @@ impl SdrfScientificAgentOptions {
             resolved_sdrf_dir: self.resolved_sdrf_dir.clone(),
             explicit_row_mapping_manifest: self.explicit_row_mapping_manifest.clone(),
             prideqc_raw_evidence: self.prideqc_raw_evidence.clone(),
+            prideqc_enabled: self.prideqc_enabled,
+            prideqc_work_dir: self.prideqc_work_dir.clone(),
+            prideqc_install_if_missing: self.prideqc_install_if_missing,
+            prideqc_max_files: self.prideqc_max_files,
             model: self.model.clone(),
             ollama_url: self.ollama_url.clone(),
             timeout_seconds: self.timeout_seconds,
@@ -1087,6 +1099,7 @@ fn scientific_agent_schema(
     allow_read_evidence: bool,
     allow_search_evidence: bool,
     study_structure_task: bool,
+    allow_prideqc: bool,
 ) -> Value {
     let concepts = scientific_concept_types();
     let query = json!({
@@ -1145,11 +1158,24 @@ fn scientific_agent_schema(
         "required":["concept_type","scope","branch_id","expected_observed_value","reason"],
         "additionalProperties":false
     });
+    let mut search_action_names = vec![
+        "SEARCH_PUBLICATION",
+        "SEARCH_SUPPLEMENT",
+        "SEARCH_STRUCTURED_DESIGN",
+        "SEARCH_REPOSITORY_METADATA",
+        "SEARCH_EXACT_RAW_NAME",
+        "EXPAND_EVIDENCE_CONTEXT",
+        "LOOKUP_KG_TERM",
+        "COMPARE_CONFLICTING_EVIDENCE",
+    ];
+    if allow_prideqc {
+        search_action_names.push("RUN_PRIDEQC_TMT_REPORTER_EVIDENCE");
+    }
     let search_action = json!({
         "type":"object",
-        "description":"Search only registered/trusted publication, supplement, structured-design, repository metadata, exact RAW-name, knowledge-graph, or conflict-evidence sources. This is not arbitrary web browsing.",
+        "description":"Search only registered/trusted sources. When enabled, RUN_PRIDEQC_TMT_REPORTER_EVIDENCE runs the installed or explicitly permitted prideQC raw-evidence collector on bounded repository RAW files. prideQC reports measurements and conservative classifications only. It never writes SDRF labels.",
         "properties":{
-            "action":{"type":"string","enum":["SEARCH_PUBLICATION","SEARCH_SUPPLEMENT","SEARCH_STRUCTURED_DESIGN","SEARCH_REPOSITORY_METADATA","SEARCH_EXACT_RAW_NAME","EXPAND_EVIDENCE_CONTEXT","LOOKUP_KG_TERM","COMPARE_CONFLICTING_EVIDENCE"]},
+            "action":{"type":"string","enum":search_action_names},
             "reason":{"type":"string","maxLength":500},
             "target_concepts":{"type":"array","items":{"type":"string","enum":concepts.clone()},"maxItems":8},
             "queries":{"type":"array","items":query,"minItems":1,"maxItems":8},
@@ -2088,6 +2114,11 @@ fn scientific_agent_prompt(
     } else {
         "escalate: use only after relevant focused evidence/context and reasonable trusted search are exhausted or the field-level judgment truly requires human review."
     };
+    let prideqc_contract = if opts.prideqc_enabled {
+        "- RUN_PRIDEQC_TMT_REPORTER_EVIDENCE: use only when the active task needs observed TMT reporter-channel or acquisition evidence that trusted text/metadata cannot provide. It runs prideQC on a bounded repository RAW selection, adds measurements as corroborating evidence, and never assigns sample roles or writes SDRF values. After it returns, inspect its evidence and commit only source-faithful observations."
+    } else {
+        ""
+    };
     let read_policy = match active {
         Some(task) if task.decision_required && task.search_blocked => format!(
             "DECISION ONLY: evidence gathering is closed for the active task. Commit a supported {edit_command} or {escalation_command}."
@@ -2121,8 +2152,9 @@ CURRENT COMMAND POLICY: {read_policy}\n\
 - RELEASE VALIDATION RULE: every candidate is checked by both the internal Rust validator and the configured external parse_sdrf template and OLS validators. Treat external error messages in the validation history as authoritative release blockers. A locally valid candidate is not complete while any external validator run fails.\n\
 - task_id must exactly equal the ACTIVE TASK id. Rust derives task status and chooses when compilation/validation is useful. You do NOT request compile/finish or mark validator-backed tasks resolved.\n\
 - read_evidence: use when an existing promising E#### excerpt is insufficient. Rust reads a larger bounded window from only registered trusted sources and returns it on the next turn.\n\
-- search_evidence: use only when focused candidates plus already-read context do not answer the task. It searches registered/trusted publication, supplement, structured-design, repository metadata, exact-RAW-name, KG, or conflict-evidence sources only; it is NOT arbitrary web browsing.\n\
-- {edit_contract}\n\
+  - search_evidence: use only when focused candidates plus already-read context do not answer the task. It searches registered/trusted publication, supplement, structured-design, repository metadata, exact-RAW-name, KG, or conflict-evidence sources only; it is NOT arbitrary web browsing.\n\
+  {prideqc_contract}\n\
+  - {edit_contract}\n\
 - {escalation_contract}\n\n\
 SCIENTIFIC OBSERVATION -> RUST CANONICALIZATION CONTRACT:\n\
 - observation_upserts record what the source says the experiment actually did. observed_value is an evidence-faithful scientific description, NOT an SDRF controlled-vocabulary answer.\n\
@@ -2164,6 +2196,7 @@ This is turn {turn}. Return ONLY one AgentCommand object matching the JSON schem
         edit_contract = edit_contract,
         escalation_command = escalation_command,
         escalation_contract = escalation_contract,
+        prideqc_contract = prideqc_contract,
         task_board = task_board_block(workspace),
         active_json = active_json,
         task_evidence = task_evidence_block(evidence, active),
@@ -2213,6 +2246,7 @@ async fn call_scientific_agent(
             allow_read_evidence,
             allow_search_evidence,
             active_task(workspace).is_some_and(|task| task.concept_type == "study_structure"),
+            opts.prideqc_enabled && allow_search_evidence,
         ),
         "options": {"temperature": 0.0}
     });
@@ -12870,6 +12904,7 @@ mod tests {
             evidence: items,
             manuscript_sources: Vec::new(),
             annotation_sources: Vec::new(),
+            prideqc_runtime: None,
         }
     }
 
@@ -14328,7 +14363,7 @@ mod tests {
 
     #[test]
     fn v13_study_structure_schema_exposes_only_typed_structure_edit() {
-        let schema = scientific_agent_schema(true, true, true);
+        let schema = scientific_agent_schema(true, true, true, false);
         let variants = schema["oneOf"].as_array().unwrap();
         let commands = variants
             .iter()
@@ -14406,8 +14441,35 @@ mod tests {
     }
 
     #[test]
+    fn prideqc_action_is_exposed_only_when_enabled() {
+        let disabled = scientific_agent_schema(false, true, false, false);
+        let disabled_actions = disabled["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|variant| {
+                variant["properties"]["actions"]["items"]["properties"]["action"]["enum"].as_array()
+            })
+            .flat_map(|values| values.iter().filter_map(Value::as_str))
+            .collect::<BTreeSet<_>>();
+        assert!(!disabled_actions.contains(PRIDEQC_ACTION));
+
+        let enabled = scientific_agent_schema(false, true, false, true);
+        let enabled_actions = enabled["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|variant| {
+                variant["properties"]["actions"]["items"]["properties"]["action"]["enum"].as_array()
+            })
+            .flat_map(|values| values.iter().filter_map(Value::as_str))
+            .collect::<BTreeSet<_>>();
+        assert!(enabled_actions.contains(PRIDEQC_ACTION));
+    }
+
+    #[test]
     fn v13_study_structure_contract_separates_structure_from_field_canonicalization() {
-        let schema = scientific_agent_schema(true, true, true);
+        let schema = scientific_agent_schema(true, true, true, false);
         let variants = schema["oneOf"].as_array().unwrap();
         let edit = variants
             .iter()
@@ -14471,6 +14533,10 @@ mod tests {
             resolved_sdrf_dir: None,
             explicit_row_mapping_manifest: None,
             prideqc_raw_evidence: None,
+            prideqc_enabled: false,
+            prideqc_work_dir: None,
+            prideqc_install_if_missing: false,
+            prideqc_max_files: 128,
             model: "test".into(),
             ollama_url: "http://127.0.0.1:11434/api/generate".into(),
             timeout_seconds: 1,
@@ -15116,7 +15182,7 @@ mod tests {
 
     #[test]
     fn v142_structure_escalation_schema_encodes_minimum_safe_principle() {
-        let schema = scientific_agent_schema(false, false, true);
+        let schema = scientific_agent_schema(false, false, true, false);
         let escalation = schema["oneOf"]
             .as_array()
             .unwrap()
@@ -15139,7 +15205,7 @@ mod tests {
 
     #[test]
     fn v13_field_schema_exposes_only_typed_observation_edit() {
-        let schema = scientific_agent_schema(true, true, false);
+        let schema = scientific_agent_schema(true, true, false, false);
         let variants = schema["oneOf"].as_array().unwrap();
         let commands = variants
             .iter()
@@ -15178,7 +15244,7 @@ mod tests {
 
     #[test]
     fn v13_decision_step_schema_disables_repeated_reads_but_keeps_typed_edit() {
-        let study_schema = scientific_agent_schema(false, true, true);
+        let study_schema = scientific_agent_schema(false, true, true, false);
         let study_commands = study_schema["oneOf"]
             .as_array()
             .unwrap()
@@ -15197,7 +15263,7 @@ mod tests {
         );
         assert!(!study_commands.contains("read_evidence"));
 
-        let field_schema = scientific_agent_schema(false, true, false);
+        let field_schema = scientific_agent_schema(false, true, false, false);
         let field_commands = field_schema["oneOf"]
             .as_array()
             .unwrap()
@@ -15214,7 +15280,7 @@ mod tests {
 
     #[test]
     fn v13_stalled_search_schema_forces_task_specific_edit_or_escalate() {
-        let study_schema = scientific_agent_schema(false, false, true);
+        let study_schema = scientific_agent_schema(false, false, true, false);
         let study_commands = study_schema["oneOf"]
             .as_array()
             .unwrap()
@@ -15228,7 +15294,7 @@ mod tests {
                 .collect::<BTreeSet<_>>()
         );
 
-        let field_schema = scientific_agent_schema(false, false, false);
+        let field_schema = scientific_agent_schema(false, false, false, false);
         let field_commands = field_schema["oneOf"]
             .as_array()
             .unwrap()
@@ -15777,6 +15843,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let current_headers = vec![
             "source name".into(),
@@ -15887,6 +15954,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let current_headers = vec![
             "source name".into(),
@@ -15991,6 +16059,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal::default();
         let err = fuse_trusted_partial_sdrf_rows(
@@ -19987,6 +20056,10 @@ mod tests {
                         .map(PathBuf::from),
                     explicit_row_mapping_manifest: None,
                     prideqc_raw_evidence: None,
+                    prideqc_enabled: false,
+                    prideqc_work_dir: None,
+                    prideqc_install_if_missing: false,
+                    prideqc_max_files: 128,
                     model: String::new(),
                     ollama_url: String::new(),
                     timeout_seconds: 1,

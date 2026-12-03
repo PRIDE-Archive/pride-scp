@@ -14,7 +14,8 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod scientific_agent;
 pub use scientific_agent::{
@@ -248,6 +249,17 @@ pub struct SdrfAnnotateOptions {
     /// Optional JSONL/JSON raw-evidence packets keyed by accession. Packets are
     /// added as corroborating evidence only and never bypass deterministic guards.
     pub prideqc_raw_evidence: Option<PathBuf>,
+    /// Enable the bounded prideQC evidence action. Discovery is opt-in so ordinary
+    /// agent runs never install packages or download RAW files unexpectedly.
+    pub prideqc_enabled: bool,
+    /// Work directory used for prideQC discovery, optional installation, downloads,
+    /// and the generated raw-evidence packet.
+    pub prideqc_work_dir: Option<PathBuf>,
+    /// Permit installation into the isolated prideQC work environment when no
+    /// executable is already available.
+    pub prideqc_install_if_missing: bool,
+    /// Maximum number of repository RAW basenames selected for one prideQC run.
+    pub prideqc_max_files: usize,
     pub model: String,
     pub ollama_url: String,
     pub timeout_seconds: u64,
@@ -408,6 +420,16 @@ struct DatasetEvidence {
     evidence: Vec<EvidenceItem>,
     manuscript_sources: Vec<String>,
     annotation_sources: Vec<String>,
+    #[serde(skip)]
+    prideqc_runtime: Option<PrideQcRuntime>,
+}
+
+#[derive(Debug, Clone)]
+struct PrideQcRuntime {
+    enabled: bool,
+    work_dir: PathBuf,
+    install_if_missing: bool,
+    max_files: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -5990,6 +6012,15 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         evidence,
         manuscript_sources,
         annotation_sources,
+        prideqc_runtime: opts.prideqc_enabled.then(|| PrideQcRuntime {
+            enabled: true,
+            work_dir: opts
+                .prideqc_work_dir
+                .clone()
+                .unwrap_or_else(|| opts.output_dir.join("prideqc").join(accession)),
+            install_if_missing: opts.prideqc_install_if_missing,
+            max_files: opts.prideqc_max_files.max(1),
+        }),
     })
 }
 
@@ -6716,6 +6747,247 @@ fn retrieve_from_registered_sources(
     refs
 }
 
+const PRIDEQC_ACTION: &str = "RUN_PRIDEQC_TMT_REPORTER_EVIDENCE";
+
+fn prideqc_command_prefix(runtime: &PrideQcRuntime) -> Result<Vec<String>> {
+    if let Ok(path) = std::env::var("PRIDEQC_BIN") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Ok(vec![path.display().to_string()]);
+        }
+        bail!("PRIDEQC_BIN is not an executable file: {}", path.display());
+    }
+
+    if let Ok(python) = std::env::var("PRIDEQC_PYTHON") {
+        let python = PathBuf::from(python);
+        if python.is_file() {
+            return Ok(vec![
+                python.display().to_string(),
+                "-c".into(),
+                "from prideqc.cli import main; main()".into(),
+            ]);
+        }
+        bail!("PRIDEQC_PYTHON is not a file: {}", python.display());
+    }
+
+    if Command::new("prideqc").arg("--help").output().is_ok() {
+        return Ok(vec!["prideqc".into()]);
+    }
+    if !runtime.install_if_missing {
+        bail!(
+            "prideQC is not available on PATH; rerun with --prideqc-install-if-missing or set PRIDEQC_BIN"
+        );
+    }
+    if Command::new("uv").arg("--version").output().is_err() {
+        bail!("prideQC is unavailable and uv is not installed for isolated installation");
+    }
+
+    let venv = runtime.work_dir.join("venv");
+    fs::create_dir_all(&runtime.work_dir)?;
+    if !venv.join("bin/python").is_file() {
+        let status = Command::new("uv")
+            .args(["venv", "--python", "3.12"])
+            .arg(&venv)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .status()
+            .context("create isolated prideQC uv environment")?;
+        if !status.success() {
+            bail!("uv failed to create prideQC environment: {status}");
+        }
+    }
+    let python = venv.join("bin/python");
+    let install = Command::new("uv")
+        .args(["pip", "install", "--python"])
+        .arg(&python)
+        .arg("prideQC")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .context("install prideQC into isolated uv environment")?;
+    if !install.status.success() {
+        bail!(
+            "uv failed to install prideQC: {}",
+            String::from_utf8_lossy(&install.stderr).trim()
+        );
+    }
+    let executable = venv.join("bin/prideqc");
+    if !executable.is_file() {
+        bail!(
+            "uv installed prideQC but {} was not created",
+            executable.display()
+        );
+    }
+    Ok(vec![executable.display().to_string()])
+}
+
+fn run_prideqc_command(prefix: &[String], args: &[String]) -> Result<std::process::Output> {
+    let Some(program) = prefix.first() else {
+        bail!("empty prideQC command prefix");
+    };
+    let mut command = Command::new(program);
+    command.args(prefix.iter().skip(1)).args(args);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+        .output()
+        .with_context(|| format!("execute prideQC command {}", program))
+}
+
+fn collect_local_raw_files(root: &Path, names: &BTreeSet<String>) -> Vec<PathBuf> {
+    let mut pending = vec![root.to_path_buf()];
+    let mut found = Vec::new();
+    while let Some(path) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let child = entry.path();
+            if child.is_dir() {
+                pending.push(child);
+                continue;
+            }
+            let Some(name) = child.file_name().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            if names.is_empty() || names.contains(name) {
+                found.push(child);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn prideqc_selection_sdrf(path: &Path, raw_names: &[String]) -> Result<()> {
+    let mut text = String::from("source name\tcomment[data file]\n");
+    for (index, name) in raw_names.iter().enumerate() {
+        text.push_str(&format!("prideQC-selection-{index}\t{name}\n"));
+    }
+    fs::write(path, text)
+        .with_context(|| format!("write prideQC selection SDRF {}", path.display()))
+}
+
+fn run_prideqc_tmt_reporter_evidence(
+    evidence: &mut DatasetEvidence,
+    query: &EvidenceQuery,
+) -> Result<Vec<String>> {
+    let runtime = evidence
+        .prideqc_runtime
+        .clone()
+        .ok_or_else(|| anyhow!("prideQC action is disabled for this run"))?;
+    if !runtime.enabled {
+        bail!("prideQC action is disabled for this run");
+    }
+    fs::create_dir_all(&runtime.work_dir)?;
+    let prefix = prideqc_command_prefix(&runtime)?;
+    let raw_names = evidence
+        .raw_files
+        .iter()
+        .map(|raw| raw.file_name.clone())
+        .filter(|name| !name.trim().is_empty())
+        .take(runtime.max_files)
+        .collect::<Vec<_>>();
+    if raw_names.is_empty() {
+        bail!("repository inventory contains no RAW basenames for prideQC");
+    }
+    let selected_names = raw_names.iter().cloned().collect::<BTreeSet<_>>();
+    let input_root = std::env::var_os("PRIDEQC_INPUT_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .or_else(|| {
+            let path = runtime.work_dir.join("input");
+            path.is_dir().then_some(path)
+        });
+    let mut input_files = input_root
+        .as_deref()
+        .map(|root| collect_local_raw_files(root, &selected_names))
+        .unwrap_or_default();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let run_dir = runtime
+        .work_dir
+        .join(&evidence.accession)
+        .join(format!("run-{}-{nonce}", std::process::id()));
+    fs::create_dir_all(&run_dir)?;
+    if let Ok(version) = run_prideqc_command(&prefix, &["--version".into()]) {
+        let mut metadata = version.stdout;
+        metadata.extend_from_slice(&version.stderr);
+        fs::write(run_dir.join("prideqc.version.log"), metadata)?;
+    }
+
+    if input_files.is_empty() {
+        let selection = run_dir.join("selection.sdrf.tsv");
+        prideqc_selection_sdrf(&selection, &raw_names)?;
+        let download_dir = run_dir.join("download");
+        fs::create_dir_all(&download_dir)?;
+        let fetch_args = vec![
+            "fetch".into(),
+            evidence.accession.clone(),
+            "--output-dir".into(),
+            download_dir.display().to_string(),
+            "--sdrf".into(),
+            selection.display().to_string(),
+        ];
+        let fetch = run_prideqc_command(&prefix, &fetch_args)?;
+        fs::write(run_dir.join("fetch.stdout.log"), &fetch.stdout)?;
+        fs::write(run_dir.join("fetch.stderr.log"), &fetch.stderr)?;
+        if !fetch.status.success() {
+            bail!(
+                "prideQC fetch failed: {}",
+                String::from_utf8_lossy(&fetch.stderr).trim()
+            );
+        }
+        input_files = collect_local_raw_files(&download_dir, &selected_names);
+        if input_files.is_empty() {
+            input_files = collect_local_raw_files(&download_dir, &BTreeSet::new());
+        }
+    }
+    if input_files.is_empty() {
+        bail!("prideQC produced no local RAW files for the selected repository basenames");
+    }
+    let packet = run_dir.join("raw-evidence.json");
+    let mut raw_args = vec!["raw-evidence".into()];
+    raw_args.extend(input_files.iter().map(|path| path.display().to_string()));
+    raw_args.extend([
+        "--accession".into(),
+        evidence.accession.clone(),
+        "--output".into(),
+        packet.display().to_string(),
+        "--format".into(),
+        "json".into(),
+        "--no-resolution-evidence".into(),
+        "--continue-on-error".into(),
+    ]);
+    let analysis = run_prideqc_command(&prefix, &raw_args)?;
+    fs::write(run_dir.join("raw-evidence.stdout.log"), &analysis.stdout)?;
+    fs::write(run_dir.join("raw-evidence.stderr.log"), &analysis.stderr)?;
+    if !analysis.status.success() && !packet.is_file() {
+        bail!(
+            "prideQC raw-evidence failed: {}",
+            String::from_utf8_lossy(&analysis.stderr).trim()
+        );
+    }
+    let before = evidence.evidence.len();
+    add_prideqc_raw_evidence(
+        &mut evidence.evidence,
+        &packet,
+        &evidence.accession,
+        128,
+        60_000,
+    )?;
+    if evidence.evidence.len() == before {
+        bail!("prideQC packet contained no accession-matched qc_primary_evidence");
+    }
+    let refs = evidence.evidence[before..]
+        .iter()
+        .map(|item| item.id.clone())
+        .collect();
+    let _ = query;
+    Ok(refs)
+}
+
 fn canonicalize_action_for_query(
     evidence: &DatasetEvidence,
     requested_action: &str,
@@ -6804,6 +7076,41 @@ fn execute_evidence_actions(
                         normalization_note, reason, request.reason
                     ),
                 });
+                continue;
+            }
+
+            if effective_action == PRIDEQC_ACTION {
+                match run_prideqc_tmt_reporter_evidence(evidence, &query) {
+                    Ok(refs) => out.push(EvidenceActionResult {
+                        round,
+                        action: effective_action,
+                        normalized_from_action,
+                        target_fields: request.target_fields.clone(),
+                        query,
+                        outcome: "matched".into(),
+                        matched_evidence_refs: refs.clone(),
+                        summary: format!(
+                            "{}prideQC exported bounded TMT reporter evidence into {} provenance-backed evidence item(s); it did not write SDRF labels; reason={}",
+                            normalization_note,
+                            refs.len(),
+                            request.reason
+                        ),
+                    }),
+                    Err(error) => out.push(EvidenceActionResult {
+                        round,
+                        action: effective_action,
+                        normalized_from_action,
+                        target_fields: request.target_fields.clone(),
+                        query,
+                        outcome: "tool_unavailable".into(),
+                        matched_evidence_refs: Vec::new(),
+                        summary: format!(
+                            "{}prideQC evidence action was not completed and no SDRF value was inferred: {error:#}; reason={}",
+                            normalization_note,
+                            request.reason
+                        ),
+                    }),
+                }
                 continue;
             }
 
@@ -14512,6 +14819,7 @@ fn audit_resolved_one(opts: &SdrfAuditOptions, accession: &str) -> Result<SdrfAu
         evidence: Vec::new(),
         manuscript_sources: Vec::new(),
         annotation_sources: Vec::new(),
+        prideqc_runtime: None,
     };
     let relation_mode = existing_sdrf_relation_hint(&headers, &rows);
     let issues = validate_draft_with_policy(
@@ -15007,6 +15315,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "uncertain".into(),
@@ -15090,6 +15399,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -15156,6 +15466,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -15258,6 +15569,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let mapping = ExplicitRowMapping {
             accession: "PXD000001".into(),
@@ -15328,6 +15640,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let mapping = |raw_file: &str| ExplicitRowMapping {
             accession: "PXD000002".into(),
@@ -15398,6 +15711,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             proteomics_data_acquisition_method: "data-independent acquisition".into(),
@@ -15456,6 +15770,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let root = tmp();
         fs::create_dir_all(&root).unwrap();
@@ -15540,6 +15855,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let root = tmp();
         fs::create_dir_all(&root).unwrap();
@@ -15615,6 +15931,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let skeleton_root = tmp();
         fs::create_dir_all(&skeleton_root).unwrap();
@@ -15700,6 +16017,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let root = tmp();
         fs::create_dir_all(&root).unwrap();
@@ -15920,6 +16238,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "uncertain".into(),
@@ -15964,6 +16283,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "multiplexed_cells_per_data_file".into(),
@@ -16000,6 +16320,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "uncertain".into(),
@@ -16024,6 +16345,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         assert!(proposal_target_fields(&evidence).contains("relation_mode"));
     }
@@ -16041,6 +16363,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let mut proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -16072,6 +16395,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let mut refs = BTreeMap::new();
         refs.insert("cell_type".into(), vec!["E0000".into()]);
@@ -16102,6 +16426,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let mut proposal = SdrfProposal {
             relation_mode: "uncertain".into(),
@@ -16211,6 +16536,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -16292,6 +16618,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -16334,6 +16661,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -16411,6 +16739,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -16471,6 +16800,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -16503,6 +16833,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -16539,6 +16870,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -16613,6 +16945,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let issues = validate_draft(&headers, &rows, &evidence);
         assert!(issues.iter().any(|issue| {
@@ -16726,6 +17059,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let issues = validate_draft(&headers, &rows, &evidence);
         assert!(issues
@@ -16804,6 +17138,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let targets = proposal_target_fields(&evidence);
         assert!(!targets.contains("organism"));
@@ -16862,6 +17197,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let headers = vec!["source name".into()];
         let issues = validate_draft(&headers, &[], &evidence);
@@ -16887,6 +17223,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "uncertain".into(),
@@ -17174,6 +17511,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         assert!(proposal_target_fields(&evidence).is_empty());
         let proposal = deterministic_existing_sdrf_proposal(&evidence).unwrap();
@@ -17291,6 +17629,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         assert!(proposal_target_fields(&evidence).is_empty());
         let _ = fs::remove_dir_all(root);
@@ -17345,6 +17684,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let issues = validate_draft_with_policy(
             &headers,
@@ -17412,6 +17752,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let issues = validate_annotation_draft(&headers, &rows, &evidence, true);
         assert!(!issues
@@ -17442,6 +17783,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -17529,6 +17871,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let issues = validate_draft_with_policy(
             &headers,
@@ -17592,6 +17935,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let issues = validate_draft_with_policy(
             &headers,
@@ -17661,6 +18005,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let issues = validate_draft_with_policy(
             &headers,
@@ -18001,6 +18346,7 @@ mod tests {
             evidence: Vec::new(),
             manuscript_sources: Vec::new(),
             annotation_sources: Vec::new(),
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -18045,6 +18391,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let mut proposal = SdrfProposal {
             relation_mode: "uncertain".into(),
@@ -18400,6 +18747,7 @@ mod tests {
             evidence: items,
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             cleavage_agent_details: "not available".into(),
@@ -18460,6 +18808,7 @@ mod tests {
             evidence: items,
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             cleavage_agent_details: "not available".into(),
@@ -18504,6 +18853,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             cleavage_agent_details: "trypsin".into(),
@@ -18585,6 +18935,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let headers = vec![
             "source name".into(),
@@ -18631,6 +18982,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal::default();
         let headers = vec![
@@ -18718,6 +19070,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal::default();
         let headers = vec![
@@ -18772,6 +19125,7 @@ mod tests {
             evidence: evidence_items,
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal::default();
         let headers = vec![
@@ -18959,6 +19313,7 @@ mod tests {
             evidence: items,
             manuscript_sources: Vec::new(),
             annotation_sources: Vec::new(),
+            prideqc_runtime: None,
         };
         let mut proposal = SdrfProposal {
             cleavage_agent_details: "not available".into(),
@@ -19998,6 +20353,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let (headers, rows, _) = draft_rows(&proposal, &evidence).unwrap();
         let issues =
@@ -20034,6 +20390,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let (headers, rows, _) = draft_rows(&proposal, &evidence).unwrap();
         let issues =
@@ -20314,6 +20671,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -20404,6 +20762,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let issues = validate_draft(&headers, &rows, &evidence);
         assert!(issues
@@ -20491,6 +20850,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let issues = validate_draft(&headers, &rows, &evidence);
         assert!(issues
@@ -20573,6 +20933,7 @@ mod tests {
             ],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let issues = validate_draft(&headers, &rows, &evidence);
         assert!(issues
@@ -20660,6 +21021,7 @@ mod tests {
             evidence: Vec::new(),
             manuscript_sources: Vec::new(),
             annotation_sources: Vec::new(),
+            prideqc_runtime: None,
         };
         evidence
             .metadata_scaffold
@@ -20708,6 +21070,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let actions = vec![EvidenceActionRequest {
             action: "SEARCH_EXACT_RAW_NAME".into(),
@@ -20744,6 +21107,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let actions = vec![EvidenceActionRequest {
             action: "SEARCH_EXACT_RAW_NAME".into(),
@@ -20779,6 +21143,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let actions = vec![EvidenceActionRequest {
             action: "SEARCH_PUBLICATION".into(),
@@ -20814,6 +21179,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let actions = vec![EvidenceActionRequest {
             action: "SEARCH_EXACT_RAW_NAME".into(),
@@ -20834,6 +21200,43 @@ mod tests {
     }
 
     #[test]
+    fn prideqc_action_fails_closed_without_runtime_and_does_not_edit_sdrf() {
+        let mut evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![RawFile {
+                file_name: "sample.raw".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            }],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+        };
+        let actions = vec![EvidenceActionRequest {
+            action: PRIDEQC_ACTION.into(),
+            reason: "need observed TMT reporter evidence".into(),
+            target_fields: vec!["sample_type".into(), "carrier_channel".into()],
+            queries: vec![EvidenceQuery {
+                match_kind: "terms_all".into(),
+                value: String::new(),
+                terms: vec!["TMT".into(), "reporter".into()],
+                document_hint: String::new(),
+            }],
+        }];
+        let mut attempted = BTreeSet::new();
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        assert_eq!(results[0].outcome, "tool_unavailable");
+        assert!(results[0].matched_evidence_refs.is_empty());
+        assert!(evidence.evidence.is_empty());
+    }
+
+    #[test]
     fn filename_only_group_is_normalized_to_search_hint() {
         let evidence = DatasetEvidence {
             accession: "PXD000001".into(),
@@ -20850,6 +21253,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let mut assessment = DatasetDesignAssessment {
             candidate_groups: vec![CandidateDesignGroup {
@@ -20898,6 +21302,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let assessment = DatasetDesignAssessment {
             field_scopes: vec![FieldScopeClaim {
@@ -20946,6 +21351,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let assessment = DatasetDesignAssessment {
             field_scopes: vec![FieldScopeClaim {
@@ -21122,6 +21528,7 @@ mod tests {
             }],
             manuscript_sources: Vec::new(),
             annotation_sources: Vec::new(),
+            prideqc_runtime: None,
         };
 
         proposal.relation_mode = "one_cell_per_data_file".into();
@@ -21229,6 +21636,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let query = EvidenceQuery {
             match_kind: "raw_exact".into(),
@@ -21265,6 +21673,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let actions = vec![EvidenceActionRequest {
             action: "SEARCH_REPOSITORY_METADATA".into(),
@@ -21435,6 +21844,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let tasks = vec![ValidatorRepairTask {
             field: "organism".into(),
@@ -21491,6 +21901,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let tasks = vec![ValidatorRepairTask {
             field: "single_cell_isolation_method".into(),
@@ -21548,6 +21959,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let design = DatasetDesignAssessment {
             field_scopes: vec![FieldScopeClaim {
@@ -21612,6 +22024,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let tasks = vec![ValidatorRepairTask {
             field: "single_cell_isolation_method".into(),
@@ -21661,6 +22074,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let tasks = vec![ValidatorRepairTask {
             field: "organism".into(),
@@ -21708,6 +22122,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let tasks = vec![ValidatorRepairTask {
             field: "organism".into(),
@@ -21754,6 +22169,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let decision = ValidatorRepairDecision {
             field: "single_cell_isolation_method".into(),
@@ -21817,6 +22233,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let decision = ValidatorRepairDecision {
             field: "cell_identifier".into(),
@@ -21862,6 +22279,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let decision = ValidatorRepairDecision {
             field: "instrument".into(),
@@ -21896,6 +22314,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let decision = ValidatorRepairDecision {
             field: "proteomics_data_acquisition_method".into(),
@@ -21927,6 +22346,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let tasks = vec![ValidatorRepairTask {
             field: "single_cell_isolation_method".into(),
@@ -21981,6 +22401,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let assessment = ValidatorRepairAssessment {
             decisions: vec![ValidatorRepairDecision {
@@ -22019,6 +22440,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let tasks = vec![ValidatorRepairTask {
             field: "single_cell_isolation_method".into(),
@@ -22055,6 +22477,7 @@ mod tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let tasks = vec![
             ValidatorRepairTask {
@@ -22134,6 +22557,7 @@ mod tests {
             ],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let initial = ValidatorRepairAssessment {
             decisions: vec![ValidatorRepairDecision {
@@ -22193,6 +22617,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let mut assessment = ValidatorRepairAssessment {
             decisions: vec![ValidatorRepairDecision {
@@ -22238,6 +22663,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         };
         let mut assessment = ValidatorRepairAssessment {
             decisions: vec![ValidatorRepairDecision {
@@ -22531,6 +22957,7 @@ mod v18_generalization_tests {
             evidence: vec![],
             manuscript_sources: vec![],
             annotation_sources: vec![],
+            prideqc_runtime: None,
         }
     }
 
