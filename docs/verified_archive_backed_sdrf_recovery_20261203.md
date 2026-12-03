@@ -24,6 +24,19 @@ The agent already supports this evidence contract. Stage the following files und
 
 The existing loader expands only listed deposited archives into their members. The strict-subset gate then accepts the merged candidate only for those 17 verified members, while leaving `xenopus.zip` unresolved and fail-closed.
 
+## Verified PXD054440 recovery
+
+The two public curated SDRFs for PXD054440 are also safe archive-backed partial sources:
+
+| curated source | rows | verified members |
+|---|---:|---:|
+| `PXD054440-single-cell.sdrf.tsv` | 264 | 264/264 |
+| `PXD054440-dia-acquisition.sdrf.tsv` | 394 | 394/394 |
+
+All 658 data-file values matched exactly one member from the four deposited ZIP archives. Each archive central directory was read successfully with `listing_complete=true`; no payload was downloaded. The two source headers differ, so the staging step must merge their union of columns, padding absent fields with `not available`, into `PXD054440.sdrf.tsv`.
+
+Use the same annotation layout as PXD057685, with `annotations/PXD054440/PXD054440.archive_members.tsv`. Do not infer mappings for any files outside those 658 verified members.
+
 ## Evidence files
 
 The local source files are retained in the ignored staging area:
