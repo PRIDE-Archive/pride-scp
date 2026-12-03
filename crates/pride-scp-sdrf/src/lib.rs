@@ -4487,6 +4487,7 @@ fn manual_picking_evidence(hay: &str) -> bool {
                 || hay.contains("collected into")))
         || ((hay.contains("single zygote") || hay.contains("single blastomere"))
             && (hay.contains("dispens") || hay.contains("pipette") || hay.contains("transfer")))
+        || hay.contains("single blastomeres were isolated")
         || hay.contains("aspirated using pipettes")
         || hay.contains("aspirated with pipettes")
         || (hay.contains("oocyte") && hay.contains("pipette") && hay.contains("under a microscope"))
@@ -22885,6 +22886,21 @@ mod v18_generalization_tests {
             "manuscript_text",
             "methods",
             "Single zygotes were dispensed into 384-well plates with a pipette.",
+        )];
+
+        let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
+
+        assert_eq!(value, "manual picking");
+        assert_eq!(refs, vec!["E1"]);
+    }
+
+    #[test]
+    fn explicit_single_blastomere_isolation_maps_to_manual_picking() {
+        let evidence = vec![item(
+            "E1",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "Single blastomeres were isolated, lysed, and their proteins extracted.",
         )];
 
         let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
