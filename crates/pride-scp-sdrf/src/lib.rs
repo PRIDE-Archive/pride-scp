@@ -5477,14 +5477,21 @@ fn infer_study_design_scaffold(
     }
 }
 
+fn pre_project_source_evidence_caps(max_items: usize, max_chars: usize) -> (usize, usize) {
+    // Source mappings still come first, but excerpts of large imported tables
+    // must leave room for deposited project metadata and protocol continuations.
+    // This limits only the evidence packet, never the full source-table reads.
+    (max_items - max_items / 4, max_chars - max_chars / 4)
+}
+
 fn pre_manuscript_evidence_caps(
     usable_existing_sdrf: bool,
     has_manuscript_sources: bool,
     max_items: usize,
     max_chars: usize,
 ) -> (usize, usize) {
-    // Existing/resolved SDRFs are preservation-first and may legitimately consume
-    // the evidence budget. For de-novo reconstruction, however, reserve a bounded
+    // Existing/resolved SDRFs remain preservation-first. For de-novo
+    // reconstruction, reserve a bounded
     // quarter of the packet for direct manuscript windows so project/annotation
     // JSON cannot starve the deterministic Methods/isolation scaffold.
     if usable_existing_sdrf || !has_manuscript_sources {
@@ -5732,6 +5739,8 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         opts.max_evidence_items,
         opts.max_evidence_chars,
     );
+    let (source_max_items, source_max_chars) =
+        pre_project_source_evidence_caps(pre_manuscript_max_items, pre_manuscript_max_chars);
     // Raw measurements are direct corroborating evidence for the fields that
     // this integration targets. Add them before broad project and annotation
     // JSON can consume the bounded evidence budget.
@@ -5748,8 +5757,8 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         add_existing_sdrf_evidence(
             &mut evidence,
             existing_sdrf,
-            pre_manuscript_max_items,
-            pre_manuscript_max_chars,
+            source_max_items,
+            source_max_chars,
         )?;
     }
     if existing_sdrf.is_none() {
@@ -5757,8 +5766,8 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
             add_existing_sdrf_acquisition_evidence(
                 &mut evidence,
                 resolved_sdrf,
-                pre_manuscript_max_items,
-                pre_manuscript_max_chars,
+                source_max_items,
+                source_max_chars,
             )?;
         }
     }
@@ -19976,6 +19985,66 @@ mod tests {
         }));
         assert_eq!(headers.len(), 4);
         assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn many_existing_rows_leave_room_for_project_protocol() {
+        let path = std::env::temp_dir().join(format!(
+            "pride_scp_sdrf_source_budget_{}_{}.tsv",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut table = String::from(
+            "source name\tcharacteristics[organism]\tcharacteristics[cell identifier]\tcomment[data file]\n",
+        );
+        for i in 0..967 {
+            table.push_str(&format!("cell_{i}\tHomo sapiens\tcell_{i}\tcell_{i}.raw\n"));
+        }
+        std::fs::write(&path, table).unwrap();
+        let protocol = format!(
+            "{} Sample Preparation of Diluted Standard: 250 pg per channel. {} Single-cell pooling.",
+            "μ  \n".repeat(800),
+            "z".repeat(1800),
+        );
+        let project = serde_json::json!({"sampleProcessingProtocol": protocol});
+        // Exercise both byte-limited and item-limited source excerpts using the
+        // same cap and helper sequence as build_evidence.
+        for max_items in [128, 32] {
+            let (items, chars) = pre_manuscript_evidence_caps(true, true, max_items, 60_000);
+            let (source_items, source_chars) = pre_project_source_evidence_caps(items, chars);
+            let mut evidence = Vec::new();
+            add_existing_sdrf_evidence(&mut evidence, &path, source_items, source_chars).unwrap();
+            assert!(
+                evidence.len() == source_items
+                    || evidence.iter().map(|item| item.text.len()).sum::<usize>() == source_chars
+            );
+            assert!(evidence.iter().any(|item| {
+                item.source_kind == "existing_sdrf_row_mapping"
+                    && item.text.contains("data_file=cell_0.raw")
+                    && item.text.contains("data_file=cell_1.raw")
+            }));
+            add_json_evidence(
+                &mut evidence,
+                "pride_project",
+                "project",
+                &project,
+                items,
+                chars,
+            );
+            assert!(evidence.iter().any(|item| {
+                item.source_kind == "pride_project"
+                    && item.source_label.contains(":continuation:")
+                    && item.text.contains("250 pg per channel")
+            }));
+            assert!(evidence.len() <= max_items);
+            assert!(evidence.iter().map(|item| item.text.len()).sum::<usize>() <= 60_000);
+        }
+        // Evidence excerpts do not truncate the imported table itself.
+        assert_eq!(read_existing_sdrf_table(&path).unwrap().1.len(), 967);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
