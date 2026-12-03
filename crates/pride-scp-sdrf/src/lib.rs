@@ -818,7 +818,15 @@ fn push_evidence(
         return;
     }
     let remain = max_total_chars - used;
-    let clipped: String = text.chars().take(remain.min(1200)).collect();
+    // Budgets are accounted in UTF-8 bytes above, not character counts.
+    let clipped: String = text
+        .chars()
+        .take(1200)
+        .scan(0, |bytes, ch| {
+            *bytes += ch.len_utf8();
+            (*bytes <= remain).then_some(ch)
+        })
+        .collect();
     if clipped.is_empty() {
         return;
     }
@@ -1058,7 +1066,8 @@ fn add_json_evidence(
             // 1200 characters cannot erase the only source-backed method claim.
             if path.eq_ignore_ascii_case("sampleProcessingProtocol") && text.chars().count() > 1200
             {
-                let tail = text
+                let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let tail = normalized
                     .chars()
                     .rev()
                     .take(1100)
@@ -1074,6 +1083,30 @@ fn add_json_evidence(
                     max_items,
                     max_chars,
                 );
+                // Head and tail alone lose the middle of long protocols, which
+                // can contain distinct preparation regimes. Retain that source
+                // text in bounded chunks, after the tail so small budgets keep
+                // the existing isolation-evidence priority. Normalize before
+                // slicing just as push_evidence does, so whitespace cannot
+                // shift the boundaries and leave gaps between chunks.
+                let chars: Vec<char> = normalized.chars().collect();
+                let middle_end = chars.len().saturating_sub(1100);
+                for start in (1200..middle_end).step_by(1100) {
+                    if items.len() >= max_items
+                        || items.iter().map(|item| item.text.len()).sum::<usize>() >= max_chars
+                    {
+                        break;
+                    }
+                    let end = (start + 1100).min(middle_end);
+                    push_evidence(
+                        items,
+                        kind,
+                        format!("{label}:continuation:{start}"),
+                        chars[start..end].iter().collect::<String>(),
+                        max_items,
+                        max_chars,
+                    );
+                }
             }
         }
     }
@@ -19470,6 +19503,59 @@ mod tests {
                 .map(String::as_str),
             Some("cellenion proteoCHIP")
         );
+    }
+
+    #[test]
+    fn long_project_protocol_preserves_middle_preparation_evidence() {
+        // Like PXD029320, distinct standard/carrier preparation appears
+        // between the sorting description and the single-cell pooling tail.
+        let protocol = format!(
+            "{} Sample Preparation of Diluted Standard: 250 pg per channel. {} Single-cell pooling.",
+            "μ  \n".repeat(800),
+            "z".repeat(1800),
+        );
+        let project = serde_json::json!({"sampleProcessingProtocol": protocol});
+        let mut evidence = Vec::new();
+        add_json_evidence(
+            &mut evidence,
+            "pride_project",
+            "project",
+            &project,
+            16,
+            12000,
+        );
+        assert!(evidence[1].source_label.ends_with(":tail"));
+        assert!(!evidence[0].text.contains("250 pg"));
+        assert!(!evidence[1].text.contains("250 pg"));
+        assert!(evidence.iter().any(|item| {
+            item.source_label.contains(":continuation:") && item.text.contains("250 pg")
+        }));
+        let normalized = protocol.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut recovered = evidence[0].text.clone();
+        for item in evidence.iter().skip(2) {
+            recovered.push_str(&item.text);
+        }
+        recovered.push_str(evidence[1].text.strip_prefix("protocol tail: ").unwrap());
+        // Boundary spaces are trimmed by push_evidence, not biological text.
+        assert_eq!(recovered.replace(' ', ""), normalized.replace(' ', ""));
+        assert!(evidence
+            .iter()
+            .all(|item| item.text.chars().count() <= 1200));
+
+        let mut limited = Vec::new();
+        add_json_evidence(&mut limited, "pride_project", "project", &project, 2, 12000);
+        assert_eq!(limited.len(), 2);
+        assert!(limited[1].source_label.ends_with(":tail"));
+        let mut budgeted = Vec::new();
+        add_json_evidence(
+            &mut budgeted,
+            "pride_project",
+            "project",
+            &project,
+            16,
+            3600,
+        );
+        assert!(budgeted.iter().map(|item| item.text.len()).sum::<usize>() <= 3600);
     }
 
     #[test]
