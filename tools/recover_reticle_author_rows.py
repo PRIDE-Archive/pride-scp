@@ -66,7 +66,7 @@ def manuscript_proof(path: Path) -> dict:
 
 
 def canonical_biological_units(observations: list[dict], proof: dict) -> None:
-    """Number exact plate/well identities lexically within each sorted population."""
+    """Number exact plate/well identities lexically without inferring conditions."""
     populations = {}
     for item in observations:
         identity = item.get("characteristics[cell identifier]")
@@ -78,10 +78,7 @@ def canonical_biological_units(observations: list[dict], proof: dict) -> None:
         if identity in populations and populations[identity] != population:
             raise ValueError(f"cell population conflict: {identity}")
         populations[identity] = population
-    indices = {}
-    for population in sorted(POPULATIONS):
-        identities = sorted(i for i, p in populations.items() if p == population)
-        indices.update({identity: str(index) for index, identity in enumerate(identities, 1)})
+    indices = {identity: str(index) for index, identity in enumerate(sorted(populations), 1)}
     for item in observations:
         identity = item.get("characteristics[cell identifier]")
         if identity in indices:
@@ -89,7 +86,7 @@ def canonical_biological_units(observations: list[dict], proof: dict) -> None:
             item["biological_unit_source"] = dict(proof)
             item["biological_replicate_index_provenance"] = {
                 "kind": "generated canonical index, not author numbering or plate/well suffix",
-                "ordering": "1-based lexicographic sort of distinct exact plate/well identities within sorted population",
+                "ordering": "1-based global lexicographic sort of distinct exact plate/well identities, no inferred condition groups",
                 "population": populations[identity], "identity": identity,
             }
 

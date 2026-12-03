@@ -76,7 +76,7 @@ class RecoveryTests(unittest.TestCase):
         )
         observations, _ = mod.recover(self.sources(), {"run.raw"}, self.manuscript())
         ids = {o["author_channel"]: o.get(mod.BIOLOGICAL_REPLICATE) for o in observations}
-        self.assertEqual(ids, {"127N": "1", "126": None, "128N": "2", "128C": "1", "129N": "1", "127C": None})
+        self.assertEqual(ids, {"127N": "2", "126": None, "128N": "3", "128C": "2", "129N": "1", "127C": None})
         lines = self.names[name].splitlines()
         self.names[name] = "\n".join(lines[:1] + list(reversed(lines[1:]))) + "\n"
         reordered, _ = mod.recover(self.sources(), {"run.raw"}, self.manuscript())
@@ -118,6 +118,7 @@ class RecoveryTests(unittest.TestCase):
         cells = [o for o in observations if "source name" in o]
         self.assertEqual(len(cells), 812)
         self.assertTrue(all(o[mod.BIOLOGICAL_REPLICATE].isdigit() for o in cells))
+        self.assertEqual({int(o[mod.BIOLOGICAL_REPLICATE]) for o in cells}, set(range(1, 813)))
         self.assertTrue(all(o["biological_unit_source"]["text_sha256"] == mod.MANUSCRIPT_TEXT_SHA256 for o in cells))
         self.assertTrue(all(o["biological_replicate_index_provenance"]["identity"] == o["source name"] for o in cells))
         self.assertTrue(all(mod.BIOLOGICAL_REPLICATE not in o for o in observations if "source name" not in o))
