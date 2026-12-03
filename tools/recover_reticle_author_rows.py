@@ -18,6 +18,11 @@ import re
 from pathlib import Path
 from urllib.request import urlopen
 
+STANDARD_MAPS = (
+    "data/diluted_sample/100x/mapping.csv",
+    "data/diluted_sample/200x/mapping.csv",
+)
+
 AUTHOR_COMMIT = "80bfd8e337725b6e22779d060a330c92ccd37e0c"
 # Reporter identities in the pinned PRIDE ontology used by the validator.
 REPORTER_TERMS = {
@@ -49,6 +54,7 @@ def fetch_sources(root: Path, tree_path: Path) -> None:
         names.append(f"data/{name.split('/')[2]}/file_sample_mapping.txt")
     if not names:
         raise ValueError("author tree contains no reporter maps")
+    names.extend(name for name in STANDARD_MAPS if name in paths)
     for name in names:
         data = download(f"https://raw.githubusercontent.com/bfurtwa/RETICLE/{AUTHOR_COMMIT}/{name}")
         digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
@@ -142,22 +148,53 @@ def recover(sources: Sources, inventory: set[str]) -> tuple[list[dict], dict]:
             elif row["Row"] or row["Column"] or row["Sorted Population"]:
                 raise ValueError(f"incomplete well identity: {raw}/{channel}")
             observations.append(item)
+    standard_raws = set()
+    for name in STANDARD_MAPS:
+        if name not in sources.blobs:
+            continue
+        table = csv.DictReader(io.StringIO(sources.read(name)))
+        if table.fieldnames != ["file", "method", "it", "quant it", "cells"]:
+            raise ValueError(f"unsupported standard mapping columns: {name}")
+        for number, row in enumerate(table, 2):
+            raw = row["file"]
+            if not raw or not raw.endswith(".raw") or "/" in raw or "\\" in raw:
+                raise ValueError(f"invalid diluted standard RAW: {raw}")
+            if raw not in inventory:
+                raise ValueError(f"author RAW absent from candidate inventory: {raw}")
+            if raw in raw_groups or raw in standard_raws:
+                raise ValueError(f"overlapping author standard RAW scope: {raw}")
+            if (row["cells"] != name.split("/")[2][:-1]
+                    or row["method"] not in {"MS2", "MS3", "reticle"}
+                    or row["quant it"] not in {"500", "750"}
+                    or row["it"] != {"MS2": row["quant it"], "MS3": "rapid", "reticle": "turbo23ms"}.get(row["method"])):
+                raise ValueError(f"conflicting standard mapping context: {raw}")
+            standard_raws.add(raw)
+            observations.append({
+                "raw_file": raw,
+                "characteristics[sample type]": "standard",
+                "author_sample_role": "diluted standard",
+                "author_method": row["method"],
+                # Preparation context is not a cells-per-well measurement.
+                "author_cells": row["cells"],
+                "mapping_ref": sources.reference(name, number),
+            })
     if not observations:
         raise ValueError("no author reporter metadata found")
     return observations, {
         "author_commit": sources.commit,
         "mapped_raws": len(raw_groups),
-        "reporter_observations": len(observations),
+        "reporter_observations": sum("author_channel" in x for x in observations),
+        "standard_raws": len(standard_raws),
         "well_mapped_observations": sum("source name" in x for x in observations),
         "distinct_plate_well_identities": len(cells),
-        "unmapped_raws": sorted(inventory - set(raw_groups)),
+        "unmapped_raws": sorted(inventory - set(raw_groups) - standard_raws),
         "unresolved_fields": ["biological replicate", "technical replicate", "fraction identifier"],
         "submission_ready": False,
     }
 
 
 def candidate_rows(headers: list[str], rows: list[dict], observations: list[dict], protocol: dict | None = None) -> list[dict]:
-    supported = {"source name", "characteristics[cell identifier]", "comment[label]"}
+    supported = {"source name", "characteristics[cell identifier]", "comment[label]", "characteristics[sample type]"}
     if protocol is not None:
         text = " ".join(protocol.get("sampleProcessingProtocol", "").split())
         claims = [
@@ -187,6 +224,16 @@ def candidate_rows(headers: list[str], rows: list[dict], observations: list[dict
             continue
         for observation in by_raw[raw]:
             item = dict(observation)
+            if item.get("author_sample_role") == "diluted standard":
+                role = base.get("characteristics[sample type]", "")
+                if role not in {"", "not available", "standard"}:
+                    raise ValueError(f"candidate has a conflicting mapped sample role: {raw}")
+                if base.get("characteristics[cell identifier]", "") not in {"", "not available", "not applicable"}:
+                    raise ValueError(f"standard has a concrete cell identity: {raw}")
+                row = copy.deepcopy(base)
+                row["characteristics[sample type]"] = "standard"
+                result.append(row)
+                continue
             if protocol is not None and "characteristics[cell identifier]" in item:
                 item.update({
                     "characteristics[sample type]": "single cell",

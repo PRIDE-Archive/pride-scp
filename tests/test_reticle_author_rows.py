@@ -41,6 +41,7 @@ class RecoveryTests(unittest.TestCase):
         return mod.Sources(self.root, manifest)
 
     def test_fetch_pins_revision_and_verifies_downloaded_sources(self):
+        self.add_standard()
         self.sources()
         tree_data = (self.root / "tree.json").read_bytes()
         urls = []
@@ -56,9 +57,107 @@ class RecoveryTests(unittest.TestCase):
         root, tree = self.root / "fetched", self.root / "fetched/tree.json"
         with patch.object(mod, "urlopen", side_effect=response):
             mod.fetch_sources(root, tree)
-        recovered, _ = mod.recover(mod.Sources(root, tree), {"run.raw"})
-        self.assertEqual(len(recovered), 2)
+        recovered, _ = mod.recover(mod.Sources(root, tree), {"run.raw", "standard.raw"})
+        self.assertEqual(len(recovered), 3)
+        self.assertTrue(any(url.endswith("100x/mapping.csv") for url in urls))
         self.assertTrue(all(mod.AUTHOR_COMMIT in url for url in urls))
+
+    def add_standard(self, raw="standard.raw"):
+        self.names["data/diluted_sample/100x/mapping.csv"] = (
+            "file,method,it,quant it,cells\n" + raw + ",MS2,500,500,100\n"
+        )
+
+    def test_standard_projection_preserves_every_other_field(self):
+        self.add_standard()
+        observations, summary = mod.recover(self.sources(), {"run.raw", "standard.raw", "other.raw"})
+        standard = observations[-1]
+        self.assertEqual(summary["standard_raws"], 1)
+        self.assertEqual(summary["reporter_observations"], 2)
+        self.assertEqual(summary["unmapped_raws"], ["other.raw"])
+        self.assertTrue(standard["mapping_ref"].endswith("100x/mapping.csv#L2"))
+        base = {"comment[data file]": "standard.raw", "source name": "original-source",
+                "characteristics[sample type]": "not available",
+                "characteristics[cells per well]": "not available",
+                "characteristics[cell identifier]": "not available",
+                "characteristics[biological replicate]": "not applicable",
+                "comment[label]": "TMTpro"}
+        other = dict(base, **{"comment[data file]": "other.raw"})
+        original = copy.deepcopy([base, other])
+        output = mod.candidate_rows(list(base), [base, other], [standard])
+        expected = dict(base, **{"characteristics[sample type]": "standard"})
+        self.assertEqual(output, [expected, other])
+        self.assertEqual([base, other], original)
+        for role in ["single cell", "bulk control"]:
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, "conflicting mapped sample role"):
+                mod.candidate_rows(list(base), [dict(base, **{"characteristics[sample type]": role})], [standard])
+
+    def test_standard_foreign_overlap_and_conflicting_context_rejected(self):
+        for raw, replacement, error in [
+            ("foreign.raw", None, "absent from candidate"),
+            ("run.raw", None, "overlapping"),
+            ("standard.raw", ",200", "conflicting standard"),
+        ]:
+            with self.subTest(raw=raw, replacement=replacement):
+                self.add_standard(raw)
+                if replacement:
+                    name = "data/diluted_sample/100x/mapping.csv"
+                    self.names[name] = self.names[name].replace(",100", replacement)
+                with self.assertRaisesRegex(ValueError, error):
+                    mod.recover(self.sources(), {"run.raw", "standard.raw"})
+
+    def test_duplicate_standard_scope_rejected(self):
+        self.add_standard()
+        name = "data/diluted_sample/100x/mapping.csv"
+        self.names[name] += self.names[name].splitlines()[1] + "\n"
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            mod.recover(self.sources(), {"run.raw", "standard.raw"})
+
+    def test_tampered_standard_mapping_rejected(self):
+        self.add_standard()
+        sources = self.sources()
+        (self.root / "data/diluted_sample/100x/mapping.csv").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "blob mismatch"):
+            mod.recover(sources, {"run.raw", "standard.raw"})
+
+    def test_cross_map_standard_overlap_rejected(self):
+        self.add_standard()
+        self.names["data/diluted_sample/200x/mapping.csv"] = self.names[
+            "data/diluted_sample/100x/mapping.csv"].replace(",100", ",200")
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            mod.recover(self.sources(), {"run.raw", "standard.raw"})
+
+    def test_standard_concrete_cell_identity_rejected(self):
+        self.add_standard()
+        observations, _ = mod.recover(self.sources(), {"run.raw", "standard.raw"})
+        row = {"comment[data file]": "standard.raw", "source name": "original",
+               "characteristics[cell identifier]": "plate1_A1"}
+        with self.assertRaisesRegex(ValueError, "concrete cell identity"):
+            mod.candidate_rows(list(row), [row], [observations[-1]])
+
+    def test_real_local_hash_verified_counts(self):
+        root = Path(__file__).parents[1] / "work/pxd029320_recovery_20261203"
+        tree = root / "author_repository_tree.json"
+        candidate = root / "PXD029320.v177-baseline.sdrf.tsv"
+        if not tree.exists() or not candidate.exists():
+            self.skipTest("local pinned author evidence not available")
+        sources = mod.Sources(root / "author_sources", tree)
+        self.assertEqual(sources.commit, mod.AUTHOR_COMMIT)
+        import csv
+        with candidate.open() as handle:
+            reader = csv.DictReader(handle, delimiter="\t")
+            headers, rows = reader.fieldnames, list(reader)
+        observations, summary = mod.recover(sources, {r["comment[data file]"] for r in rows})
+        self.assertEqual((summary["mapped_raws"], summary["reporter_observations"],
+                          summary["standard_raws"], summary["well_mapped_observations"]),
+                         (58, 928, 36, 812))
+        self.assertEqual(len(summary["unmapped_raws"]), 3)
+        output = mod.candidate_rows(headers, rows, observations)
+        self.assertEqual(len(output), 967)
+        standards = {o["raw_file"] for o in observations if o.get("author_sample_role") == "diluted standard"}
+        for base in rows:
+            if base["comment[data file]"] in standards:
+                expected = dict(base, **{"characteristics[sample type]": "standard"})
+                self.assertIn(expected, output)
 
     def test_fetch_rejects_incomplete_tree(self):
         with patch.object(mod, "urlopen", return_value=io.BytesIO(b'{"truncated":true}')):
