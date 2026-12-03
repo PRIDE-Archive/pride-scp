@@ -4491,6 +4491,9 @@ fn manual_picking_evidence(hay: &str) -> bool {
         || hay.contains("aspirated using pipettes")
         || hay.contains("aspirated with pipettes")
         || (hay.contains("oocyte") && hay.contains("pipette") && hay.contains("under a microscope"))
+        || ((hay.contains("oocyte-cumulus complex") || hay.contains("oocyte cumulus complex"))
+            && (hay.contains("retrieved under binocular microscope")
+                || hay.contains("retrieved under a binocular microscope")))
 }
 
 fn strong_manual_picking_evidence(hay: &str) -> bool {
@@ -22901,6 +22904,21 @@ mod v18_generalization_tests {
             "pride_project",
             "project:sampleProcessingProtocol",
             "Single blastomeres were isolated, lysed, and their proteins extracted.",
+        )];
+
+        let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
+
+        assert_eq!(value, "manual picking");
+        assert_eq!(refs, vec!["E1"]);
+    }
+
+    #[test]
+    fn oocyte_cumulus_complex_retrieval_under_binocular_microscope_maps_to_manual_picking() {
+        let evidence = vec![item(
+            "E1",
+            "manuscript_text",
+            "publication:methods",
+            "Oocyte-cumulus complexes were retrieved under binocular microscope.",
         )];
 
         let (value, refs) = infer_isolation_method_scaffold(&evidence).unwrap();
