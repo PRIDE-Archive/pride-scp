@@ -40,6 +40,92 @@ class RecoveryTests(unittest.TestCase):
         manifest.write_text(json.dumps({"sha": "a" * 40, "tree": tree}))
         return mod.Sources(self.root, manifest)
 
+    def manuscript(self):
+        path = Path(__file__).parents[1] / "work/pxd029320_recovery_20261203/manuscript/reticle-primary.txt"
+        if not path.exists():
+            self.skipTest("local reviewed manuscript unavailable")
+        return path
+
+    def test_manuscript_gate_rejects_arbitrary_or_tampered_text(self):
+        original = self.manuscript().read_bytes()
+        for data in (original + b"changed", b"PXD029320 " + mod.MANUSCRIPT_DOI.encode(), b"foreign manuscript"):
+            path = self.root / "manuscript.txt"
+            path.write_bytes(data)
+            with self.subTest(data=data[-20:]), self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
+                mod.recover(self.sources(), {"run.raw"}, path)
+
+    def test_manuscript_requires_doi_accession_section_and_assertion(self):
+        original = self.manuscript().read_bytes()
+        for claim in (mod.MANUSCRIPT_DOI, "PXD029320", "Experimental Design and Statistical Rationale",
+                      "single cells were measured for each method representing biological"):
+            changed = original.replace(claim.encode(), b"missing")
+            path = self.root / "missing-proof.txt"
+            path.write_bytes(changed)
+            # Isolate the semantic gate from the independently tested byte gate.
+            with patch.object(mod, "MANUSCRIPT_TEXT_SHA256", hashlib.sha256(changed).hexdigest()):
+                with self.subTest(claim=claim), self.assertRaisesRegex(ValueError, "proof missing"):
+                    mod.manuscript_proof(path)
+
+    def test_canonical_population_ids_order_repetition_and_conflict(self):
+        name = "results/scMS/MS2_500/meta.txt"
+        self.names[name] += (
+            "run.raw\t128N\t1\t13\tN1\tN\t1\tCD34-\n"
+            "run.raw\t128C\t1\t13\tM1\tM\t1\tCD34-\n"
+            "run.raw\t129N\t1\t13\tA1\tA\t1\tCD34+CD38+\n"
+            "run.raw\t127C\t1\t13\t\t\t\t\n"
+        )
+        observations, _ = mod.recover(self.sources(), {"run.raw"}, self.manuscript())
+        ids = {o["author_channel"]: o.get(mod.BIOLOGICAL_REPLICATE) for o in observations}
+        self.assertEqual(ids, {"127N": "1", "126": None, "128N": "2", "128C": "1", "129N": "1", "127C": None})
+        lines = self.names[name].splitlines()
+        self.names[name] = "\n".join(lines[:1] + list(reversed(lines[1:]))) + "\n"
+        reordered, _ = mod.recover(self.sources(), {"run.raw"}, self.manuscript())
+        self.assertEqual(ids, {o["author_channel"]: o.get(mod.BIOLOGICAL_REPLICATE) for o in reordered})
+        self.names[name] = self.names[name].replace("128C\t1\t13\tM1\tM\t1\tCD34-", "128C\t1\t13\tM1\tM\t1\tCD34+CD38-")
+        with self.assertRaisesRegex(ValueError, "population conflict"):
+            mod.recover(self.sources(), {"run.raw"}, self.manuscript())
+        self.names[name] = self.names[name].replace("CD34+CD38-", "unknown population")
+        with self.assertRaisesRegex(ValueError, "unsupported explicit sorted population"):
+            mod.recover(self.sources(), {"run.raw"}, self.manuscript())
+
+    def test_biological_projection_preserves_noncell_and_rejects_concrete_conflict(self):
+        self.add_standard()
+        name = "results/scMS/MS2_500/meta.txt"
+        self.names[name] += "run.raw\t127C\t1\t13\t\t\t\t\n"
+        observations, _ = mod.recover(self.sources(), {"run.raw", "standard.raw"}, self.manuscript())
+        row = {"comment[data file]": "run.raw", "source name": "original",
+               "characteristics[cell identifier]": "not available",
+               "characteristics[sample type]": "not available",
+               mod.BIOLOGICAL_REPLICATE: "not applicable", "comment[label]": "TMTpro"}
+        standard = dict(row, **{"comment[data file]": "standard.raw"})
+        output = mod.candidate_rows(list(row), [row, standard], observations)
+        self.assertEqual([r[mod.BIOLOGICAL_REPLICATE] for r in output], ["1", "not applicable", "not applicable", "not applicable"])
+        for value in ("7", "pooled"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "concrete conflict"):
+                mod.candidate_rows(list(row), [dict(row, **{mod.BIOLOGICAL_REPLICATE: value}), standard], observations)
+        matching = dict(row, **{mod.BIOLOGICAL_REPLICATE: "1"})
+        self.assertEqual(mod.candidate_rows(list(row), [matching, standard], observations)[0][mod.BIOLOGICAL_REPLICATE], "1")
+
+    def test_real_hash_verified_biological_units(self):
+        import csv
+        evidence = self.manuscript().parent.parent
+        with (evidence / "PXD029320.v177-baseline.sdrf.tsv").open() as handle:
+            reader = csv.DictReader(handle, delimiter="\t")
+            headers, rows = reader.fieldnames, list(reader)
+        observations, summary = mod.recover(
+            mod.Sources(evidence / "author_sources", evidence / "author_repository_tree.json"),
+            {r["comment[data file]"] for r in rows}, self.manuscript())
+        cells = [o for o in observations if "source name" in o]
+        self.assertEqual(len(cells), 812)
+        self.assertTrue(all(o[mod.BIOLOGICAL_REPLICATE].isdigit() for o in cells))
+        self.assertTrue(all(o["biological_unit_source"]["text_sha256"] == mod.MANUSCRIPT_TEXT_SHA256 for o in cells))
+        self.assertTrue(all(o["biological_replicate_index_provenance"]["identity"] == o["source name"] for o in cells))
+        self.assertTrue(all(mod.BIOLOGICAL_REPLICATE not in o for o in observations if "source name" not in o))
+        output = mod.candidate_rows(headers, rows, observations)
+        self.assertEqual(len(output), 967)
+        self.assertEqual(sum(r[mod.BIOLOGICAL_REPLICATE].isdigit() for r in output), 812)
+        self.assertEqual(summary["biological_unit_proof"]["doi"], mod.MANUSCRIPT_DOI)
+
     def test_fetch_pins_revision_and_verifies_downloaded_sources(self):
         self.add_standard()
         self.add_closeout()

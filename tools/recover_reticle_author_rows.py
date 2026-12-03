@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Recover exact author RAW/reporter/well observations without guessing replicates.
+"""Recover exact author RAW/reporter/well observations without guessing biology.
 
 Consumes a pinned RETICLE Git tree and downloaded blobs. All source bytes are
 verified against the Git blob IDs before use. Outputs partial structured evidence
 and a provisional SDRF, not a claim that missing experimental design is resolved.
 Unmapped RAWs and non-cell reporter channels are preserved unchanged or unknown.
+Optional pinned primary-manuscript evidence permits generated canonical indices
+for exact author-defined single-cell biological units, not author replicate labels.
 """
 from __future__ import annotations
 
@@ -37,6 +39,59 @@ REPORTER_TERMS = {
     "132C": "0000583", "133N": "0000632", "133C": "0000633",
     "134N": "0000643",
 }
+
+
+MANUSCRIPT_DOI = "10.1016/j.mcpro.2022.100219"
+MANUSCRIPT_TEXT_SHA256 = "c67b478690d6bcb0aed3cd85bd9bfc119e7a50b26f7e35ce599450b124920ded"
+MANUSCRIPT_PDF_SHA256 = "f9e6cdf84ec8fefd9dd49c3c120c6b5e6ecfa724a4ec6eeceab5889d30a8723a"
+BIOLOGICAL_REPLICATE = "characteristics[biological replicate]"
+POPULATIONS = {"CD34-", "CD34+CD38-", "CD34+CD38+"}
+
+
+def manuscript_proof(path: Path) -> dict:
+    """Accept only the reviewed extraction of the primary manuscript, not assertions."""
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != MANUSCRIPT_TEXT_SHA256:
+        raise ValueError("primary manuscript text SHA256 mismatch")
+    text = " ".join(data.decode("utf-8").split())
+    section = text.split("Experimental Design and Statistical Rationale", 1)
+    if (MANUSCRIPT_DOI not in text or "PXD029320" not in text or len(section) != 2
+            or "single cells were measured for each method representing biological" not in section[1]
+            or "replicates and thus including biological variance" not in section[1]):
+        raise ValueError("primary manuscript biological-unit proof missing")
+    return {"doi": MANUSCRIPT_DOI, "text_sha256": MANUSCRIPT_TEXT_SHA256,
+            "pdf_sha256": MANUSCRIPT_PDF_SHA256,
+            "section": "Experimental Design and Statistical Rationale",
+            "proof": "over 110 single cells per method representing biological replicates"}
+
+
+def canonical_biological_units(observations: list[dict], proof: dict) -> None:
+    """Number exact plate/well identities lexically within each sorted population."""
+    populations = {}
+    for item in observations:
+        identity = item.get("characteristics[cell identifier]")
+        if not identity:
+            continue
+        population = item["author_sorted_population"]
+        if population not in POPULATIONS:
+            raise ValueError(f"unsupported explicit sorted population: {population}")
+        if identity in populations and populations[identity] != population:
+            raise ValueError(f"cell population conflict: {identity}")
+        populations[identity] = population
+    indices = {}
+    for population in sorted(POPULATIONS):
+        identities = sorted(i for i, p in populations.items() if p == population)
+        indices.update({identity: str(index) for index, identity in enumerate(identities, 1)})
+    for item in observations:
+        identity = item.get("characteristics[cell identifier]")
+        if identity in indices:
+            item[BIOLOGICAL_REPLICATE] = indices[identity]
+            item["biological_unit_source"] = dict(proof)
+            item["biological_replicate_index_provenance"] = {
+                "kind": "generated canonical index, not author numbering or plate/well suffix",
+                "ordering": "1-based lexicographic sort of distinct exact plate/well identities within sorted population",
+                "population": populations[identity], "identity": identity,
+            }
 
 
 def fetch_sources(root: Path, tree_path: Path) -> None:
@@ -148,7 +203,8 @@ def closeout_mapping(sources: Sources) -> list[dict]:
     return mappings
 
 
-def recover(sources: Sources, inventory: set[str]) -> tuple[list[dict], dict]:
+def recover(sources: Sources, inventory: set[str], manuscript_text: Path | None = None) -> tuple[list[dict], dict]:
+    proof = manuscript_proof(manuscript_text) if manuscript_text is not None else None
     observations = []
     seen = set()
     cells = set()
@@ -248,7 +304,11 @@ def recover(sources: Sources, inventory: set[str]) -> tuple[list[dict], dict]:
         observations.append(item)
     if not observations:
         raise ValueError("no author reporter metadata found")
+    if proof is not None:
+        canonical_biological_units(observations, proof)
     return observations, {
+        "biological_unit_proof": proof,
+        "canonical_biological_unit_observations": sum(BIOLOGICAL_REPLICATE in x for x in observations),
         "author_commit": sources.commit,
         "mapped_raws": len(raw_groups),
         "reporter_observations": sum("author_channel" in x for x in observations),
@@ -263,6 +323,7 @@ def recover(sources: Sources, inventory: set[str]) -> tuple[list[dict], dict]:
 
 def candidate_rows(headers: list[str], rows: list[dict], observations: list[dict], protocol: dict | None = None) -> list[dict]:
     supported = {"source name", "characteristics[cell identifier]", "comment[label]", "characteristics[sample type]"}
+    supported.add(BIOLOGICAL_REPLICATE)
     carrier_supported = False
     carrier_trypsin_supported = False
     if protocol is not None:
@@ -363,13 +424,14 @@ def main() -> None:
     p.add_argument("--candidate", required=True, type=Path)
     p.add_argument("--output-dir", required=True, type=Path)
     p.add_argument("--project-json", type=Path, help="Optional deposited PXD029320 protocol for exact well-scoped preparation fields")
+    p.add_argument("--manuscript-text", type=Path, help="Optional SHA256-pinned primary manuscript extraction for exact cell biological units")
     args = p.parse_args()
     if args.fetch:
         fetch_sources(args.source_root, args.source_tree)
     with args.candidate.open(newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
         headers, rows = list(reader.fieldnames or []), list(reader)
-    observations, summary = recover(Sources(args.source_root, args.source_tree), {r["comment[data file]"] for r in rows})
+    observations, summary = recover(Sources(args.source_root, args.source_tree), {r["comment[data file]"] for r in rows}, args.manuscript_text)
     protocol = json.loads(args.project_json.read_text()) if args.project_json else None
     output = candidate_rows(headers, rows, observations, protocol)
     if args.project_json:
