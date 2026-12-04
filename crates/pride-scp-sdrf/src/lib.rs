@@ -6864,6 +6864,14 @@ fn run_prideqc_command(prefix: &[String], args: &[String]) -> Result<std::proces
     };
     let mut command = Command::new(program);
     command.args(prefix.iter().skip(1)).args(args);
+    if let Ok(dotnet_root) = std::env::var("PRIDEQC_DOTNET_ROOT") {
+        let dotnet_root = dotnet_root.trim();
+        if !dotnet_root.is_empty() {
+            command
+                .env("DOTNET_ROOT", dotnet_root)
+                .env("DOTNET_ROOT_X64", dotnet_root);
+        }
+    }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command
         .output()
@@ -10358,6 +10366,78 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
 fn is_missing_cell_value(value: &str) -> bool {
     let v = value.trim();
     v.is_empty() || v.eq_ignore_ascii_case("not available")
+}
+
+fn explicit_single_biological_source_refs(evidence: &DatasetEvidence) -> Vec<String> {
+    evidence
+        .evidence
+        .iter()
+        .filter(|item| {
+            let text = item.text.to_ascii_lowercase();
+            text.contains("single biological source")
+                && (text.contains("no independent biological replicate")
+                    || text.contains("single harvest")
+                    || text.contains("single batch")
+                    || text.contains("technical replicate"))
+        })
+        .map(|item| item.id.clone())
+        .collect()
+}
+
+fn apply_evidence_backed_biological_replicate(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let refs = explicit_single_biological_source_refs(evidence);
+    let Some(replicate_idx) = header_first_index(headers, "characteristics[biological replicate]")
+    else {
+        return Vec::new();
+    };
+    if refs.is_empty() {
+        return Vec::new();
+    }
+    let sample_type_idx = header_first_index(headers, SC_SAMPLE_TYPE);
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        if sample_type_idx.is_some_and(|idx| {
+            matches!(
+                row.get(idx)
+                    .map(String::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "empty" | "blank" | "blank control" | "negative control" | "quality control sample"
+            )
+        }) {
+            continue;
+        }
+        let current = row
+            .get(replicate_idx)
+            .map(String::as_str)
+            .unwrap_or_default();
+        if current.trim().is_empty()
+            || current.eq_ignore_ascii_case("not available")
+            || current.eq_ignore_ascii_case("not applicable")
+        {
+            row[replicate_idx] = "1".into();
+            applied += 1;
+        }
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "single_biological_source_replicate_applied".into(),
+        row: 0,
+        column: "characteristics[biological replicate]".into(),
+        message: format!(
+            "set {applied} row value(s) to biological replicate 1 from explicit single-source evidence: {}",
+            refs.join(", ")
+        ),
+    }]
 }
 
 fn is_zero_cell_control_sample_type(value: &str) -> bool {
@@ -14267,6 +14347,10 @@ async fn annotate_one(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Res
     write_sdrf(&draft_path, &headers, &rows)?;
     let mut issues = provenance_issues;
     issues.extend(depositor_issues);
+    issues.extend(apply_evidence_backed_biological_replicate(
+        &headers, &mut rows, &evidence,
+    ));
+    write_sdrf(&draft_path, &headers, &rows)?;
     if !explicit_mappings.is_empty() {
         let refs = explicit_mappings
             .iter()
@@ -14482,9 +14566,12 @@ async fn annotate_one(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Res
             {
                 generation_mode = "generated_relation_resolved_branch_mapping_unresolved".into();
             }
+            let repaired_replicate_issues =
+                apply_evidence_backed_biological_replicate(&headers, &mut rows, &evidence);
             write_sdrf(&draft_path, &headers, &rows)?;
             issues = base_issues.clone();
             issues.extend(repair_issues.clone());
+            issues.extend(repaired_replicate_issues);
             let repaired_validation_issues = if !existing
                 && explicit_mappings.is_empty()
                 && (proposal.relation_mode != "one_cell_per_data_file"
@@ -19004,6 +19091,66 @@ mod tests {
                 assert_eq!(enriched[biological], original[1]);
             }
         }
+    }
+
+    #[test]
+    fn explicit_single_source_evidence_sets_replicate_one_without_overwriting_concrete_values() {
+        let evidence = DatasetEvidence {
+            accession: "PXD029320".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![EvidenceItem {
+                id: "E0003".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "NOTEBOOK.md".into(),
+                text: "Single biological source from a single harvest and single batch; raw files are technical replicates.".into(),
+            }],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+        };
+        let headers = vec![
+            "source name".into(),
+            "characteristics[biological replicate]".into(),
+            SC_SAMPLE_TYPE.into(),
+        ];
+        let mut rows = vec![
+            vec![
+                "cell_1".into(),
+                "not applicable".into(),
+                "single cell".into(),
+            ],
+            vec!["carrier".into(), "2".into(), "bulk".into()],
+            vec!["blank".into(), "not applicable".into(), "empty".into()],
+        ];
+        let issues = apply_evidence_backed_biological_replicate(&headers, &mut rows, &evidence);
+        let replicate =
+            header_first_index(&headers, "characteristics[biological replicate]").unwrap();
+        assert_eq!(rows[0][replicate], "1");
+        assert_eq!(rows[1][replicate], "2");
+        assert_eq!(rows[2][replicate], "not applicable");
+        assert_eq!(issues[0].code, "single_biological_source_replicate_applied");
+
+        let mut no_evidence_rows = vec![vec![
+            "cell_1".into(),
+            "not applicable".into(),
+            "single cell".into(),
+        ]];
+        let no_evidence = DatasetEvidence {
+            evidence: vec![],
+            ..evidence
+        };
+        assert!(apply_evidence_backed_biological_replicate(
+            &headers,
+            &mut no_evidence_rows,
+            &no_evidence
+        )
+        .is_empty());
+        assert_eq!(no_evidence_rows[0][replicate], "not applicable");
     }
 
     #[test]
