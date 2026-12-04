@@ -11085,6 +11085,15 @@ fn compile_workspace_with_trusted_partial_sdrf(
         trusted_partial_mapping_applied,
     ));
 
+    let biological_replicate_issues =
+        crate::apply_evidence_backed_biological_replicate(&headers, &mut rows, evidence);
+    deterministic_repairs.extend(
+        biological_replicate_issues
+            .iter()
+            .map(|issue| issue.code.clone()),
+    );
+    issues.extend(biological_replicate_issues);
+
     issues.extend(validate_scientific_workspace_rows(
         &headers,
         &rows,
