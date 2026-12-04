@@ -14648,6 +14648,14 @@ async fn annotate_one(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Res
         validator_repair_trace = Some(trace);
     }
 
+    let late_replicate_issues =
+        apply_evidence_backed_biological_replicate(&headers, &mut rows, &evidence);
+    if !late_replicate_issues.is_empty() {
+        issues.extend(late_replicate_issues);
+        write_sdrf(&draft_path, &headers, &rows)?;
+        fs::write(&evidence_path, serde_json::to_string_pretty(&evidence)?)?;
+    }
+
     write_review(&review_path, &issues)?;
     let errors = issues.iter().filter(|x| x.level == "error").count();
     let locally_valid = errors == 0;
