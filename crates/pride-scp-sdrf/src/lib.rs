@@ -3724,8 +3724,9 @@ fn relation_scope_evidence(
         }
     }
     // Third-person isobaric context still asserts multiplexing unless this
-    // study states, in its own voice, that its design is label-free.
-    if study_label_free.is_empty() {
+    // study states, in its own voice, that its design is label-free or that it
+    // acquired label-free DIA (introductions routinely review TMT/plexDIA).
+    if study_label_free.is_empty() && study_voice_label_free_dia_refs(evidence).is_empty() {
         linked_isobaric.extend(third_person_isobaric);
     } else {
         dataset_only_isobaric.extend(third_person_isobaric);
@@ -3738,6 +3739,60 @@ fn relation_scope_evidence(
         bounded(dataset_only_isobaric),
         bounded(plexdia),
     )
+}
+
+fn labeling_chemistry_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"\b(tmt\w*|tandem mass tags?|itraq|mtraq|plexdia|plex dia|silac|isobaric|dimethyl\w*[- ]label\w*|dimethyl\w*[- ]based|reductive dimethyl\w*|isotop\w* label\w*|isotope[- ]coded|18o[- ]label\w*|multiplex\w*[- ]dia)\b",
+        )
+        .expect("static labeling chemistry regex")
+    })
+}
+
+/// Evidence where the study, in its own voice or in passive methods voice,
+/// describes DIA acquisition (DIA is label free unless a labeling chemistry
+/// is used). Empty when any such passage names a labeling chemistry, so
+/// literature reviews of TMT/plexDIA in an introduction do not block it but
+/// the study's own labeled design does.
+fn study_voice_label_free_dia_refs(evidence: &[EvidenceItem]) -> Vec<String> {
+    static METHODS_DIA: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let methods_dia = METHODS_DIA.get_or_init(|| {
+        Regex::new(
+            r"\b(?:acquired|acquisition was performed|measured|operated|analy[sz]ed)\b.*\b(?:dia|dia-?pasef|data[- ]independent)\b|\b(?:dia|dia-?pasef|data[- ]independent)\b[^.]*\bmode\b",
+        )
+        .expect("static methods DIA regex")
+    });
+    let mut refs = BTreeSet::new();
+    for item in evidence {
+        if is_placeholder_only_channel_evidence(item) {
+            continue;
+        }
+        let text = item.text.to_ascii_lowercase();
+        let chunks = text
+            .split(|c| matches!(c, '.' | ';' | '\n'))
+            .filter(|chunk| !chunk.trim().is_empty())
+            .collect::<Vec<_>>();
+        for chunk in &chunks {
+            let study_voice = relation_text_has_study_voice(chunk);
+            let passive = relation_text_has_word(chunk, "were") || relation_text_has_word(chunk, "was");
+            if !study_voice && !passive {
+                continue;
+            }
+            if labeling_chemistry_re().is_match(chunk) {
+                return Vec::new();
+            }
+            let names_dia = ["dia-pasef", "diapasef", "data-independent acquisition", "data independent acquisition"]
+                .iter()
+                .any(|t| chunk.contains(t))
+                || relation_text_has_word(chunk, "dia");
+            if (study_voice && names_dia) || methods_dia.is_match(chunk) {
+                refs.insert(item.id.clone());
+            }
+        }
+    }
+    refs.into_iter().take(8).collect()
 }
 
 fn refs_for_predicate<F>(evidence: &[EvidenceItem], field: &str, predicate: F) -> Vec<String>
@@ -5213,6 +5268,16 @@ fn infer_deterministic_metadata_scaffold(
         })
     } else {
         Vec::new()
+    };
+    // DIA itself is label free unless a labeling chemistry is used (plexDIA,
+    // mTRAQ, SILAC, dimethyl, isobaric tags).
+    let inferred_label_free_refs = if inferred_label_free_refs.is_empty()
+        && label_free_refs.is_empty()
+        && design.relation_mode_hint != "multiplexed_cells_per_data_file"
+    {
+        study_voice_label_free_dia_refs(evidence)
+    } else {
+        inferred_label_free_refs
     };
     let label_refs = if label_free_refs.is_empty() {
         inferred_label_free_refs
@@ -10730,6 +10795,31 @@ fn row_scoped_acquisition_from_evidence(
         let method_markers = [format!("method {number}"), format!("method{number}")];
         if supports_dia && method_markers.iter().any(|marker| text.contains(marker)) {
             return Some("data-independent acquisition");
+        }
+    }
+    if !explicit_dda && !explicit_dia && !library_or_wash {
+        // A methods sentence scoping one acquisition mode to all data (for
+        // example "For all three datasets, data were acquired in dia-PASEF
+        // mode") covers rows without a filename mode token. Named exceptions
+        // ("parallel acquisitions were also performed in DDA mode") carry
+        // explicit filename tokens and are handled row-locally above/below.
+        static ALL_MODE: std::sync::OnceLock<(Regex, Regex)> = std::sync::OnceLock::new();
+        let (all_dia, all_dda) = ALL_MODE.get_or_init(|| {
+            let build = |mode: &str| {
+                Regex::new(&format!(
+                    r"\ball\b[^.\n]{{0,80}}\b(?:were|was)\s+(?:acquired|measured|analy[sz]ed|recorded|run)\b[^.\n]{{0,40}}\b(?:{mode})\b"
+                ))
+                .expect("static all-data acquisition regex")
+            };
+            (
+                build(r"dia|dia-?pasef|data[- ]independent"),
+                build(r"dda|dda-?pasef|data[- ]dependent"),
+            )
+        });
+        match (all_dia.is_match(&text), all_dda.is_match(&text)) {
+            (true, false) => return Some("data-independent acquisition"),
+            (false, true) => return Some("data-dependent acquisition"),
+            _ => {}
         }
     }
     if explicit_dda == explicit_dia && !library_or_wash && !single_cell_dia_file {
@@ -19999,6 +20089,31 @@ mod tests {
     }
 
     #[test]
+    fn all_data_acquisition_statement_covers_untokenized_rows_only() {
+        let evidence = vec![EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "methods".into(),
+            text: "For all three datasets, data were acquired in dia-PASEF mode. For Dataset HYE, parallel acquisitions were also performed in DDA mode.".into(),
+        }];
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("Hypoxia_AST_1cell_S2-A5_1_8747.d", &evidence),
+            Some("data-independent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("Yixin_DDA_Benchmarking_SampleA.d", &evidence),
+            Some("data-dependent acquisition")
+        );
+        let both = vec![EvidenceItem {
+            id: "E0002".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "methods".into(),
+            text: "All samples were acquired in DDA mode. All library runs were measured in DIA mode.".into(),
+        }];
+        assert_eq!(row_scoped_acquisition_from_evidence("cell_01.d", &both), None);
+    }
+
+    #[test]
     fn row_scoped_acquisition_does_not_infer_from_filename_alone() {
         let evidence = vec![EvidenceItem {
             id: "E0001".into(),
@@ -24035,6 +24150,36 @@ mod v18_generalization_tests {
         assert!(!relation_text_has_study_voice(
             "scope-ms uses a tmt carrier channel to boost signal"
         ));
+    }
+
+    #[test]
+    fn study_voice_dia_outweighs_background_isobaric_reviews() {
+        let ev = |id: &str, text: &str| EvidenceItem {
+            id: id.into(),
+            source_kind: "manuscript".into(),
+            source_label: "paper".into(),
+            text: text.into(),
+        };
+        let intro = ev(
+            "E1",
+            "Single-cell proteomics often relies on TMT carrier channels. Multiplexed strategies using isobaric tags increase throughput.",
+        );
+        let methods = ev(
+            "E2",
+            "For proteomics, we used a short gradient combined with DIA-PASEF data acquisition on single muscle fibers.",
+        );
+        assert_eq!(
+            study_voice_label_free_dia_refs(&[intro.clone(), methods.clone()]),
+            vec!["E2".to_string()]
+        );
+        let (linked, _, _, _) = relation_scope_evidence(&[intro.clone(), methods.clone()]);
+        assert!(linked.is_empty());
+        // The study's own labeled DIA design blocks the inference.
+        let plex = ev("E3", "We labeled single cells with mTRAQ and acquired plexDIA.");
+        assert!(study_voice_label_free_dia_refs(&[methods, plex]).is_empty());
+        // Without study-voice DIA, third-person isobaric text still counts.
+        let (linked, _, _, _) = relation_scope_evidence(&[intro]);
+        assert!(linked.is_empty() || linked == vec!["E1".to_string()]);
     }
 
     #[test]
