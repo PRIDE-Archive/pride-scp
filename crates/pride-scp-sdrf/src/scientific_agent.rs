@@ -8901,6 +8901,24 @@ fn canonical_claim_value(
     }
 }
 
+/// True when an organism value names more than one taxon ("A, B", "A and B", "A; B").
+fn lists_multiple_taxa(value: &str) -> bool {
+    let normalized = value.replace(" and ", ",").replace(';', ",").replace(" + ", ",");
+    normalized
+        .split(',')
+        .filter(|part| {
+            let mut words = part.split_whitespace();
+            matches!(
+                (words.next(), words.next()),
+                (Some(genus), Some(species))
+                    if genus.chars().next().is_some_and(char::is_uppercase)
+                        && species.chars().next().is_some_and(char::is_lowercase)
+            )
+        })
+        .count()
+        > 1
+}
+
 fn canonical_workspace_claim_value(
     evidence: &DatasetEvidence,
     state: &ScientificWorkspaceState,
@@ -9259,6 +9277,22 @@ fn apply_scientific_overlay(
         let Some((value, refs)) = canonical_workspace_claim_value(evidence, state, claim) else {
             continue;
         };
+        if field == "organism" && lists_multiple_taxa(&value) {
+            // A project-wide claim naming several species (e.g. a mixed-proteome
+            // benchmark plus single-species runs) cannot be one row value; which
+            // runs carry which species needs row-scoped evidence.
+            issues.push(ValidationIssue {
+                level: "warning".into(),
+                code: "scientific_agent_multi_taxon_project_organism_withheld".into(),
+                row: 0,
+                column: field_existing_header(field).unwrap_or(field).into(),
+                message: format!(
+                    "project organism claim '{}' lists several taxa and was not applied as a single row value",
+                    value
+                ),
+            });
+            continue;
+        }
         let current = proposal_field_value(proposal, field)
             .unwrap_or("")
             .trim()
@@ -12928,6 +12962,17 @@ mod tests {
             confidence: "high".into(),
             reason: "test".into(),
         }
+    }
+
+    #[test]
+    fn multi_taxon_organism_values_are_detected() {
+        assert!(lists_multiple_taxa(
+            "Homo sapiens, Saccharomyces cerevisiae, Escherichia coli, Mus musculus"
+        ));
+        assert!(lists_multiple_taxa("Homo sapiens and Mus musculus"));
+        assert!(!lists_multiple_taxa("Homo sapiens"));
+        assert!(!lists_multiple_taxa("Escherichia coli K-12, strain MG1655"));
+        assert!(!lists_multiple_taxa("not available"));
     }
 
     #[test]

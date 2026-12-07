@@ -62,14 +62,23 @@ def fetch(url: str, start: int, length: int) -> bytes:
                 return resp.read()
         except Exception as exc:  # transient network failure
             err = exc
+            if url.startswith("http://") and attempt >= 1:
+                # The plain-HTTP frontend intermittently answers 503; HTTPS is slower but serves.
+                url = "https://" + url[len("http://"):]
             time.sleep(2 + 3 * attempt)
     raise RuntimeError(f"range read failed {url} @{start}: {err}")
 
 
 def remote_size(url: str) -> int:
-    req = urllib.request.Request(url, method="HEAD")
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        return int(resp.headers["Content-Length"])
+    for candidate in (url, url.replace("http://", "https://", 1)):
+        try:
+            req = urllib.request.Request(candidate, method="HEAD")
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return int(resp.headers["Content-Length"])
+        except Exception:
+            if candidate != url or not url.startswith("http://"):
+                raise
+    raise RuntimeError(f"HEAD failed {url}")
 
 
 def central_directory_names(url: str, size: int) -> list[str] | None:
