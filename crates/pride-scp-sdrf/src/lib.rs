@@ -10453,7 +10453,83 @@ fn explicit_single_biological_source_refs(evidence: &DatasetEvidence) -> Vec<Str
         .collect()
 }
 
+/// Late row passes that need final rows: commercial digest/standard control
+/// rows get non-cell identifiers, then single-source biological replicates.
 fn apply_evidence_backed_biological_replicate(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let mut issues = apply_non_cell_material_identifiers(headers, rows);
+    issues.extend(apply_single_source_biological_replicate(headers, rows, evidence));
+    issues
+}
+
+/// Control rows made from a commercial digest or protein standard contain no
+/// cell, so the cell identifier and cells-per-well are "not applicable"
+/// rather than blank or "not available". Requires both a control sample type
+/// and digest/standard material evidence on the row itself.
+fn apply_non_cell_material_identifiers(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+) -> Vec<ValidationIssue> {
+    let (Some(type_idx), Some(cell_idx)) = (
+        header_first_index(headers, SC_SAMPLE_TYPE),
+        header_first_index(headers, SC_CELL_IDENTIFIER),
+    ) else {
+        return Vec::new();
+    };
+    let cells_idx = header_first_index(headers, "characteristics[cells per well]");
+    let material_idx = [
+        "source name",
+        "characteristics[commercial standard]",
+        "characteristics[material type]",
+    ]
+    .iter()
+    .filter_map(|h| header_first_index(headers, h))
+    .collect::<Vec<_>>();
+    let digest_re = Regex::new(r"(?i)(?:^|[^a-z])digest(?:$|[^a-z])|protein standard")
+        .expect("static digest regex");
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        let role = row.get(type_idx).map(|v| v.trim().to_ascii_lowercase()).unwrap_or_default();
+        let control_role = matches!(
+            role.as_str(),
+            "quality control sample" | "control sample" | "bulk control" | "reference"
+        ) || is_zero_cell_control_sample_type(&role);
+        let digest_material = material_idx
+            .iter()
+            .any(|&j| row.get(j).is_some_and(|v| digest_re.is_match(v)))
+            || header_first_index(headers, "characteristics[commercial standard]")
+                .and_then(|j| row.get(j))
+                .is_some_and(|v| !v.trim().is_empty() && !is_missing_cell_value(v));
+        if !control_role || !digest_material {
+            continue;
+        }
+        let mut changed = false;
+        for j in std::iter::once(cell_idx).chain(cells_idx) {
+            if row.get(j).is_some_and(|v| v.trim().is_empty() || v.trim().eq_ignore_ascii_case("not available")) {
+                row[j] = "not applicable".into();
+                changed = true;
+            }
+        }
+        applied += usize::from(changed);
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "non_cell_material_identifier_applied".into(),
+        row: 0,
+        column: SC_CELL_IDENTIFIER.into(),
+        message: format!(
+            "set cell identifier to 'not applicable' on {applied} control row(s) whose material is a protein digest/standard"
+        ),
+    }]
+}
+
+fn apply_single_source_biological_replicate(
     headers: &[String],
     rows: &mut [Vec<String>],
     evidence: &DatasetEvidence,
@@ -13439,7 +13515,7 @@ fn validate_draft_with_policy(
         }
         if let Some(&j) = index.get(SC_CELL_IDENTIFIER) {
             let v = row[j].trim();
-            if !cell_id.is_match(v) {
+            if !cell_id.is_match(v) && !(non_single_role && v.eq_ignore_ascii_case("not applicable")) {
                 let missing_reserved = v.eq_ignore_ascii_case("not available");
                 let level = if non_single_role && missing_reserved {
                     "warning"
@@ -20086,6 +20162,27 @@ mod tests {
             .as_deref(),
             Some("label free sample")
         );
+    }
+
+    #[test]
+    fn digest_control_rows_get_non_cell_identifiers() {
+        let headers = vec![
+            "source name".to_string(),
+            SC_SAMPLE_TYPE.to_string(),
+            SC_CELL_IDENTIFIER.to_string(),
+            "characteristics[cells per well]".to_string(),
+        ];
+        let mut rows = vec![
+            vec!["Pierce_88329_500pg_digest".into(), "quality control sample".into(), "".into(), "".into()],
+            vec!["cell_A1".into(), "single cell".into(), "".into(), "1".into()],
+            vec!["pool_ref".into(), "quality control sample".into(), "".into(), "".into()],
+        ];
+        let issues = apply_non_cell_material_identifiers(&headers, &mut rows);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(rows[0][2], "not applicable");
+        assert_eq!(rows[0][3], "not applicable");
+        assert_eq!(rows[1][2], "");
+        assert_eq!(rows[2][2], "");
     }
 
     #[test]
