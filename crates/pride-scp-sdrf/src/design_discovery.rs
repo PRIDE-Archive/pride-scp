@@ -1366,6 +1366,104 @@ mod tests {
     }
 
     #[test]
+    fn derived_manifest_passes_strict_loader_and_keeps_unmapped_raws() {
+        use crate::{
+            draft_rows_with_explicit_mappings, load_explicit_row_mappings,
+            DeterministicMetadataScaffold, EvidenceItem, SdrfProposal, StudyDesignScaffold,
+        };
+        let dir =
+            std::env::temp_dir().join(format!("design_discovery_test_{}", std::process::id()));
+        let acc_dir = accession_dir(&dir, "PXD029320");
+        fs::create_dir_all(&acc_dir).unwrap();
+        let raw_c = "20210316_diluted_standard_1.raw";
+        let raw_files = raws(&[RAW_A, RAW_B, raw_c]);
+        let rows = extract_channel_rows(&meta_table(), "repo@sha:meta.txt", &raw_files).unwrap();
+        write_channel_table(&acc_dir.join(CHANNEL_TABLE_FILE), &rows).unwrap();
+        let evidence = DatasetEvidence {
+            accession: "PXD029320".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: raw_files.clone(),
+            study_design: StudyDesignScaffold {
+                relation_mode_hint: "multiplexed_cells_per_data_file".into(),
+                multiplex_chemistry_hint: "TMTpro".into(),
+                ..Default::default()
+            },
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project".into(),
+                text:
+                    "the 500-cell carrier plate wells were labeled with 13 mM of TMTPro-126 reagent"
+                        .into(),
+            }],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+        };
+        let out = dir.join("derived.tsv");
+        let derived = derive_mapping_manifest(&dir, "PXD029320", &evidence, &out).unwrap();
+        assert_eq!(derived.carrier_channel, "TMT126", "{}", derived.note);
+        assert_eq!(derived.cell_rows, 4);
+        let mappings = load_explicit_row_mappings(&out, "PXD029320", &raw_files).unwrap();
+        assert_eq!(mappings.len(), 4);
+        assert!(mappings.iter().all(|m| m.carrier_channel == "TMT126"));
+
+        let proposal = SdrfProposal {
+            relation_mode: "multiplexed_cells_per_data_file".into(),
+            ..Default::default()
+        };
+        let (headers, drafted, mode) =
+            draft_rows_with_explicit_mappings(&proposal, &evidence, &mappings).unwrap();
+        assert_eq!(mode, "explicit_mapping_partial_with_generated_remainder");
+        let file_idx = headers
+            .iter()
+            .position(|h| h == "comment[data file]")
+            .unwrap();
+        let files = drafted
+            .iter()
+            .map(|r| r[file_idx].as_str())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(files.len(), 3, "unmapped RAW must keep a generated row");
+        assert_eq!(drafted.len(), 5);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn derivation_fails_closed_without_supported_carrier() {
+        use crate::{DeterministicMetadataScaffold, StudyDesignScaffold};
+        let dir =
+            std::env::temp_dir().join(format!("design_discovery_nocarrier_{}", std::process::id()));
+        let acc_dir = accession_dir(&dir, "PXD000001");
+        fs::create_dir_all(&acc_dir).unwrap();
+        let raw_files = raws(&[RAW_A, RAW_B]);
+        let rows = extract_channel_rows(&meta_table(), "s", &raw_files).unwrap();
+        write_channel_table(&acc_dir.join(CHANNEL_TABLE_FILE), &rows).unwrap();
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files,
+            study_design: StudyDesignScaffold {
+                multiplex_chemistry_hint: "TMTpro".into(),
+                ..Default::default()
+            },
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+        };
+        let derived =
+            derive_mapping_manifest(&dir, "PXD000001", &evidence, &dir.join("o.tsv")).unwrap();
+        assert!(derived.manifest_path.is_none(), "{}", derived.note);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn title_overlap_matches_near_identical_titles() {
         let a = "Real-Time Search Assisted Acquisition on a Tribrid Mass Spectrometer Improves Coverage in Multiplexed Single-Cell Proteomics";
         let b = "Real-Time Search-Assisted Acquisition on a Tribrid Mass Spectrometer Improves Coverage in Multiplexed Single-Cell Proteomics.";
