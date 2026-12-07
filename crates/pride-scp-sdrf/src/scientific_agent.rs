@@ -84,8 +84,19 @@ fn load_agent_inputs(
 ) -> Result<(DatasetEvidence, Vec<ExplicitRowMapping>)> {
     let mut annotate_opts = opts.annotate_options();
     if let Some(dir) = opts.design_discovery_dir.as_deref() {
-        if let Some(fulltext) = crate::design_discovery::discovered_fulltext(dir, accession) {
-            annotate_opts.manuscript_text_paths.push(fulltext);
+        // Only fill a missing manuscript: when the publication manifest already
+        // supplies text, adding a second copy would only displace evidence.
+        let has_manuscript = !annotate_opts.manuscript_text_paths.is_empty()
+            || match annotate_opts.publication_manifest.as_deref() {
+                Some(manifest) => {
+                    !crate::publication_paths_for_accession(manifest, accession)?.is_empty()
+                }
+                None => false,
+            };
+        if !has_manuscript {
+            if let Some(fulltext) = crate::design_discovery::discovered_fulltext(dir, accession) {
+                annotate_opts.manuscript_text_paths.push(fulltext);
+            }
         }
     }
     let evidence = build_evidence(&annotate_opts, accession)?;
