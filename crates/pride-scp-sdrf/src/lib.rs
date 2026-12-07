@@ -13789,6 +13789,40 @@ fn validate_draft_with_policy(
                         .unwrap_or(false)
                 });
                 if candidate_values.len() == 1 && !has_resolved_non_biological_rows {
+                    // A usable deposited/curated SDRF is row-level source mapping.
+                    // When it states the same single value for this column, the
+                    // project-level list (often search databases or standards)
+                    // is not evidence of a collapse.
+                    let existing_values = if evidence.existing_sdrf_path.is_empty() {
+                        BTreeSet::new()
+                    } else {
+                        read_existing_sdrf_table(Path::new(&evidence.existing_sdrf_path))
+                            .ok()
+                            .and_then(|(eh, er)| {
+                                let k = header_first_index(&eh, header)?;
+                                Some(
+                                    er.iter()
+                                        .filter_map(|r| r.get(k))
+                                        .map(|v| v.trim().to_string())
+                                        .filter(|v| concrete_semantic_value(v))
+                                        .collect::<BTreeSet<_>>(),
+                                )
+                            })
+                            .unwrap_or_default()
+                    };
+                    if !existing_values.is_empty() && existing_values == candidate_values {
+                        issues.push(ValidationIssue {
+                            level: "warning".into(),
+                            code: format!("{code}_deferred_to_existing_sdrf"),
+                            row: 0,
+                            column: header.into(),
+                            message: format!(
+                                "PRIDE project lists {:?}, but the existing row-level SDRF states {:?} for every row; keeping the depositor/curated mapping",
+                                project_values, existing_values
+                            ),
+                        });
+                        continue;
+                    }
                     let level = if collection == "organismParts" {
                         "warning"
                     } else {
@@ -21177,6 +21211,30 @@ mod tests {
         assert!(issues
             .iter()
             .any(|x| x.code == "multiorganism_project_collapsed_to_single_candidate_organism"));
+
+        // A row-level existing SDRF stating the same single organism is the
+        // authoritative mapping; the project list must not block it.
+        let organism_idx = headers
+            .iter()
+            .position(|h| h == "characteristics[organism]")
+            .unwrap();
+        let draft_organism = rows[0][organism_idx].clone();
+        let path =
+            std::env::temp_dir().join(format!("existing_org_{}.sdrf.tsv", std::process::id()));
+        fs::write(
+            &path,
+            format!("source name\tcharacteristics[organism]\tcomment[data file]\ncell1\t{draft_organism}\tcell1.raw\n"),
+        )
+        .unwrap();
+        let mut with_existing = evidence.clone();
+        with_existing.existing_sdrf_path = path.display().to_string();
+        let issues = validate_draft(&headers, &rows, &with_existing);
+        assert!(!issues
+            .iter()
+            .any(|x| x.code == "multiorganism_project_collapsed_to_single_candidate_organism"));
+        assert!(issues.iter().any(|x| x.code
+            == "multiorganism_project_collapsed_to_single_candidate_organism_deferred_to_existing_sdrf"));
+        let _ = fs::remove_file(&path);
     }
 
     #[test]
