@@ -3673,6 +3673,10 @@ fn relation_scope_evidence(
     let mut third_person_isobaric = BTreeSet::new();
     let mut study_label_free = BTreeSet::new();
     let mut plexdia = BTreeSet::new();
+    // When the study describes its own label-free DIA acquisition, borrowed
+    // voice is not enough: the isobaric sentence itself must be in study voice
+    // ("We acknowledge ... Another approach is TMT" is a literature aside).
+    let study_dia = !study_voice_label_free_dia_refs(evidence).is_empty();
 
     for item in evidence {
         if is_placeholder_only_channel_evidence(item) {
@@ -3700,7 +3704,15 @@ fn relation_scope_evidence(
             let has_nonisobaric = relation_text_has_nonisobaric_acquisition(&neighborhood);
 
             if has_isobaric && has_single {
-                if relation_text_has_study_voice(&neighborhood) {
+                let voiced = if study_dia {
+                    chunks[start..end].iter().any(|chunk| {
+                        relation_text_has_isobaric_reporter_evidence(chunk)
+                            && relation_text_has_study_voice(chunk)
+                    })
+                } else {
+                    relation_text_has_study_voice(&neighborhood)
+                };
+                if voiced {
                     linked_isobaric.insert(item.id.clone());
                 } else {
                     // Isobaric/carrier wording in a third-person passage (for
@@ -3726,7 +3738,7 @@ fn relation_scope_evidence(
     // Third-person isobaric context still asserts multiplexing unless this
     // study states, in its own voice, that its design is label-free or that it
     // acquired label-free DIA (introductions routinely review TMT/plexDIA).
-    if study_label_free.is_empty() && study_voice_label_free_dia_refs(evidence).is_empty() {
+    if study_label_free.is_empty() && !study_dia {
         linked_isobaric.extend(third_person_isobaric);
     } else {
         dataset_only_isobaric.extend(third_person_isobaric);
@@ -24275,8 +24287,20 @@ mod v18_generalization_tests {
         let plex = ev("E3", "We labeled single cells with mTRAQ and acquired plexDIA.");
         assert!(study_voice_label_free_dia_refs(&[methods, plex]).is_empty());
         // Without study-voice DIA, third-person isobaric text still counts.
-        let (linked, _, _, _) = relation_scope_evidence(&[intro]);
+        let (linked, _, _, _) = relation_scope_evidence(&[intro.clone()]);
         assert!(linked.is_empty() || linked == vec!["E1".to_string()]);
+        // A study-voice sentence next to a literature aside does not lend its
+        // voice to the aside when the study reports label-free DIA.
+        let aside = ev(
+            "E4",
+            "We acknowledge that single-cell depth is limited. Another approach is sample multiplexing; TMT labeling of single cells provides higher throughput.",
+        );
+        let acquisition = ev(
+            "E5",
+            "Mass spectrometric acquisition was performed in a data-independent (dia) PASEF mode.",
+        );
+        let (linked, _, _, _) = relation_scope_evidence(&[aside, acquisition]);
+        assert!(linked.is_empty());
     }
 
     #[test]
