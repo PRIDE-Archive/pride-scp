@@ -17,7 +17,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod design_discovery;
 mod scientific_agent;
+pub use design_discovery::{
+    discover_sdrf_designs, SdrfDesignDiscoveryOptions, SdrfDesignDiscoverySummary,
+};
 pub use scientific_agent::{
     run_scientific_sdrf_agent, SdrfScientificAgentOptions, SdrfScientificAgentSummary,
     SCIENTIFIC_AGENT_HARNESS_VERSION,
@@ -12238,7 +12242,42 @@ fn draft_rows_with_explicit_mappings(
         // channel relationships. Prefer an independently source-grounded
         // mapping in that case, while retaining real deposited SDRFs as the
         // authoritative row relationship source.
-        return draft_rows_from_explicit_mappings(proposal, evidence, explicit_mappings);
+        let (headers, mut rows, mode) =
+            draft_rows_from_explicit_mappings(proposal, evidence, explicit_mappings)?;
+        // Partial coverage: keep generated rows for RAW files the mapping does
+        // not cover, so no repository acquisition silently disappears. Those
+        // rows stay unresolved and are flagged by validation.
+        let mapped = explicit_mappings
+            .iter()
+            .map(|m| m.raw_file.trim().to_ascii_lowercase())
+            .collect::<BTreeSet<_>>();
+        let remainder = evidence
+            .raw_files
+            .iter()
+            .filter(|f| !mapped.contains(&f.file_name.trim().to_ascii_lowercase()))
+            .cloned()
+            .collect::<Vec<_>>();
+        if remainder.is_empty() || !evidence.existing_sdrf_path.is_empty() {
+            return Ok((headers, rows, mode));
+        }
+        let mut rest_evidence = evidence.clone();
+        rest_evidence.raw_files = remainder;
+        let (rest_headers, rest_rows, _) =
+            draft_rows_with_explicit_mappings(proposal, &rest_evidence, &[])?;
+        for rest in rest_rows {
+            let mut row = vec!["not available".to_string(); headers.len()];
+            for (j, header) in rest_headers.iter().enumerate() {
+                if let Some(k) = headers.iter().position(|h| h == header) {
+                    row[k] = rest[j].clone();
+                }
+            }
+            rows.push(row);
+        }
+        return Ok((
+            headers,
+            rows,
+            "explicit_mapping_partial_with_generated_remainder".into(),
+        ));
     }
     // Existing SDRF content is authoritative row-relationship evidence. Never
     // silently fall back to a filename-derived skeleton if an existing SDRF was
@@ -12737,6 +12776,13 @@ fn load_explicit_row_mappings(
                 ("biological_replicate", row.biological_replicate.as_str()),
                 ("cells_per_well", row.cells_per_well.as_str()),
             ] {
+                // A channel table identifies cells but rarely states biological
+                // replication; keep it explicitly unresolved rather than invent it.
+                if field == "biological_replicate"
+                    && value.trim().eq_ignore_ascii_case("not available")
+                {
+                    continue;
+                }
                 if value.trim().is_empty() || !value.trim().chars().all(|c| c.is_ascii_digit()) {
                     bail!(
                         "explicit row mapping {} RAW {} requires numeric {} for a single-cell row: {}",

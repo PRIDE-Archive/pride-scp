@@ -12,9 +12,10 @@ use pride_scp_index::{
     DEFAULT_PROJECT_PAGE_SIZE, DEFAULT_PROTEOMECENTRAL_PROXI_API, DEFAULT_REGISTRY_PAGE_SIZE,
 };
 use pride_scp_sdrf::{
-    acquire_sdrf_evidence, annotate_sdrf, audit_sdrf_sources, resolve_sdrf_sources,
-    run_scientific_sdrf_agent, SdrfAcquireEvidenceOptions, SdrfAnnotateOptions, SdrfAuditOptions,
-    SdrfResolveOptions, SdrfScientificAgentOptions, DEFAULT_OLLAMA_URL as DEFAULT_SDRF_OLLAMA_URL,
+    acquire_sdrf_evidence, annotate_sdrf, audit_sdrf_sources, discover_sdrf_designs,
+    resolve_sdrf_sources, run_scientific_sdrf_agent, SdrfAcquireEvidenceOptions,
+    SdrfAnnotateOptions, SdrfAuditOptions, SdrfDesignDiscoveryOptions, SdrfResolveOptions,
+    SdrfScientificAgentOptions, DEFAULT_OLLAMA_URL as DEFAULT_SDRF_OLLAMA_URL,
     DEFAULT_PRIDE_V2_API as DEFAULT_SDRF_PRIDE_V2_API,
 };
 use pride_scp_transfer::{transfer, SlurmOptions, TransferOptions};
@@ -469,6 +470,28 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Recover publications, follow code/data repository links, and extract author
+    /// RAW x reporter-channel tables into a cache consumed by `sdrf-agent --design-discovery-dir`.
+    SdrfDiscoverDesign {
+        #[arg(long = "accession")]
+        accessions: Vec<String>,
+        #[arg(long)]
+        accessions_file: Option<PathBuf>,
+        #[arg(long, default_value = "data/snapshot")]
+        snapshot: PathBuf,
+        #[arg(long, default_value = "data/sdrf_design_discovery")]
+        output: PathBuf,
+        /// Maximum tabular files fetched per repository.
+        #[arg(long, default_value_t = 120)]
+        max_repository_files: usize,
+        /// Maximum bytes per fetched repository file.
+        #[arg(long, default_value_t = 2_000_000)]
+        max_file_bytes: u64,
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+        #[arg(long)]
+        force: bool,
+    },
     /// Run a persistent scientific-agent harness that reconstructs study design before SDRF rows are compiled.
     SdrfAgent {
         #[arg(long = "accession")]
@@ -490,6 +513,9 @@ enum Command {
         resolved_sdrf_dir: Option<PathBuf>,
         #[arg(long)]
         explicit_row_mapping_manifest: Option<PathBuf>,
+        /// Cache written by `sdrf-discover-design` (recovered full text and author channel tables).
+        #[arg(long)]
+        design_discovery_dir: Option<PathBuf>,
         /// Optional prideQC JSON/JSONL raw-evidence packet file.
         #[arg(long)]
         prideqc_raw_evidence: Option<PathBuf>,
@@ -998,6 +1024,35 @@ async fn main() -> Result<()> {
             .await?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
+        Command::SdrfDiscoverDesign {
+            accessions,
+            accessions_file,
+            snapshot,
+            output,
+            max_repository_files,
+            max_file_bytes,
+            timeout,
+            force,
+        } => {
+            log::info!(
+                "command=sdrf-discover-design snapshot={} output={}",
+                snapshot.display(),
+                output.display()
+            );
+            let summary = discover_sdrf_designs(SdrfDesignDiscoveryOptions {
+                snapshot_dir: snapshot,
+                output_dir: output,
+                accessions,
+                accessions_file,
+                max_repository_files,
+                max_file_bytes,
+                timeout_seconds: timeout,
+                force,
+                progress,
+            })
+            .await?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
         Command::SdrfAgent {
             accessions,
             accessions_file,
@@ -1007,6 +1062,7 @@ async fn main() -> Result<()> {
             manuscript_text,
             resolved_sdrf_dir,
             explicit_row_mapping_manifest,
+            design_discovery_dir,
             prideqc_raw_evidence,
             prideqc,
             prideqc_work_dir,
@@ -1047,6 +1103,7 @@ async fn main() -> Result<()> {
                 accessions_file,
                 resolved_sdrf_dir,
                 explicit_row_mapping_manifest,
+                design_discovery_dir,
                 prideqc_raw_evidence,
                 prideqc_enabled: prideqc,
                 prideqc_work_dir,

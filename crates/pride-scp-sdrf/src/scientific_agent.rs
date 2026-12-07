@@ -16,6 +16,10 @@ pub struct SdrfScientificAgentOptions {
     pub accessions_file: Option<PathBuf>,
     pub resolved_sdrf_dir: Option<PathBuf>,
     pub explicit_row_mapping_manifest: Option<PathBuf>,
+    /// Optional cache written by `sdrf-discover-design`. Adds a recovered
+    /// publication full text as manuscript evidence and, when no explicit
+    /// manifest is given, derives a row mapping from author channel tables.
+    pub design_discovery_dir: Option<PathBuf>,
     /// Optional JSONL/JSON raw-evidence packets keyed by accession.
     pub prideqc_raw_evidence: Option<PathBuf>,
     /// Enable the bounded prideQC evidence action.
@@ -68,6 +72,53 @@ impl SdrfScientificAgentOptions {
             max_files_in_prompt: self.max_files_in_prompt,
             force: self.force,
             progress: self.progress,
+        }
+    }
+}
+
+/// Build evidence and explicit row mappings for one accession, folding in the
+/// cached design-discovery output when configured.
+fn load_agent_inputs(
+    opts: &SdrfScientificAgentOptions,
+    accession: &str,
+) -> Result<(DatasetEvidence, Vec<ExplicitRowMapping>)> {
+    let mut annotate_opts = opts.annotate_options();
+    if let Some(dir) = opts.design_discovery_dir.as_deref() {
+        if let Some(fulltext) = crate::design_discovery::discovered_fulltext(dir, accession) {
+            annotate_opts.manuscript_text_paths.push(fulltext);
+        }
+    }
+    let evidence = build_evidence(&annotate_opts, accession)?;
+    if let Some(path) = opts.explicit_row_mapping_manifest.as_deref() {
+        if !path.is_file() {
+            bail!(
+                "explicit row-mapping manifest not found: {}",
+                path.display()
+            );
+        }
+        let mappings = load_explicit_row_mappings(path, accession, &evidence.raw_files)?;
+        if !mappings.is_empty() {
+            return Ok((evidence, mappings));
+        }
+    }
+    let Some(dir) = opts.design_discovery_dir.as_deref() else {
+        return Ok((evidence, Vec::new()));
+    };
+    let out = opts
+        .output_dir
+        .join("design_mapping")
+        .join(format!("{accession}.row_mapping.tsv"));
+    let derived =
+        crate::design_discovery::derive_mapping_manifest(dir, accession, &evidence, &out)?;
+    log::info!("{accession} design discovery: {}", derived.note);
+    let Some(path) = derived.manifest_path else {
+        return Ok((evidence, Vec::new()));
+    };
+    match load_explicit_row_mappings(&path, accession, &evidence.raw_files) {
+        Ok(mappings) => Ok((evidence, mappings)),
+        Err(err) => {
+            log::warn!("{accession} discovered row mapping rejected by strict loader: {err:#}");
+            Ok((evidence, Vec::new()))
         }
     }
 }
@@ -5144,19 +5195,7 @@ async fn run_one_factor_phase_b(
     opts: &SdrfScientificAgentOptions,
     accession: &str,
 ) -> Result<ScientificAgentResultRow> {
-    let annotate_opts = opts.annotate_options();
-    let evidence = build_evidence(&annotate_opts, accession)?;
-    let explicit_mappings = if let Some(path) = opts.explicit_row_mapping_manifest.as_deref() {
-        if !path.is_file() {
-            bail!(
-                "explicit row-mapping manifest not found: {}",
-                path.display()
-            );
-        }
-        load_explicit_row_mappings(path, accession, &evidence.raw_files)?
-    } else {
-        Vec::new()
-    };
+    let (evidence, explicit_mappings) = load_agent_inputs(opts, accession)?;
     let (graph_path, graph) = load_factor_graph_for_phase_b(accession)?;
     let root = opts.output_dir.join("phase_b").join(accession);
     fs::create_dir_all(&root)?;
@@ -5374,19 +5413,7 @@ async fn run_one_factor_deterministic_bridge(
     opts: &SdrfScientificAgentOptions,
     accession: &str,
 ) -> Result<ScientificAgentResultRow> {
-    let annotate_opts = opts.annotate_options();
-    let evidence = build_evidence(&annotate_opts, accession)?;
-    let explicit_mappings = if let Some(path) = opts.explicit_row_mapping_manifest.as_deref() {
-        if !path.is_file() {
-            bail!(
-                "explicit row-mapping manifest not found: {}",
-                path.display()
-            );
-        }
-        load_explicit_row_mappings(path, accession, &evidence.raw_files)?
-    } else {
-        Vec::new()
-    };
+    let (evidence, explicit_mappings) = load_agent_inputs(opts, accession)?;
     let (graph_path, graph) = load_factor_graph_for_phase_b(accession)?;
     let root = opts.output_dir.join("deterministic_bridge").join(accession);
     fs::create_dir_all(&root)?;
@@ -5607,19 +5634,7 @@ async fn run_one_factor_canonical_hardened(
     opts: &SdrfScientificAgentOptions,
     accession: &str,
 ) -> Result<ScientificAgentResultRow> {
-    let annotate_opts = opts.annotate_options();
-    let evidence = build_evidence(&annotate_opts, accession)?;
-    let explicit_mappings = if let Some(path) = opts.explicit_row_mapping_manifest.as_deref() {
-        if !path.is_file() {
-            bail!(
-                "explicit row-mapping manifest not found: {}",
-                path.display()
-            );
-        }
-        load_explicit_row_mappings(path, accession, &evidence.raw_files)?
-    } else {
-        Vec::new()
-    };
+    let (evidence, explicit_mappings) = load_agent_inputs(opts, accession)?;
     let (graph_path, graph) = load_factor_graph_for_phase_b(accession)?;
     let root = opts
         .output_dir
@@ -5844,19 +5859,7 @@ async fn run_one_factor_semantic_fidelity_hardened(
     opts: &SdrfScientificAgentOptions,
     accession: &str,
 ) -> Result<ScientificAgentResultRow> {
-    let annotate_opts = opts.annotate_options();
-    let evidence = build_evidence(&annotate_opts, accession)?;
-    let explicit_mappings = if let Some(path) = opts.explicit_row_mapping_manifest.as_deref() {
-        if !path.is_file() {
-            bail!(
-                "explicit row-mapping manifest not found: {}",
-                path.display()
-            );
-        }
-        load_explicit_row_mappings(path, accession, &evidence.raw_files)?
-    } else {
-        Vec::new()
-    };
+    let (evidence, explicit_mappings) = load_agent_inputs(opts, accession)?;
     let (graph_path, graph) = load_factor_graph_for_phase_b(accession)?;
     let root = opts
         .output_dir
@@ -6081,19 +6084,7 @@ async fn run_one_factor_row_role_hardened(
     opts: &SdrfScientificAgentOptions,
     accession: &str,
 ) -> Result<ScientificAgentResultRow> {
-    let annotate_opts = opts.annotate_options();
-    let evidence = build_evidence(&annotate_opts, accession)?;
-    let explicit_mappings = if let Some(path) = opts.explicit_row_mapping_manifest.as_deref() {
-        if !path.is_file() {
-            bail!(
-                "explicit row-mapping manifest not found: {}",
-                path.display()
-            );
-        }
-        load_explicit_row_mappings(path, accession, &evidence.raw_files)?
-    } else {
-        Vec::new()
-    };
+    let (evidence, explicit_mappings) = load_agent_inputs(opts, accession)?;
     let (graph_path, graph) = load_factor_graph_for_row_role_stage1_decision(accession)?;
     if graph.status != "accepted" {
         if graph.status != "human_review" {
@@ -11714,19 +11705,7 @@ async fn run_one_scientific_agent(
     opts: &SdrfScientificAgentOptions,
     accession: &str,
 ) -> Result<ScientificAgentResultRow> {
-    let annotate_opts = opts.annotate_options();
-    let mut evidence = build_evidence(&annotate_opts, accession)?;
-    let explicit_mappings = if let Some(path) = opts.explicit_row_mapping_manifest.as_deref() {
-        if !path.is_file() {
-            bail!(
-                "explicit row-mapping manifest not found: {}",
-                path.display()
-            );
-        }
-        load_explicit_row_mappings(path, accession, &evidence.raw_files)?
-    } else {
-        Vec::new()
-    };
+    let (mut evidence, explicit_mappings) = load_agent_inputs(opts, accession)?;
     let trusted_partial_sdrf =
         trusted_partial_sdrf_candidate(opts.resolved_sdrf_dir.as_deref(), accession, &evidence);
     let (workspace_dir, draft_path, review_path, audit_path, evidence_path) =
@@ -14541,6 +14520,7 @@ mod tests {
             accessions_file: None,
             resolved_sdrf_dir: None,
             explicit_row_mapping_manifest: None,
+            design_discovery_dir: None,
             prideqc_raw_evidence: None,
             prideqc_enabled: false,
             prideqc_work_dir: None,
