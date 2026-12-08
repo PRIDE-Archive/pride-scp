@@ -64,12 +64,16 @@ HOST=127.0.0.1:$PORT
 ENV="OLLAMA_HOST=$HOST,OLLAMA_MODELS=$TEMP/models,OLLAMA_NO_CLOUD=1,OLLAMA_KEEP_ALIVE=10m,OLLAMA_CONTEXT_LENGTH=65536,OLLAMA_NUM_PARALLEL=1"
 SING=("$CONTAINER_BIN" exec --nv --cleanenv --bind "$TEMP:$TEMP" --env "$ENV" "$PRIDE_SCP_SIF" /usr/bin/env "HOME=$TEMP/home")
 BINDS=()
+declare -A BOUND=()
+BIN_DIR=
+if [ -f "$PRIDE_SCP_BIN" ]; then BIN_DIR=$(dirname "$PRIDE_SCP_BIN"); fi
 for d in "$INPUT_BUNDLE" "$OUT" "$(dirname "$ACCESSIONS")" "$TEMP" \
          ${RESOLVED_SDRF_DIR:+"$RESOLVED_SDRF_DIR"} ${DESIGN_DISCOVERY_DIR:+"$DESIGN_DISCOVERY_DIR"} \
-         ${PRIDEQC_WORK_DIR:+"$PRIDEQC_WORK_DIR"} ${EXTRA_BINDS:-}; do
+         ${PRIDEQC_WORK_DIR:+"$PRIDEQC_WORK_DIR"} ${BIN_DIR:+"$BIN_DIR"} ${EXTRA_BINDS:-}; do
+  [ -n "${BOUND[$d]:-}" ] && continue
+  BOUND[$d]=1
   BINDS+=(--bind "$d:$d")
 done
-if [ -f "$PRIDE_SCP_BIN" ]; then BINDS+=(--bind "$(dirname "$PRIDE_SCP_BIN"):$(dirname "$PRIDE_SCP_BIN")"); fi
 CLI=("$CONTAINER_BIN" exec --cleanenv "${BINDS[@]}" "$PRIDE_SCP_SIF" /usr/bin/env "HOME=$TEMP/home")
 
 # The validator must run inside the container, so check it there.
