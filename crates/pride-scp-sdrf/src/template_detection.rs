@@ -8,7 +8,7 @@
 //! layer as uncertain instead of guessing.
 
 use crate::templates;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -20,7 +20,7 @@ pub struct TemplateDetectionInput<'a> {
     pub publication_text: &'a str,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TemplateEvidence {
     pub template: String,
     pub layer: String,
@@ -28,7 +28,7 @@ pub struct TemplateEvidence {
     pub source: String,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TemplateDetection {
     pub templates: Vec<String>,
     pub evidence: Vec<TemplateEvidence>,
@@ -139,7 +139,6 @@ pub fn detect_templates(input: &TemplateDetectionInput) -> TemplateDetection {
     }
 
     let is_metabolomics = templates[0].contains("metabolomics");
-    let is_ms_proteomics = templates[0] == "ms-proteomics";
     let mut add = |name: &str, signal: &str, source: &str| {
         if !templates.contains(&name.to_string()) {
             templates.push(name.into());
@@ -153,6 +152,14 @@ pub fn detect_templates(input: &TemplateDetectionInput) -> TemplateDetection {
             "single cell",
             "sc proteomics",
             "single-cell proteomics",
+            "single muscle fiber",
+            "single fiber",
+            "single blastomere",
+            "single oocyte",
+            "single bovine oocyte",
+            "laser capture microdissection",
+            "laser microdissection",
+            "tims tof scp",
         ],
     ) || has(&file_text, &["single-cell", "single_cell", "singlecell"])
     {
@@ -215,9 +222,6 @@ pub fn detect_templates(input: &TemplateDetectionInput) -> TemplateDetection {
     }
     if is_metabolomics && has(&all, &["gas chromatography", " gc-ms", "gc-ms"]) {
         add("gc-ms-metabolomics", "GC-MS signal", "project");
-    }
-    if is_ms_proteomics && has(&all, &["liquid chromatography", " lc-ms", "lc-ms"]) {
-        add("targeted-proteomics", "LC-MS targeted signal", "project");
     }
     let problems = templates::registry().selection_problems(&templates);
     if !problems.is_empty() {
