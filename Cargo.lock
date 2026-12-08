@@ -820,7 +820,6 @@ dependencies = [
  "pride-scp-core",
  "rayon",
  "regex",
- "serde",
  "serde_json",
 ]
 

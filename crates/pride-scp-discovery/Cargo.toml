@@ -11,6 +11,5 @@ csv.workspace = true
 pride-scp-core = { path = "../pride-scp-core" }
 rayon.workspace = true
 regex.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 log.workspace = true

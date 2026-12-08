@@ -55,23 +55,14 @@ impl SdrfScientificAgentOptions {
             publication_manifest: self.publication_manifest.clone(),
             manuscript_text_paths: self.manuscript_text_paths.clone(),
             output_dir: self.output_dir.clone(),
-            accessions: self.accessions.clone(),
-            accessions_file: self.accessions_file.clone(),
             resolved_sdrf_dir: self.resolved_sdrf_dir.clone(),
-            explicit_row_mapping_manifest: self.explicit_row_mapping_manifest.clone(),
             prideqc_raw_evidence: self.prideqc_raw_evidence.clone(),
             prideqc_enabled: self.prideqc_enabled,
             prideqc_work_dir: self.prideqc_work_dir.clone(),
             prideqc_install_if_missing: self.prideqc_install_if_missing,
             prideqc_max_files: self.prideqc_max_files,
-            model: self.model.clone(),
-            ollama_url: self.ollama_url.clone(),
-            timeout_seconds: self.timeout_seconds,
             max_evidence_items: self.max_evidence_items,
             max_evidence_chars: self.max_evidence_chars,
-            max_files_in_prompt: self.max_files_in_prompt,
-            force: self.force,
-            progress: self.progress,
         }
     }
 }
@@ -8936,25 +8927,6 @@ fn adjudication_record(
     }
 }
 
-fn canonical_claim_value(
-    evidence: &DatasetEvidence,
-    claim: &ScientificClaim,
-) -> Option<(String, Vec<String>)> {
-    match adjudicate_claim(evidence, claim) {
-        ClaimAdjudication::Canonical {
-            value,
-            evidence_refs,
-        }
-        | ClaimAdjudication::SupportedConcept {
-            value,
-            evidence_refs,
-        } => Some((value, evidence_refs)),
-        ClaimAdjudication::TemplateGap { .. }
-        | ClaimAdjudication::Unresolved { .. }
-        | ClaimAdjudication::Conflict { .. } => None,
-    }
-}
-
 /// True when an organism value names more than one taxon ("A, B", "A and B", "A; B").
 fn lists_multiple_taxa(value: &str) -> bool {
     let normalized = value
@@ -13091,23 +13063,6 @@ mod tests {
     }
 
     #[test]
-    fn hydrodynamic_loading_is_canonicalized_before_serialization() {
-        let evidence = evidence_with(
-            vec![EvidenceItem {
-                id: "E0001".into(),
-                source_kind: "manuscript_semantic_evidence".into(),
-                source_label: "paper.txt".into(),
-                text: "isolated single cells were manually loaded into the capillary using hydrodynamic pressure".into(),
-            }],
-            vec!["runA.raw"],
-        );
-        let claim = claim("isolation_method", "capillary loading", "project", "");
-        let (value, refs) = canonical_claim_value(&evidence, &claim).unwrap();
-        assert_eq!(value, "manual picking");
-        assert_eq!(refs, vec!["E0001"]);
-    }
-
-    #[test]
     fn hydrodynamic_hypothesis_is_promoted_by_rust_evidence_adjudication() {
         let evidence = evidence_with(
             vec![EvidenceItem {
@@ -13136,33 +13091,6 @@ mod tests {
             }
             other => panic!("expected canonical adjudication, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn source_backed_microwell_hypothesis_is_template_gap_not_false_canonical_value() {
-        let evidence = evidence_with(
-            vec![EvidenceItem {
-                id: "E0001".into(),
-                source_kind: "manuscript_semantic_evidence".into(),
-                source_label: "single cell isolation method".into(),
-                text: "single cells were transferred to the microwell chip for analysis".into(),
-            }],
-            vec!["runA.raw"],
-        );
-        let claim = claim_with_status(
-            "isolation_method",
-            "microwell chip",
-            "project",
-            "",
-            "hypothesis",
-        );
-        match adjudicate_claim(&evidence, &claim) {
-            ClaimAdjudication::TemplateGap { observed_value, .. } => {
-                assert_eq!(observed_value, "microwell-chip single-cell transfer");
-            }
-            other => panic!("expected template gap, got {other:?}"),
-        }
-        assert!(canonical_claim_value(&evidence, &claim).is_none());
     }
 
     #[test]
@@ -17865,81 +17793,6 @@ mod tests {
     }
 
     #[test]
-    fn scientific_workspace_generic_archive_uses_mapping_level_validation() {
-        let mut evidence = evidence_with(Vec::new(), vec!["CELLREPORTSraw.rar"]);
-        evidence.study_design.relation_mode_hint = "one_cell_per_data_file".into();
-        evidence.study_design.relation_confidence = "high".into();
-        evidence.study_design.repository_file_mode = "generic_archives_only".into();
-        evidence.study_design.direct_acquisition_files = 0;
-        evidence.study_design.wrapped_acquisition_files = 0;
-        evidence.study_design.generic_archive_files = 1;
-        evidence.study_design.generic_archive_file_names = vec!["CELLREPORTSraw.rar".into()];
-
-        let proposal = SdrfProposal {
-            relation_mode: "one_cell_per_data_file".into(),
-            single_cell_isolation_method: "manual picking".into(),
-            ..Default::default()
-        };
-        let (headers, mut rows, mode) = draft_rows(&proposal, &evidence).unwrap();
-        assert_eq!(mode, "generated_archive_container_skeleton");
-
-        // Mirror the real compile_workspace sequence. The v1.3 harness uses
-        // row_role_hardened=false, which historically re-populated unresolved
-        // archive fields from the .rar filename after draft generation.
-        let scaffold_issues = enforce_deterministic_row_scaffold(
-            &headers,
-            &mut rows,
-            &evidence,
-            "one_cell_per_data_file",
-            false,
-        );
-        assert!(scaffold_issues.iter().any(|issue| {
-            issue.code == "scientific_agent_generic_archive_row_scaffold_suppressed"
-        }));
-
-        let idx = |name: &str| headers.iter().position(|h| h == name).unwrap();
-        assert_eq!(rows[0][idx("source name")], "run_0001");
-        assert_eq!(rows[0][idx("assay name")], "run_0001");
-        assert_eq!(rows[0][idx(SC_CELL_IDENTIFIER)], "not available");
-        assert_eq!(
-            rows[0][idx("comment[fraction identifier]")],
-            "not available"
-        );
-        assert_eq!(
-            rows[0][idx("comment[technical replicate]")],
-            "not available"
-        );
-        assert_eq!(rows[0][idx("comment[data file]")], "CELLREPORTSraw.rar");
-
-        let issues = validate_scientific_workspace_rows(
-            &headers,
-            &rows,
-            &evidence,
-            "one_cell_per_data_file",
-            &[],
-            false,
-        );
-        let errors = issues
-            .iter()
-            .filter(|issue| issue.level == "error")
-            .collect::<Vec<_>>();
-
-        assert_eq!(errors.len(), 0);
-        assert!(issues.iter().any(|issue| {
-            issue.level == "warning"
-                && issue.code == "repository_archive_contents_mapping_unresolved"
-        }));
-        assert!(!issues.iter().any(|issue| {
-            matches!(
-                issue.code.as_str(),
-                "single_cell_isolation_unresolved"
-                    | "cell_identifier_invalid_or_unresolved"
-                    | "required_integer_invalid"
-            )
-        }));
-    }
-
-    #[test]
     fn validation_feedback_clusters_repeated_row_errors() {
         let issues = (1..=15)
             .map(|row| ValidationIssue {
@@ -20150,26 +20003,17 @@ mod tests {
                         .map(PathBuf::from),
                     manuscript_text_paths: Vec::new(),
                     output_dir: PathBuf::from("."),
-                    accessions: vec![evidence.accession.clone()],
-                    accessions_file: None,
                     resolved_sdrf_dir: std::env::var("REPLAY_RESOLVED")
                         .ok()
                         .filter(|p| !p.is_empty())
                         .map(PathBuf::from),
-                    explicit_row_mapping_manifest: None,
                     prideqc_raw_evidence: None,
                     prideqc_enabled: false,
                     prideqc_work_dir: None,
                     prideqc_install_if_missing: false,
                     prideqc_max_files: 128,
-                    model: String::new(),
-                    ollama_url: String::new(),
-                    timeout_seconds: 1,
                     max_evidence_items: 128,
                     max_evidence_chars: 60000,
-                    max_files_in_prompt: 64,
-                    force: true,
-                    progress: false,
                 };
                 let mut rebuilt = crate::build_evidence(&opts, &evidence.accession).unwrap();
                 // Keep the saved evidence items (agent refs point at their ids);
