@@ -15297,8 +15297,12 @@ fn validate_incomplete_mapping_scaffold(
     let all_pooled_runs = code == "sample_to_channel_mapping_unresolved"
         && index.get(SC_SAMPLE_TYPE).is_some_and(|&t| {
             rows.iter().all(|row| {
-                row.get(t)
-                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("pooled"))
+                row.get(t).is_some_and(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "pooled" | "bulk control"
+                    )
+                })
             })
         })
         && index.get(SC_CELL_IDENTIFIER).is_some_and(|&c| {
