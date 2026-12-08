@@ -782,6 +782,23 @@ pub(crate) fn derive_text_layout_manifest(
             low.ends_with(".raw") || low.ends_with(".d") || low.ends_with(".mzml")
         })
         .collect::<Vec<_>>();
+    // A processed .mzML next to its vendor file is the same acquisition.
+    let stem = |name: &str| {
+        let low = name.to_ascii_lowercase();
+        low.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(low)
+    };
+    let vendor_stems = raws
+        .iter()
+        .filter(|f| !f.file_name.to_ascii_lowercase().ends_with(".mzml"))
+        .map(|f| stem(&f.file_name))
+        .collect::<BTreeSet<_>>();
+    let raws = raws
+        .into_iter()
+        .filter(|f| {
+            !f.file_name.to_ascii_lowercase().ends_with(".mzml")
+                || !vendor_stems.contains(&stem(&f.file_name))
+        })
+        .collect::<Vec<_>>();
     if raws.is_empty() || raws.iter().any(|f| non_set.is_match(&f.file_name)) {
         result.note = "text channel layout found but some acquisitions are not multiplexed sets".into();
         return Ok(result);

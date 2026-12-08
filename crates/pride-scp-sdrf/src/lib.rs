@@ -4432,6 +4432,9 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
         || hay.contains("wash")
         || hay.contains("proteomix")
         || hay.contains("h_y")
+        || Regex::new(r"(?:^|[_\-\s])hye[ab]?(?:[_\-.\s]|$)")
+            .expect("static hye regex")
+            .is_match(&hay)
         || hay.contains("pgh_")
         || hay.contains("pgy")
         || hay.contains("evo96")
@@ -4466,8 +4469,9 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
         || hay.contains("a549")
         || hay.contains("h460")
         || hay.contains("k562")
-        || hay.contains("h9_")
-        || hay.contains("h9-")
+        || Regex::new(r"(?:^|[_\-\s])h9[_\-]")
+            .expect("static h9 regex")
+            .is_match(&hay)
         || hay.contains("hps")
         || hay.contains("te-like")
         || hay.contains("sc_te")
@@ -10584,9 +10588,12 @@ fn apply_declared_taxon_row_identity(
     let Some(org_idx) = header_first_index(headers, "characteristics[organism]") else {
         return Vec::new();
     };
+    // A comma/semicolon list of taxa is not a valid single organism term.
     let unresolved = |v: &str| {
         let v = v.trim();
-        v.is_empty() || v.eq_ignore_ascii_case("not available")
+        v.is_empty()
+            || v.eq_ignore_ascii_case("not available")
+            || v.split([',', ';']).filter(|t| !t.trim().is_empty()).count() > 1
     };
     if !rows.iter().any(|row| row.get(org_idx).is_some_and(|v| unresolved(v))) {
         return Vec::new();
@@ -10621,8 +10628,9 @@ fn apply_declared_taxon_row_identity(
         let from_row = row_scoped_organism_from_identity(&source, &file)
             .or_else(|| blastomere_row_taxon(&file, &evidence_text));
         let taxon = match from_row.as_deref() {
-            // Mixed proteomes and blanks are not a single taxon.
-            Some("not applicable") => continue,
+            // Mixed proteomes and blanks are not a single taxon; the
+            // template allows "not applicable" but not blanks or lists.
+            Some("not applicable") => Some("not applicable".to_string()),
             Some(t) => Some(t.to_string()),
             None if !archive.is_empty() && !archive.eq_ignore_ascii_case(&file) => {
                 row_scoped_organism_from_identity(&archive, "")
@@ -10631,7 +10639,7 @@ fn apply_declared_taxon_row_identity(
             None => None,
         };
         let Some(taxon) = taxon else { continue };
-        if !declared.contains(&taxon.to_ascii_lowercase()) {
+        if taxon != "not applicable" && !declared.contains(&taxon.to_ascii_lowercase()) {
             continue;
         }
         row[org_idx] = taxon.clone();
@@ -23715,7 +23723,8 @@ mod v18_generalization_tests {
         assert_eq!(org(0), "Homo sapiens");
         assert_eq!(org(1), "Mus musculus");
         assert_eq!(org(2), "Mus musculus");
-        assert_eq!(org(3), "not available");
+        // A mixed HYE proteome is not one taxon; the template allows N/A.
+        assert_eq!(org(3), "not applicable");
         // K562 is human, which is declared, so it resolves too.
         assert_eq!(org(4), "Homo sapiens");
         assert_eq!(rows[0][3], "cellenONE");
@@ -23753,6 +23762,31 @@ mod v18_generalization_tests {
         let mut rows = vec![vec!["s".into(), "not available".into(), "HeLa_200pg.d".into()]];
         assert!(apply_declared_taxon_row_identity(&headers, &mut rows, &evidence).is_empty());
         assert_eq!(rows[0][1], "not available");
+    }
+
+    #[test]
+    fn mixed_proteome_rows_become_not_applicable_and_well_h9_is_not_a_cell_line() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.evidence = vec![EvidenceItem {
+            id: "E1".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:organisms[0].name".into(),
+            text: "Homo sapiens".into(),
+        }];
+        let headers = ["source name", "characteristics[organism]", "comment[data file]"]
+            .map(String::from)
+            .to_vec();
+        let mut rows = vec![
+            vec!["a".into(), "not available".into(), "LL2106_Jan7_HYEA_250pg_rep1.raw".into()],
+            vec!["b".into(), "Homo sapiens, Saccharomyces cerevisiae".into(), "x_proteomix_200ng.raw".into()],
+            vec!["c".into(), "not available".into(), "LL2112_GateP2_S_SC_blo65_GH9_rep130.raw".into()],
+            vec!["d".into(), "not available".into(), "H9_sc_01.raw".into()],
+        ];
+        apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][1], "not applicable");
+        assert_eq!(rows[1][1], "not applicable");
+        assert_eq!(rows[2][1], "not available");
+        assert_eq!(rows[3][1], "Homo sapiens");
     }
 
     #[test]
