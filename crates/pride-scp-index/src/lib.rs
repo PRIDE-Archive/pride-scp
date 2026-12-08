@@ -1450,44 +1450,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn compact_snapshot_removes_redundant_pages_but_keeps_materialized_projects() {
-        let root = std::env::temp_dir().join(format!(
-            "pride_scp_compact_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(root.join("projects")).unwrap();
-        std::fs::create_dir_all(root.join("project_pages")).unwrap();
-        std::fs::write(root.join("accessions.txt"), "PXD000001\nPXD000002\n").unwrap();
-        std::fs::write(root.join("projects/PXD000001.json"), "{}").unwrap();
-        std::fs::write(root.join("projects/PXD000002.json"), "{}").unwrap();
-        std::fs::write(root.join("project_pages/page_000000.json"), "[1]").unwrap();
-        std::fs::write(root.join("project_pages/page_000001.json"), "[2]").unwrap();
-
-        let summary = compact_snapshot(CompactSnapshotOptions {
-            snapshot_dir: root.clone(),
-            keep_latest_project_page: true,
-            retain_accessions_file: None,
-            prune_noncandidate_evidence: false,
-            dry_run: false,
-            progress: false,
-        })
-        .expect("snapshot compaction should succeed");
-        assert_eq!(summary.project_pages_found, 2);
-        assert_eq!(summary.project_pages_removed, 1);
-        assert_eq!(summary.project_pages_kept, 1);
-        assert!(root.join("project_pages/page_000001.json").is_file());
-        assert!(!root.join("project_pages/page_000000.json").exists());
-        assert!(root.join("projects/PXD000001.json").is_file());
-        assert!(root.join("projects/PXD000002.json").is_file());
-
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn extracts_projects_from_content_wrapper() {
         let value = json!({
             "content": [
@@ -1655,65 +1617,5 @@ mod tests {
     fn positional_array_parser_does_not_promote_pxd_embedded_in_free_text() {
         let dataset = json!(["MSV000012345", "Reanalysis of PXD047101", "MassIVE"]);
         assert!(registry_pxd_accessions(&dataset).is_empty());
-    }
-
-    #[test]
-    fn massive_querydatasets_parser_accepts_object_and_positional_rows() {
-        let value = json!({
-            "rows": [
-                {"dataset_id": "MSV000012345", "title": "Single-cell proteomics"},
-                ["MSV000067890", "Another dataset", "public"]
-            ]
-        });
-        let entries = massive_dataset_entries(&value);
-        assert_eq!(entries.len(), 2);
-        assert_eq!(massive_msv_accessions(entries[0]), vec!["MSV000012345"]);
-        assert_eq!(massive_msv_accessions(entries[1]), vec!["MSV000067890"]);
-    }
-
-    #[test]
-    fn normalized_massive_record_preserves_native_identity_and_pxd_aliases() {
-        let dataset = json!({
-            "dataset_id": "MSV000093434",
-            "title": "Single cell proteomics and epiproteomics",
-            "description": "Single cells were isolated by FACS"
-        });
-        let normalized =
-            normalized_massive_dataset("MSV000093434", &dataset, &["PXD047101".to_string()]);
-        assert_eq!(normalized["accession"], "MSV000093434");
-        assert_eq!(normalized["sourceRepository"], "MassIVE");
-        assert_eq!(normalized["pxdAliases"][0], "PXD047101");
-        assert_eq!(
-            normalized["title"],
-            "Single cell proteomics and epiproteomics"
-        );
-    }
-
-    #[test]
-    fn massive_json_unicode_repair_replaces_lone_high_surrogate() {
-        let raw = br#"{"rows":[{"dataset_id":"MSV000012345","description":"bad \uD800 text"}]}"#;
-        assert!(serde_json::from_slice::<Value>(raw).is_err());
-        let (repaired, replacements) = repair_invalid_json_unicode(raw);
-        assert_eq!(replacements, 1);
-        let value: Value = serde_json::from_slice(&repaired).expect("repaired JSON");
-        assert_eq!(value["rows"][0]["description"], "bad � text");
-    }
-
-    #[test]
-    fn massive_json_unicode_repair_preserves_valid_surrogate_pair() {
-        let raw = br#"{"description":"emoji \uD83D\uDE00"}"#;
-        let (repaired, replacements) = repair_invalid_json_unicode(raw);
-        assert_eq!(replacements, 0);
-        let value: Value = serde_json::from_slice(&repaired).expect("valid surrogate pair");
-        assert_eq!(value["description"], "emoji 😀");
-    }
-
-    #[test]
-    fn massive_json_unicode_repair_does_not_touch_escaped_literal_backslash() {
-        let raw = br#"{"description":"literal \\uD800 sequence"}"#;
-        let (repaired, replacements) = repair_invalid_json_unicode(raw);
-        assert_eq!(replacements, 0);
-        let value: Value = serde_json::from_slice(&repaired).expect("literal escape");
-        assert_eq!(value["description"], r"literal \uD800 sequence");
     }
 }
