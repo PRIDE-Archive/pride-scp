@@ -448,6 +448,13 @@ pub(crate) fn project_to_templates(
     let reg = registry();
     let facts = &ctx.facts;
     let mut issues = Vec::new();
+    let (project_rows, multiplex_expanded) = match crate::template_multiplex::expand_multiplex_rows(headers, rows, facts) {
+        Some((expanded, expansion_issues)) => {
+            issues.extend(expansion_issues);
+            (expanded, true)
+        }
+        None => (rows.to_vec(), false),
+    };
     let columns = reg.columns_for(&ctx.templates);
     let (mods, mod_sources) = dataset_modifications(facts);
 
@@ -458,7 +465,7 @@ pub(crate) fn project_to_templates(
             .iter()
             .enumerate()
             .filter(|(_, h)| h.as_str() == name)
-            .any(|(j, _)| rows.iter().any(|r| !is_missing(&r[j])))
+            .any(|(j, _)| project_rows.iter().any(|r| !is_missing(&r[j])))
     };
     let mut names: Vec<String> = Vec::new();
     for c in &columns {
@@ -521,8 +528,8 @@ pub(crate) fn project_to_templates(
     let tech_reps = mentions_technical_replicates(facts);
 
     let mut filled: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut out_rows = Vec::with_capacity(rows.len());
-    for row in rows {
+    let mut out_rows = Vec::with_capacity(project_rows.len());
+    for row in &project_rows {
         let data_file = source_index("comment[data file]")
             .map(|j| row[j].clone())
             .unwrap_or_default();
@@ -614,7 +621,7 @@ pub(crate) fn project_to_templates(
         let q = name_of(q).to_ascii_lowercase();
         q.contains("tmt") || q.contains("itraq") || q.contains("silac") || q.contains("metabolic")
     });
-    if multiplexed {
+    if multiplexed && !multiplex_expanded {
         issues.push(ValidationIssue {
             level: "error".into(),
             code: "template_multiplex_label_unresolved".into(),

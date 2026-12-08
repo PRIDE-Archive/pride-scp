@@ -20,6 +20,7 @@ mod design_discovery;
 mod scientific_agent;
 pub mod template_detection;
 mod template_projection;
+mod template_multiplex;
 pub mod templates;
 pub use design_discovery::{
     discover_sdrf_designs, SdrfDesignDiscoveryOptions, SdrfDesignDiscoverySummary,
