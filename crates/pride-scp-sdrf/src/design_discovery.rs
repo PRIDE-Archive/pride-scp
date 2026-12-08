@@ -1777,6 +1777,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let out = dir.join("derived.tsv");
         let derived = derive_mapping_manifest(&dir, "PXD029320", &evidence, &out).unwrap();
@@ -1831,6 +1832,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let derived =
             derive_mapping_manifest(&dir, "PXD000001", &evidence, &dir.join("o.tsv")).unwrap();

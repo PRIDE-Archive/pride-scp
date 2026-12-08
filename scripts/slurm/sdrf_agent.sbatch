@@ -14,6 +14,8 @@
 #   EXTRA_BINDS       space-separated host directories to bind (for example for PARSE_SDRF)
 #   RESOLVED_SDRF_DIR, DESIGN_DISCOVERY_DIR, PRIDEQC_WORK_DIR,
 #   BASE_MODEL (default qwen3.6:27b), MODEL (default qwen3.6:27b-t0),
+#   VALIDATOR_TEMPLATE (parse_sdrf template, default single-cell; for example ms-proteomics),
+#   TEMPLATES (sdrf-agent --templates: single-cell (default), auto, or a list),
 #   SINGULARITY_MODULE (module to load, for example singularityce/4.1.0)
 #
 # Exit codes: 0 at least one accession gave a draft, 2 setup failure,
@@ -31,6 +33,8 @@ set -euo pipefail
 PARSE_SDRF=${PARSE_SDRF:-parse_sdrf}
 BASE_MODEL=${BASE_MODEL:-qwen3.6:27b}
 MODEL=${MODEL:-qwen3.6:27b-t0}
+VALIDATOR_TEMPLATE=${VALIDATOR_TEMPLATE:-single-cell}
+TEMPLATES=${TEMPLATES:-single-cell}
 if [ -n "${SINGULARITY_MODULE:-}" ]; then module load "$SINGULARITY_MODULE"; fi
 if command -v apptainer >/dev/null 2>&1; then
   CONTAINER_BIN=apptainer
@@ -62,12 +66,16 @@ HOST=127.0.0.1:$PORT
 ENV="OLLAMA_HOST=$HOST,OLLAMA_MODELS=$TEMP/models,OLLAMA_NO_CLOUD=1,OLLAMA_KEEP_ALIVE=10m,OLLAMA_CONTEXT_LENGTH=65536,OLLAMA_NUM_PARALLEL=1"
 SING=("$CONTAINER_BIN" exec --nv --cleanenv --bind "$TEMP:$TEMP" --env "$ENV" "$PRIDE_SCP_SIF" /usr/bin/env "HOME=$TEMP/home")
 BINDS=()
+declare -A BOUND=()
+BIN_DIR=
+if [ -f "$PRIDE_SCP_BIN" ]; then BIN_DIR=$(dirname "$PRIDE_SCP_BIN"); fi
 for d in "$INPUT_BUNDLE" "$OUT" "$(dirname "$ACCESSIONS")" "$TEMP" \
          ${RESOLVED_SDRF_DIR:+"$RESOLVED_SDRF_DIR"} ${DESIGN_DISCOVERY_DIR:+"$DESIGN_DISCOVERY_DIR"} \
-         ${PRIDEQC_WORK_DIR:+"$PRIDEQC_WORK_DIR"} ${EXTRA_BINDS:-}; do
+         ${PRIDEQC_WORK_DIR:+"$PRIDEQC_WORK_DIR"} ${BIN_DIR:+"$BIN_DIR"} ${EXTRA_BINDS:-}; do
+  [ -n "${BOUND[$d]:-}" ] && continue
+  BOUND[$d]=1
   BINDS+=(--bind "$d:$d")
 done
-if [ -f "$PRIDE_SCP_BIN" ]; then BINDS+=(--bind "$(dirname "$PRIDE_SCP_BIN"):$(dirname "$PRIDE_SCP_BIN")"); fi
 CLI=("$CONTAINER_BIN" exec --cleanenv "${BINDS[@]}" "$PRIDE_SCP_SIF" /usr/bin/env "HOME=$TEMP/home")
 
 # The validator must run inside the container, so check it there.
@@ -122,7 +130,7 @@ set +e
   --model "$MODEL" --ollama-url "http://$HOST/api/generate" --timeout 1200 \
   --max-evidence-items 128 --max-evidence-chars 60000 --max-files-in-prompt 64 \
   --max-agent-turns 12 --max-tool-actions 20 --max-validator-cycles 3 \
-  --external-validator "$PARSE_SDRF" --external-validator-template single-cell \
+  --external-validator "$PARSE_SDRF" --external-validator-template "$VALIDATOR_TEMPLATE" --templates "$TEMPLATES" \
   --no-progress > "$LOGS/agent.stdout" 2> "$LOGS/agent.stderr"
 RC=$?
 set -e

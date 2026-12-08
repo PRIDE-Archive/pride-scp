@@ -43,6 +43,9 @@ pub struct SdrfScientificAgentOptions {
     /// The agent fails closed when it is unavailable or returns errors.
     pub external_validator: PathBuf,
     pub external_validator_template: String,
+    /// SDRF template selection: `single-cell` (legacy fixed columns, default),
+    /// `auto` (detected per accession) or a comma-separated template list.
+    pub templates: String,
     pub force: bool,
     pub progress: bool,
 }
@@ -63,6 +66,7 @@ impl SdrfScientificAgentOptions {
             prideqc_max_files: self.prideqc_max_files,
             max_evidence_items: self.max_evidence_items,
             max_evidence_chars: self.max_evidence_chars,
+            template_mode: self.templates.clone(),
         }
     }
 }
@@ -11159,6 +11163,17 @@ fn compile_workspace_with_trusted_partial_sdrf(
     );
     issues.extend(biological_replicate_issues);
 
+    // Datasets that are not single-cell take the column set of their detected
+    // templates, with missing cells filled from source metadata.
+    if evidence.template_context.uses_template_columns() {
+        let (projected_headers, projected_rows, projection_issues) =
+            crate::template_projection::project_to_templates(&headers, &rows, evidence);
+        headers = projected_headers;
+        rows = projected_rows;
+        deterministic_repairs.extend(projection_issues.iter().map(|i| i.code.clone()));
+        issues.extend(projection_issues);
+    }
+
     issues.extend(validate_scientific_workspace_rows(
         &headers,
         &rows,
@@ -11250,33 +11265,55 @@ fn external_validator_messages(run: &ExternalValidatorRun) -> Vec<String> {
         .collect()
 }
 
+/// Templates passed to the external validator: the dataset's template set when
+/// template-driven columns are active, otherwise the configured template.
+fn validator_templates(
+    opts: &SdrfScientificAgentOptions,
+    evidence: &DatasetEvidence,
+) -> Vec<String> {
+    if evidence.template_context.uses_template_columns() {
+        evidence.template_context.templates.clone()
+    } else {
+        vec![opts.external_validator_template.clone()]
+    }
+}
+
 async fn run_external_validation(
     opts: &SdrfScientificAgentOptions,
+    templates: &[String],
     candidate: &Path,
 ) -> ExternalValidationReport {
     let mut report = ExternalValidationReport::default();
+    let template_args = templates
+        .iter()
+        .flat_map(|t| ["--template".to_string(), t.clone()])
+        .collect::<Vec<_>>();
     let phases = [
         (
             "template",
-            vec![
-                "validate-sdrf".to_string(),
-                "--sdrf_file".to_string(),
-                candidate.display().to_string(),
-                "--template".to_string(),
-                opts.external_validator_template.clone(),
-                "--skip-ontology".to_string(),
-            ],
+            [
+                vec![
+                    "validate-sdrf".to_string(),
+                    "--sdrf_file".to_string(),
+                    candidate.display().to_string(),
+                ],
+                template_args.clone(),
+                vec!["--skip-ontology".to_string()],
+            ]
+            .concat(),
         ),
         (
             "ols",
-            vec![
-                "validate-sdrf".to_string(),
-                "--sdrf_file".to_string(),
-                candidate.display().to_string(),
-                "--template".to_string(),
-                opts.external_validator_template.clone(),
-                "--use_ols_cache_only".to_string(),
-            ],
+            [
+                vec![
+                    "validate-sdrf".to_string(),
+                    "--sdrf_file".to_string(),
+                    candidate.display().to_string(),
+                ],
+                template_args.clone(),
+                vec!["--use_ols_cache_only".to_string()],
+            ]
+            .concat(),
         ),
     ];
 
@@ -11865,7 +11902,8 @@ async fn run_one_scientific_agent(
         records: baseline.adjudications.clone(),
     });
     write_sdrf(&draft_path, &baseline.headers, &baseline.rows)?;
-    let baseline_external = run_external_validation(opts, &draft_path).await;
+    let baseline_external =
+        run_external_validation(opts, &validator_templates(opts, &evidence), &draft_path).await;
     baseline.issues.extend(baseline_external.issues.clone());
     fs::write(
         workspace_dir.join("external_validation.turn00.json"),
@@ -12635,7 +12673,12 @@ async fn run_one_scientific_agent(
 
                     last_compile_fingerprint = Some(compiled_now.fingerprint.clone());
                     write_sdrf(&draft_path, &compiled_now.headers, &compiled_now.rows)?;
-                    let external = run_external_validation(opts, &draft_path).await;
+                    let external = run_external_validation(
+                        opts,
+                        &validator_templates(opts, &evidence),
+                        &draft_path,
+                    )
+                    .await;
                     compiled_now.issues.extend(external.issues.clone());
                     fs::write(
                         workspace_dir.join(format!("external_validation.turn{turn:02}.json")),
@@ -12713,7 +12756,8 @@ async fn run_one_scientific_agent(
     // exact artifact that will be released so the audit cannot report the
     // status of an earlier candidate.
     write_sdrf(&draft_path, &compiled.headers, &compiled.rows)?;
-    let final_external = run_external_validation(opts, &draft_path).await;
+    let final_external =
+        run_external_validation(opts, &validator_templates(opts, &evidence), &draft_path).await;
     replace_external_validation_issues(&mut compiled, &final_external);
     trace.final_external_validation = Some(final_external.clone());
     fs::write(
@@ -12967,6 +13011,7 @@ mod tests {
             manuscript_sources: Vec::new(),
             annotation_sources: Vec::new(),
             prideqc_runtime: None,
+            template_context: Default::default(),
         }
     }
 
@@ -14578,6 +14623,7 @@ mod tests {
             max_validator_cycles: 1,
             external_validator: PathBuf::from("parse_sdrf"),
             external_validator_template: "single-cell".into(),
+            templates: "single-cell".into(),
             force: false,
             progress: false,
         };
@@ -15874,6 +15920,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let current_headers = vec![
             "source name".into(),
@@ -15985,6 +16032,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let current_headers = vec![
             "source name".into(),
@@ -16090,6 +16138,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal::default();
         let err = fuse_trusted_partial_sdrf_rows(
@@ -20014,6 +20063,7 @@ mod tests {
                     prideqc_max_files: 128,
                     max_evidence_items: 128,
                     max_evidence_chars: 60000,
+                    template_mode: std::env::var("REPLAY_TEMPLATES").unwrap_or_default(),
                 };
                 let mut rebuilt = crate::build_evidence(&opts, &evidence.accession).unwrap();
                 // Keep the saved evidence items (agent refs point at their ids);

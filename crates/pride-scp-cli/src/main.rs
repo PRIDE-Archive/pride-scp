@@ -8,8 +8,10 @@ use pride_scp_index::{
 };
 use pride_scp_sdrf::{
     audit_sdrf_sources, discover_sdrf_designs, rerun_sdrf_late_passes, resolve_sdrf_sources,
-    run_scientific_sdrf_agent, SdrfAuditOptions, SdrfDesignDiscoveryOptions, SdrfResolveOptions,
-    SdrfScientificAgentOptions, DEFAULT_OLLAMA_URL as DEFAULT_SDRF_OLLAMA_URL,
+    run_scientific_sdrf_agent,
+    template_detection::{detect_templates, detection_file_strings, TemplateDetectionInput},
+    SdrfAuditOptions, SdrfDesignDiscoveryOptions, SdrfResolveOptions, SdrfScientificAgentOptions,
+    DEFAULT_OLLAMA_URL as DEFAULT_SDRF_OLLAMA_URL,
 };
 use std::path::PathBuf;
 use std::time::Instant;
@@ -148,7 +150,17 @@ enum Command {
         #[arg(long, default_value = "weak")]
         min_tier: String,
     },
-    /// Resolve usable SDRF sources for PRIDE accessions into a provenance-labelled local cache.
+    /// Detect layered SDRF templates from project metadata and repository file names.
+    SdrfDetectTemplates {
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long = "accession")]
+        accessions: Vec<String>,
+        #[arg(long)]
+        accessions_file: Option<PathBuf>,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Community-curated BigBio SDRFs are preferred over original repository SDRFs;
     /// header-only PRIDE API cache responses are never selected.
     SdrfResolve {
@@ -280,6 +292,12 @@ enum Command {
         /// Template passed to the upstream validator.
         #[arg(long, default_value = "single-cell")]
         external_validator_template: String,
+        /// SDRF template selection: `single-cell` keeps the single-cell column
+        /// set; `auto` detects the template set per accession (technology,
+        /// organism and experiment layers) and builds columns from it; a
+        /// comma-separated list (for example `ms-proteomics,human`) is used as given.
+        #[arg(long, default_value = "single-cell")]
+        templates: String,
         #[arg(long)]
         force: bool,
     },
@@ -419,6 +437,50 @@ async fn main() -> Result<()> {
             })?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
+        Command::SdrfDetectTemplates {
+            snapshot,
+            accessions,
+            accessions_file,
+            output,
+        } => {
+            let mut ids = accessions;
+            if let Some(path) = accessions_file {
+                ids.extend(
+                    std::fs::read_to_string(path)?
+                        .lines()
+                        .map(str::trim)
+                        .filter(|x| !x.is_empty())
+                        .map(String::from),
+                );
+            }
+            ids.sort();
+            ids.dedup();
+            let mut out = std::fs::File::create(output)?;
+            for accession in ids {
+                let project_path = snapshot.join("projects").join(format!("{accession}.json"));
+                let files_path = snapshot.join("files").join(format!("{accession}.json"));
+                let project: serde_json::Value =
+                    serde_json::from_str(&std::fs::read_to_string(project_path)?)?;
+                let files: serde_json::Value = if files_path.exists() {
+                    serde_json::from_str(&std::fs::read_to_string(files_path)?)?
+                } else {
+                    serde_json::Value::Null
+                };
+                let names = detection_file_strings(&files);
+                let d = detect_templates(&TemplateDetectionInput {
+                    project: &project,
+                    file_names: &names,
+                });
+                use std::io::Write;
+                writeln!(
+                    out,
+                    "{}",
+                    serde_json::to_string(
+                        &serde_json::json!({"accession":accession,"templates":d.templates,"evidence":d.evidence,"uncertain":d.uncertain})
+                    )?
+                )?;
+            }
+        }
         Command::SdrfResolve {
             accessions,
             accessions_file,
@@ -532,6 +594,7 @@ async fn main() -> Result<()> {
             max_validator_cycles,
             external_validator,
             external_validator_template,
+            templates,
             force,
         } => {
             log::info!(
@@ -572,6 +635,7 @@ async fn main() -> Result<()> {
                 max_validator_cycles,
                 external_validator,
                 external_validator_template,
+                templates,
                 force,
                 progress,
             })
