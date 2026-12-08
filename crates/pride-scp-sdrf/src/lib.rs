@@ -96,7 +96,7 @@ pub struct SdrfResolveSummary {
 }
 
 #[derive(Debug, Clone)]
-pub struct SdrfAcquireEvidenceOptions {
+pub(crate) struct SdrfAcquireEvidenceOptions {
     pub acquisition_plan: PathBuf,
     pub output_dir: PathBuf,
     pub api_base: String,
@@ -107,7 +107,7 @@ pub struct SdrfAcquireEvidenceOptions {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SdrfAcquireEvidenceSummary {
+pub(crate) struct SdrfAcquireEvidenceSummary {
     pub provider_version: String,
     pub tasks_requested: usize,
     pub depositor_sdrf_downloaded: usize,
@@ -235,7 +235,7 @@ struct SdrfAuditResultRow {
 }
 
 #[derive(Debug, Clone)]
-pub struct SdrfAnnotateOptions {
+pub(crate) struct SdrfAnnotateOptions {
     pub snapshot_dir: PathBuf,
     pub annotations_dir: PathBuf,
     pub publication_manifest: Option<PathBuf>,
@@ -275,7 +275,7 @@ pub struct SdrfAnnotateOptions {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SdrfAnnotateSummary {
+pub(crate) struct SdrfAnnotateSummary {
     pub generator_version: String,
     pub sdrf_spec_version: String,
     pub single_cell_template_version: String,
@@ -1841,7 +1841,7 @@ fn provider_artifact_identity(path: &Path) -> Result<(String, u64)> {
     Ok((sha256, bytes.len() as u64))
 }
 
-pub async fn acquire_sdrf_evidence(
+pub(crate) async fn acquire_sdrf_evidence(
     opts: SdrfAcquireEvidenceOptions,
 ) -> Result<SdrfAcquireEvidenceSummary> {
     fs::create_dir_all(&opts.output_dir)?;
@@ -17006,7 +17006,7 @@ pub fn audit_sdrf_sources(opts: SdrfAuditOptions) -> Result<SdrfAuditSummary> {
     Ok(summary)
 }
 
-pub async fn annotate_sdrf(opts: SdrfAnnotateOptions) -> Result<SdrfAnnotateSummary> {
+pub(crate) async fn annotate_sdrf(opts: SdrfAnnotateOptions) -> Result<SdrfAnnotateSummary> {
     let accessions = collect_accessions(&opts)?;
     if accessions.len() > 1 && !opts.manuscript_text_paths.is_empty() {
         bail!("--manuscript-text is accession-specific and may only be used when one accession is requested; use --publication-manifest for batch runs");

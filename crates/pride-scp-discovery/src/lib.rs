@@ -3,13 +3,12 @@ use pride_scp_core::{
     first_string_for_keys, flatten_json_strings, make_progress_bar, make_spinner,
     read_candidate_tsv, read_json, read_jsonl, semicolon_join, write_candidate_tsv, write_json,
     write_jsonl, CandidateAuditSummary, CandidateDiagnosticRecord, CandidateRecord,
-    DiscoveryConfig, DiscoverySummary, LaneHit, PythonBridgeSummary, RecallAuditRow, RecallSummary,
-    WeightedTerm,
+    DiscoveryConfig, DiscoverySummary, LaneHit, PythonBridgeSummary, WeightedTerm,
 };
 use rayon::prelude::*;
 use regex::Regex;
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -71,23 +70,6 @@ impl DiscoverySourceScope {
             Self::NativeMassive => "native-massive",
         }
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct CandidateAuditOptions {
-    pub candidates_jsonl: PathBuf,
-    pub config_path: PathBuf,
-    pub output_dir: PathBuf,
-    pub progress: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct RecallAuditOptions {
-    pub candidates_tsv: PathBuf,
-    pub benchmark_csv: PathBuf,
-    pub output_dir: PathBuf,
-    pub repository_filter: Option<String>,
-    pub progress: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -861,212 +843,6 @@ fn write_candidate_diagnostics_tsv(path: &Path, rows: &[CandidateDiagnosticRecor
     }
     writer.flush()?;
     Ok(())
-}
-
-pub fn candidate_audit(opts: CandidateAuditOptions) -> Result<CandidateAuditSummary> {
-    let started = Instant::now();
-    let cfg: DiscoveryConfig = read_json(&opts.config_path)?;
-    let mut candidates: Vec<CandidateRecord> = read_jsonl(&opts.candidates_jsonl)?;
-    candidates.sort_by(|a, b| a.accession.cmp(&b.accession));
-    log::info!(
-        "candidate audit start: candidates={} input={}",
-        candidates.len(),
-        opts.candidates_jsonl.display()
-    );
-    let progress = make_progress_bar(
-        candidates.len() as u64,
-        "classifying discovery evidence profiles",
-        opts.progress,
-    );
-    let mut rows = Vec::with_capacity(candidates.len());
-    for candidate in &candidates {
-        rows.push(categorize_candidate(candidate, &cfg));
-        progress.inc(1);
-    }
-    progress.finish_with_message("candidate evidence profiles complete");
-
-    std::fs::create_dir_all(&opts.output_dir)?;
-    write_candidate_diagnostics_tsv(&opts.output_dir.join("candidate_diagnostics.tsv"), &rows)?;
-    write_jsonl(&opts.output_dir.join("candidate_diagnostics.jsonl"), &rows)?;
-    let broad_only = rows
-        .iter()
-        .filter(|x| x.broad_only)
-        .cloned()
-        .collect::<Vec<_>>();
-    write_candidate_diagnostics_tsv(
-        &opts.output_dir.join("broad_only_candidates.tsv"),
-        &broad_only,
-    )?;
-    let summary = candidate_audit_summary(&rows);
-    write_json(
-        &opts.output_dir.join("candidate_audit_summary.json"),
-        &summary,
-    )?;
-    log::info!(
-        "candidate audit complete in {:.1}s: A={} B={} C={} D={} broad_only={}",
-        started.elapsed().as_secs_f64(),
-        summary.priority_a_specific,
-        summary.priority_b_method,
-        summary.priority_c_broad,
-        summary.priority_d_adjacent,
-        summary.broad_only_candidates,
-    );
-    Ok(summary)
-}
-
-fn truthy(value: &str) -> bool {
-    matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "yes" | "true" | "1" | "y" | "positive" | "include" | "included"
-    )
-}
-
-pub fn recall_audit(opts: RecallAuditOptions) -> Result<RecallSummary> {
-    let started = Instant::now();
-    log::info!(
-        "recall audit start: candidates={} benchmark={}",
-        opts.candidates_tsv.display(),
-        opts.benchmark_csv.display()
-    );
-    let candidates = read_candidate_tsv(&opts.candidates_tsv)?;
-    let candidate_map: HashMap<String, CandidateRecord> = candidates
-        .into_iter()
-        .map(|row| (row.accession.to_ascii_uppercase(), row))
-        .collect();
-
-    let mut reader = csv::Reader::from_path(&opts.benchmark_csv)?;
-    let headers = reader.headers()?.clone();
-    let accession_col = headers
-        .iter()
-        .position(|x| x == "pxd_accession")
-        .or_else(|| headers.iter().position(|x| x == "accession"))
-        .ok_or_else(|| anyhow!("benchmark needs pxd_accession or accession column"))?;
-    let positive_col = headers
-        .iter()
-        .position(|x| x == "contains_true_single_cell_ms")
-        .or_else(|| headers.iter().position(|x| x == "expected_positive"))
-        .or_else(|| headers.iter().position(|x| x == "reference_decision"));
-    let repository_col = headers.iter().position(|x| x == "hosting_repository");
-    if opts.repository_filter.is_some() && repository_col.is_none() {
-        return Err(anyhow!(
-            "--repository-filter requires hosting_repository in the benchmark"
-        ));
-    }
-    let label_col = headers
-        .iter()
-        .position(|x| x == "dataset_title")
-        .or_else(|| headers.iter().position(|x| x == "benchmark_label"));
-
-    let records = reader
-        .records()
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    let progress = make_progress_bar(
-        records.len() as u64,
-        "checking known-positive recovery",
-        opts.progress,
-    );
-    let mut rows = Vec::new();
-    for record in records {
-        progress.inc(1);
-        if let (Some(filter), Some(index)) = (&opts.repository_filter, repository_col) {
-            let repository = record.get(index).unwrap_or_default().trim();
-            if !repository.eq_ignore_ascii_case(filter.trim()) {
-                continue;
-            }
-        }
-        if let Some(index) = positive_col {
-            if !truthy(record.get(index).unwrap_or_default()) {
-                continue;
-            }
-        }
-        let accession = record
-            .get(accession_col)
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_uppercase();
-        if accession.is_empty() {
-            continue;
-        }
-        let candidate = candidate_map.get(&accession);
-        rows.push(RecallAuditRow {
-            accession: accession.clone(),
-            expected_positive: true,
-            recovered: candidate.is_some(),
-            candidate_score: candidate.map(|x| x.score),
-            candidate_tier: candidate.map(|x| x.tier.clone()).unwrap_or_default(),
-            positive_lanes: candidate
-                .map(|x| semicolon_join(&x.positive_lanes))
-                .unwrap_or_default(),
-            benchmark_label: label_col
-                .and_then(|index| record.get(index))
-                .unwrap_or_default()
-                .to_string(),
-        });
-    }
-    progress.finish_with_message("known-positive recall scan complete");
-    rows.sort_by(|a, b| a.accession.cmp(&b.accession));
-
-    std::fs::create_dir_all(&opts.output_dir)?;
-    let mut writer = csv::WriterBuilder::new()
-        .delimiter(b'\t')
-        .from_path(opts.output_dir.join("recall_audit.tsv"))?;
-    writer.serialize((
-        "accession",
-        "expected_positive",
-        "recovered",
-        "candidate_score",
-        "candidate_tier",
-        "positive_lanes",
-        "benchmark_label",
-    ))?;
-    for row in &rows {
-        writer.serialize(row)?;
-    }
-    writer.flush()?;
-
-    let missed = rows
-        .iter()
-        .filter(|x| !x.recovered)
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut missed_writer = csv::WriterBuilder::new()
-        .delimiter(b'\t')
-        .from_path(opts.output_dir.join("missed_known_positives.tsv"))?;
-    missed_writer.serialize((
-        "accession",
-        "expected_positive",
-        "recovered",
-        "candidate_score",
-        "candidate_tier",
-        "positive_lanes",
-        "benchmark_label",
-    ))?;
-    for row in &missed {
-        missed_writer.serialize(row)?;
-    }
-    missed_writer.flush()?;
-
-    let expected = rows.len();
-    let recovered = rows.iter().filter(|x| x.recovered).count();
-    let summary = RecallSummary {
-        expected_positives: expected,
-        recovered_positives: recovered,
-        missed_positives: expected.saturating_sub(recovered),
-        recall: if expected > 0 {
-            recovered as f64 / expected as f64
-        } else {
-            0.0
-        },
-    };
-    write_json(&opts.output_dir.join("recall_summary.json"), &summary)?;
-    log::info!(
-        "recall audit complete in {:.1}s: recovered={}/{} ({:.2}%)",
-        started.elapsed().as_secs_f64(),
-        summary.recovered_positives,
-        summary.expected_positives,
-        summary.recall * 100.0
-    );
-    Ok(summary)
 }
 
 fn tier_rank(tier: &str) -> i32 {
