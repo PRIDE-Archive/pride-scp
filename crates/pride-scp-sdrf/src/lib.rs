@@ -4437,6 +4437,7 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
             .is_match(&hay)
         || hay.contains("pgh_")
         || hay.contains("pgy")
+        || Regex::new(r"\dngh_\d+ngy").expect("static ng mix regex").is_match(&hay)
         || hay.contains("evo96")
         || hay.contains("armadillo")
     {
@@ -12632,10 +12633,23 @@ fn draft_rows_with_explicit_mappings(
             .iter()
             .map(|m| m.raw_file.trim().to_ascii_lowercase())
             .collect::<BTreeSet<_>>();
+        let mapped_stems = mapped
+            .iter()
+            .map(|name| safe_identifier_from_file(name).to_ascii_lowercase())
+            .collect::<BTreeSet<_>>();
+        let open_format = |name: &str| {
+            let low = name.to_ascii_lowercase();
+            [".mzml", ".mzxml", ".mgf"].iter().any(|ext| low.ends_with(ext))
+        };
         let remainder = evidence
             .raw_files
             .iter()
             .filter(|f| !mapped.contains(&f.file_name.trim().to_ascii_lowercase()))
+            // A converted twin of a mapped vendor file is the same acquisition.
+            .filter(|f| {
+                !(open_format(&f.file_name)
+                    && mapped_stems.contains(&safe_identifier_from_file(f.file_name.trim()).to_ascii_lowercase()))
+            })
             .cloned()
             .collect::<Vec<_>>();
         if remainder.is_empty() || !evidence.existing_sdrf_path.is_empty() {
@@ -16604,6 +16618,18 @@ mod tests {
                     file_uri: "ftp://example/2018-08-27_SC02.RAW".into(),
                     category: "RAW".into(),
                 },
+                // Converted twin of a mapped vendor file: no extra row.
+                RawFile {
+                    file_name: "2018-08-27_SC02.mzML".into(),
+                    file_uri: "ftp://example/2018-08-27_SC02.mzML".into(),
+                    category: "RAW".into(),
+                },
+                // Unmapped conversion without a vendor twin is kept.
+                RawFile {
+                    file_name: "2018-09-01_SC09.mzML".into(),
+                    file_uri: "ftp://example/2018-09-01_SC09.mzML".into(),
+                    category: "RAW".into(),
+                },
             ],
             study_design: StudyDesignScaffold::default(),
             metadata_scaffold: DeterministicMetadataScaffold::default(),
@@ -16671,6 +16697,13 @@ mod tests {
             "dopaminergic neuron"
         );
         assert_eq!(rows[2][at(SC_ISOLATION_METHOD)], "manual picking");
+        let files = rows
+            .iter()
+            .map(|r| r[at("comment[data file]")].as_str())
+            .collect::<Vec<_>>();
+        assert!(!files.contains(&"2018-08-27_SC02.mzML"), "{files:?}");
+        assert!(files.contains(&"2018-09-01_SC09.mzML"), "{files:?}");
+        let rows = rows[..3].to_vec();
         let issues = validate_draft(&headers, &rows, &evidence);
         assert!(issues.iter().all(|x| x.level != "error"), "{issues:?}");
         let _ = fs::remove_dir_all(root);
