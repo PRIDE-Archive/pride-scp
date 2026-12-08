@@ -9609,6 +9609,39 @@ fn ontology_term_field_prose(field: &str, lower: &str) -> bool {
     {
         return false;
     }
+    if field == "cleavage_agent_details"
+        && ![
+            "trypsin",
+            "lys-c",
+            "lysc",
+            "lys c",
+            "lys-n",
+            "chymotrypsin",
+            "glu-c",
+            "gluc",
+            "asp-n",
+            "aspn",
+            "arg-c",
+            "pepsin",
+            "proteinase",
+            "elastase",
+            "thermolysin",
+            "cnbr",
+            "formic acid",
+            "no cleavage",
+            "unspecific",
+            "non-specific",
+            "nonspecific",
+            "top-down",
+            "not applicable",
+        ]
+        .iter()
+        .any(|enzyme| lower.contains(enzyme))
+    {
+        // A cleavage-agent value must name an agent; a description of the
+        // material ("Lyophilized HeLa protein digest standard") does not.
+        return true;
+    }
     let words = lower.split_whitespace().count();
     let verb = [
         " is ",
@@ -25732,6 +25765,14 @@ mod v18_generalization_tests {
             "hela (used as a digest standard); sorted single cells (primary samples)"
         ));
         assert!(!ontology_term_field_prose("cell_type", "hela"));
+        assert!(ontology_term_field_prose(
+            "cleavage_agent_details",
+            "lyophilized hela protein digest standard (pre-digested peptides)"
+        ));
+        assert!(!ontology_term_field_prose(
+            "cleavage_agent_details",
+            "lys-c"
+        ));
         assert!(!ontology_term_field_prose(
             "cleavage_agent_details",
             "trypsin with up to two missed cleavages"
