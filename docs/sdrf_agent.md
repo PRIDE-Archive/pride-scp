@@ -116,3 +116,8 @@ The container build is described in [`github_container_registry.md`](github_cont
   controls, multi-cell wells) to a finished file without model calls.
 - `scripts/merge_best_sdrf_runs.py --output DIR RUN1 RUN2 ...` keeps, per
   accession, the run output with the fewest validator errors.
+- `tools/score_sdrf_reference.py --reference REF.tsv [REF2.tsv ...] --candidate OUT.tsv`
+  scores a generated file against curated reference files: row coverage, and
+  per-column agreement after normalization (case, key=value order, ftp/https).
+  Free identifiers (source name, assay name, individual, biological replicate)
+  are scored by grouping agreement.
