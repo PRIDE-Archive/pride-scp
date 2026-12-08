@@ -9,6 +9,11 @@ TSV that the SDRF generator loads from ``<annotations-dir>/<PXD>/``:
 
     accession, data_file, field, value, source_file, source_sheet, source_row
 
+Run-group tables (a "Raw file tags" column naming date/name tags plus a
+"Sample type" description) give the organism for every inventory file that
+carries one of the tags as a delimited name token, when the description names
+exactly one organism; mixtures (HYE, "HeLa+Yeast") give "not applicable".
+
 Only columns whose header names a supported SDRF field are exported:
 organism/species, label (a channel set such as ``dimethyl_0_4_8``), scan mode
 (acquisition), instrument and target (the target-channel material). Values
@@ -42,6 +47,17 @@ FIELD_HEADERS = {
     "proteomics_data_acquisition_method": re.compile(r"(?i)^\s*(scan mode|acquisition( mode| method)?)\s*$"),
     "instrument": re.compile(r"(?i)^\s*instrument\s*$"),
     "target_sample": re.compile(r"(?i)^\s*target\s*$"),
+}
+# Run-group tables: one row per experiment, naming the RAW-file tags (dates or
+# name fragments) that belong to it and describing the sample in free text.
+TAG_HEADER = re.compile(r"(?i)^\s*(raw ?)?file ?(name ?)?tags?\s*$")
+DESCRIPTION_HEADER = re.compile(r"(?i)^\s*sample( ?type| ?description)?\s*$")
+MIXTURE = re.compile(r"(?i)\bhye\b|triple proteome|two[- ]proteome|double proteome|\w\s*\+\s*\w")
+DESCRIPTION_TAXA = {
+    "Mus musculus": re.compile(r"(?i)\b(mouse|murine|mus musculus)\b"),
+    "Homo sapiens": re.compile(r"(?i)\b(human|homo sapiens|hela|hek ?293\w*)\b"),
+    "Saccharomyces cerevisiae": re.compile(r"(?i)\b(yeast|saccharomyces)\b"),
+    "Escherichia coli": re.compile(r"(?i)\b(e\. ?coli|escherichia)\b"),
 }
 RANGE_HEADER = re.compile(r"(?i)^\s*raw file name replicates\b.*$")
 ARCHIVE_HEADER = re.compile(r"(?i)^\s*file raw\s*$")
@@ -145,6 +161,50 @@ def inventory(files_json: Path) -> dict[str, str]:
     return {str(i.get("fileName", "")).strip().lower(): str(i.get("fileName", "")).strip() for i in items if i.get("fileName")}
 
 
+def description_organism(description: str) -> str | None:
+    """Organism stated by a run-group description; mixtures are not one taxon."""
+    if MIXTURE.search(description):
+        return "not applicable"
+    taxa = [taxon for taxon, rx in DESCRIPTION_TAXA.items() if rx.search(description)]
+    return taxa[0] if len(taxa) == 1 else None
+
+
+def tag_tokens(cell: str) -> list[str]:
+    """File tags from a cell such as '20221126 (40 cells & sc), 20221129 (sc)'."""
+    cell = re.sub(r"\([^)]*\)", " ", cell)
+    tokens = re.split(r"[,;/&]|\band\b|\s+", cell)
+    return [t.strip() for t in tokens if len(t.strip()) >= 4 and re.search(r"\d", t)]
+
+
+def tag_table_values(
+    rows: list[list[str]], known: dict[str, str], prov_base: dict[str, str]
+) -> dict[tuple[str, str], dict[str, dict[str, str]]]:
+    values: dict[tuple[str, str], dict[str, dict[str, str]]] = {}
+    header_row = next(
+        (i for i, r in enumerate(rows[:20])
+         if any(TAG_HEADER.match(c) for c in r) and any(DESCRIPTION_HEADER.match(c) for c in r)),
+        None,
+    )
+    if header_row is None:
+        return values
+    header = rows[header_row]
+    tag_col = next(i for i, c in enumerate(header) if TAG_HEADER.match(c))
+    desc_col = next(i for i, c in enumerate(header) if DESCRIPTION_HEADER.match(c))
+    for offset, row in enumerate(rows[header_row + 1:], start=header_row + 2):
+        if max(tag_col, desc_col) >= len(row):
+            continue
+        organism = description_organism(row[desc_col])
+        if not organism:
+            continue
+        for token in tag_tokens(row[tag_col]):
+            bounded = re.compile(rf"(?i)(?:^|[_\-.\s]){re.escape(token)}(?:[_\-.\s]|$)")
+            for data_file in known.values():
+                if bounded.search(data_file):
+                    prov = {**prov_base, "source_row": str(offset)}
+                    values.setdefault((data_file, "organism"), {}).setdefault(organism, prov)
+    return values
+
+
 def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple[list[dict[str, str]], list[str]]:
     """Per-file values for inventory files plus range rows for abbreviated series.
 
@@ -158,6 +218,10 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
         for sheet, rows in tables_for(source):
             header_row = next((i for i, r in enumerate(rows[:20]) if any(FILE_HEADER.match(c) for c in r)), None)
             if header_row is None:
+                base = {"source_file": source.name, "source_sheet": sheet}
+                for key, by_value in tag_table_values(rows, known, base).items():
+                    for value, prov in by_value.items():
+                        values.setdefault(key, {}).setdefault(value, prov)
                 continue
             header = rows[header_row]
             file_col = next(i for i, c in enumerate(header) if FILE_HEADER.match(c))

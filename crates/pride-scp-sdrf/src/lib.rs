@@ -2803,6 +2803,106 @@ fn publication_paths_for_accession(manifest: &Path, accession: &str) -> Result<V
     Ok(out.into_iter().collect())
 }
 
+/// Genera whose binomial in a reference title identifies the studied organism.
+const REFERENCE_TITLE_GENERA: &[&str] = &[
+    "Arabidopsis", "Saccharomyces", "Schizosaccharomyces", "Escherichia", "Mus", "Rattus",
+    "Danio", "Drosophila", "Caenorhabditis", "Xenopus", "Oryza", "Zea", "Nicotiana",
+    "Solanum", "Triticum", "Hordeum", "Medicago", "Glycine", "Chlamydomonas", "Physcomitrium",
+    "Plasmodium", "Toxoplasma", "Trypanosoma", "Leishmania", "Mycobacterium", "Bacillus",
+    "Staphylococcus", "Streptococcus", "Pseudomonas", "Salmonella", "Candida", "Bos", "Sus",
+    "Gallus", "Homo",
+];
+
+/// DOIs of PRIDE-linked references that cannot describe this project: the
+/// reference names a species (binomial of a known genus) that the project
+/// does not declare, and shares almost no title vocabulary with the project.
+/// Such a link is a repository error (for example a plant paper attached to
+/// a human single-cell dataset); its text must not feed the annotation.
+pub(crate) fn misattached_reference_dois(project: &Value) -> BTreeSet<String> {
+    let declared = project
+        .get("organisms")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|o| o.get("name").and_then(Value::as_str))
+                .map(|n| n.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if declared.is_empty() {
+        return BTreeSet::new();
+    }
+    let project_title = project.get("title").and_then(Value::as_str).unwrap_or("");
+    let binomial = Regex::new(&format!(
+        r"\b({})\s+[a-z]{{3,}}\b",
+        REFERENCE_TITLE_GENERA.join("|")
+    ))
+    .expect("static reference binomial regex");
+    let mut out = BTreeSet::new();
+    for reference in project
+        .get("references")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let doi = reference
+            .get("doi")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let line = reference
+            .get("referenceLine")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if doi.is_empty() || line.is_empty() {
+            continue;
+        }
+        let genera = binomial
+            .captures_iter(line)
+            .filter_map(|c| c.get(1).map(|m| m.as_str().to_ascii_lowercase()))
+            .collect::<BTreeSet<_>>();
+        let conflicting = !genera.is_empty()
+            && genera
+                .iter()
+                .all(|g| !declared.iter().any(|d| d.split_whitespace().next() == Some(g)));
+        if conflicting && crate::design_discovery::title_overlap(project_title, line) < 0.25 {
+            out.insert(doi);
+        }
+    }
+    out
+}
+
+/// A publication path tied to a misattached reference: the DOI slug is in the
+/// path, or the path is a discovered full text whose sibling discovery record
+/// accepted that DOI.
+fn path_is_misattached_publication(path: &Path, dois: &BTreeSet<String>) -> bool {
+    if dois.is_empty() {
+        return false;
+    }
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    if dois.iter().any(|d| lower.contains(&d.replace('/', "_"))) {
+        return true;
+    }
+    let Some(record) = path
+        .parent()
+        .map(|dir| dir.join("discovery.json"))
+        .filter(|p| p.is_file())
+        .and_then(|p| load_json(&p).ok())
+    else {
+        return false;
+    };
+    record
+        .get("publications")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|p| p.get("accepted").and_then(Value::as_bool) == Some(true))
+        .filter_map(|p| p.get("doi").and_then(Value::as_str))
+        .any(|d| dois.contains(&d.trim().to_ascii_lowercase()))
+}
+
 fn publication_path_priority(path: &Path) -> u8 {
     let name = path
         .file_name()
@@ -5863,6 +5963,14 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
             .filter(|p| p.is_file())
             .cloned(),
     );
+    let misattached = misattached_reference_dois(&project);
+    if !misattached.is_empty() {
+        log::info!(
+            "{accession} ignoring misattached PRIDE reference(s) {:?}: title names an undeclared species",
+            misattached
+        );
+    }
+    manuscript_paths.retain(|p| !path_is_misattached_publication(p, &misattached));
     manuscript_paths.sort_by_key(|path| (publication_path_priority(path), path.clone()));
     manuscript_paths.dedup();
 
@@ -5924,6 +6032,7 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
     let mut annotation_sources = Vec::new();
     for path in annotation_evidence_text_paths(&opts.annotations_dir, accession)?
         .into_iter()
+        .filter(|p| !path_is_misattached_publication(p, &misattached))
         .take(16)
     {
         if evidence.len() >= pre_manuscript_max_items {
@@ -5952,6 +6061,9 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
     for path in annotation_json_paths(&opts.annotations_dir, accession)? {
         if evidence.len() >= pre_manuscript_max_items {
             break;
+        }
+        if path_is_misattached_publication(&path, &misattached) {
+            continue;
         }
         let Ok(value) = load_json(&path) else {
             continue;
@@ -10501,11 +10613,111 @@ fn apply_evidence_backed_biological_replicate(
     rows: &mut [Vec<String>],
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
-    let mut issues = apply_non_cell_material_identifiers(headers, rows);
+    let mut issues = apply_digest_standard_material_rows(headers, rows, evidence);
+    issues.extend(apply_non_cell_material_identifiers(headers, rows));
     issues.extend(apply_late_row_isolation(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(headers, rows, evidence));
     issues
+}
+
+/// Cell line of the one commercial digest standard the PRIDE protocol names
+/// as sample material ("A lyophilized HeLa protein digest standard was used
+/// to prepare ... samples"), provided no evidence describes that line as
+/// living cells ("HeLa cells"), which would make the material ambiguous.
+fn project_digest_standard_line(evidence: &DatasetEvidence) -> Option<(String, String)> {
+    let re = Regex::new(
+        r"(?i)\b([a-z][a-z0-9-]{2,})\s+(?:protein\s+|peptide\s+|tryptic\s+)?digest\s+standards?\b[^.]{0,80}\b(?:used|prepare|labell?ed|analy[sz]ed|diluted)",
+    )
+    .expect("static digest standard regex");
+    let mut lines = BTreeMap::<String, String>::new();
+    for item in evidence.evidence.iter().filter(|i| i.source_kind == "pride_project") {
+        for cap in re.captures_iter(&item.text) {
+            let line = cap[1].to_string();
+            if ["protein", "peptide", "lyophilized", "commercial", "pierce", "the", "a"]
+                .contains(&line.to_ascii_lowercase().as_str())
+            {
+                continue;
+            }
+            lines.entry(line.to_ascii_lowercase()).or_insert_with(|| item.id.clone());
+        }
+    }
+    if lines.len() != 1 {
+        return None;
+    }
+    let (line, reference) = lines.into_iter().next()?;
+    let living = Regex::new(&format!(r"(?i)\b{}\s+cells?\b", regex::escape(&line)))
+        .expect("living cell regex");
+    if evidence.evidence.iter().any(|i| living.is_match(&i.text)) {
+        return None;
+    }
+    Some((line, reference))
+}
+
+/// Rows acquired from a commercial cell-line digest standard contain no
+/// cell. When the project protocol names exactly one such standard as its
+/// sample material and a run name carries that cell-line token, unresolved
+/// single-cell fields on the row become control values: sample type "bulk
+/// control", no cell identifier, cells per well or isolation, and one
+/// biological source (biological replicate 1).
+fn apply_digest_standard_material_rows(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let (Some(type_idx), Some(cell_idx), Some(file_idx)) = (
+        header_first_index(headers, SC_SAMPLE_TYPE),
+        header_first_index(headers, SC_CELL_IDENTIFIER),
+        header_first_index(headers, "comment[data file]"),
+    ) else {
+        return Vec::new();
+    };
+    let Some((line, reference)) = project_digest_standard_line(evidence) else {
+        return Vec::new();
+    };
+    let token = Regex::new(&format!(r"(?i)(?:^|[_\-.\s]){}(?:[_\-.\s]|$)", regex::escape(&line)))
+        .expect("digest line token regex");
+    let not_applicable = [
+        Some(cell_idx),
+        header_first_index(headers, "characteristics[cells per well]"),
+        header_first_index(headers, SC_ISOLATION_METHOD),
+    ];
+    let replicate_idx = header_first_index(headers, "characteristics[biological replicate]");
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        if !row.get(file_idx).is_some_and(|f| token.is_match(f))
+            || !row.get(type_idx).is_some_and(|v| is_missing_cell_value(v))
+            || !row.get(cell_idx).is_some_and(|v| is_missing_cell_value(v))
+        {
+            continue;
+        }
+        row[type_idx] = "bulk control".into();
+        for j in not_applicable.into_iter().flatten() {
+            if row.get(j).is_some_and(|v| is_missing_cell_value(v)) {
+                row[j] = "not applicable".into();
+            }
+        }
+        if let Some(j) = replicate_idx {
+            if row.get(j).is_some_and(|v| {
+                is_missing_cell_value(v) || v.trim().eq_ignore_ascii_case("not applicable")
+            }) {
+                row[j] = "1".into();
+            }
+        }
+        applied += 1;
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "digest_standard_material_rows".into(),
+        row: 0,
+        column: SC_SAMPLE_TYPE.into(),
+        message: format!(
+            "{applied} row(s) acquired from the {line} digest standard named in {reference} set to bulk control with non-cell identifiers"
+        ),
+    }]
 }
 
 /// Fill unresolved single-cell isolation values at row level.
@@ -10577,6 +10789,40 @@ fn apply_late_row_isolation(
     issues
 }
 
+/// Taxon of a repository archive named after one sub-dataset, from the
+/// search-database statement for that dataset ("the Mouse UniProt database
+/// ... was used for the RAW264.7 dataset" for `RAW.zip`). The archive stem
+/// must prefix exactly one such dataset name; multi-species databases and
+/// statements covering several datasets give nothing.
+fn archive_dataset_taxon(archive: &str, evidence_text: &str) -> Option<String> {
+    let alnum = |s: &str| {
+        s.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    let stem = alnum(archive.split('.').next().unwrap_or(""));
+    if stem.len() < 3 {
+        return None;
+    }
+    let re = Regex::new(
+        r"\b(human|mouse|murine|rat|yeast|zebrafish)\s+uniprot\s+(?:protein\s+)?database[^.;]{0,120}?\bfor\s+the\s+([a-z0-9][a-z0-9.\- ]{1,30}?)\s+dataset\b",
+    )
+    .expect("static dataset database regex");
+    let taxa = re
+        .captures_iter(evidence_text)
+        .filter(|c| alnum(&c[2]).starts_with(&stem))
+        .map(|c| match &c[1] {
+            "human" => "Homo sapiens",
+            "mouse" | "murine" => "Mus musculus",
+            "rat" => "Rattus norvegicus",
+            "yeast" => "Saccharomyces cerevisiae",
+            _ => "Danio rerio",
+        })
+        .collect::<BTreeSet<_>>();
+    (taxa.len() == 1).then(|| taxa.into_iter().next().unwrap().to_string())
+}
+
 /// Fill an unresolved row organism from the row's own identity (data file,
 /// source name, containing archive) only when that taxon is also one of the
 /// organisms the depositor declared for the project: two independent sources
@@ -10636,6 +10882,7 @@ fn apply_declared_taxon_row_identity(
             None if !archive.is_empty() && !archive.eq_ignore_ascii_case(&file) => {
                 row_scoped_organism_from_identity(&archive, "")
                     .filter(|t| t != "not applicable")
+                    .or_else(|| archive_dataset_taxon(&archive, &evidence_text))
             }
             None => None,
         };
@@ -23778,6 +24025,78 @@ mod v18_generalization_tests {
         assert!(blastomere_row_taxon("run_V11_1.d", text).is_none());
         assert!(blastomere_row_taxon("E2D11.d", "d11 cells").is_none());
         assert!(blastomere_row_taxon("HeLa_200pg.d", text).is_none());
+    }
+
+    #[test]
+    fn archive_dataset_taxon_uses_single_species_database_statement() {
+        let text = "searched with a human uniprot database downloaded in december 2024 for both hela standard and single-cell dataset; human, yeast, and e. coli uniprot protein databases were combined into a single search database for the hye dataset; and the mouse uniprot database downloaded in march 2026 was used for the raw264.7 dataset.";
+        assert_eq!(archive_dataset_taxon("RAW.zip", text).as_deref(), Some("Mus musculus"));
+        assert!(archive_dataset_taxon("HYE.zip", text).is_none());
+        assert!(archive_dataset_taxon("HelaSC.zip", text).is_none());
+        assert!(archive_dataset_taxon("RA.zip", text).is_none());
+    }
+
+    #[test]
+    fn digest_standard_rows_become_bulk_controls_only_without_living_cells() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.evidence = vec![EvidenceItem {
+            id: "E1".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:sampleProcessingProtocol".into(),
+            text: "A lyophilized HeLa protein digest standard was used to prepare TMTpro-labeled samples for testing the method.".into(),
+        }];
+        let headers = [
+            SC_SAMPLE_TYPE,
+            SC_CELL_IDENTIFIER,
+            "characteristics[cells per well]",
+            "characteristics[biological replicate]",
+            "comment[data file]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let row = |file: &str| {
+            vec![
+                "not available".to_string(),
+                "not available".into(),
+                "not available".into(),
+                "not applicable".into(),
+                file.into(),
+            ]
+        };
+        let mut rows = vec![row("HeLa_100pgC_DDA_IO8_001.raw"), row("Jurkat_scTMT_Set01.raw")];
+        assert_eq!(apply_digest_standard_material_rows(&headers, &mut rows, &evidence).len(), 1);
+        assert_eq!(rows[0][..4], ["bulk control", "not applicable", "not applicable", "1"]);
+        assert_eq!(rows[1][0], "not available");
+
+        evidence.evidence.push(EvidenceItem {
+            id: "E2".into(),
+            source_kind: "manuscript".into(),
+            source_label: "m".into(),
+            text: "HeLa cells were sorted into 384-well plates.".into(),
+        });
+        let mut rows = vec![row("HeLa_100pgC_DDA_IO8_001.raw")];
+        assert!(apply_digest_standard_material_rows(&headers, &mut rows, &evidence).is_empty());
+    }
+
+    #[test]
+    fn misattached_reference_requires_undeclared_species_and_unrelated_title() {
+        let project = serde_json::json!({
+            "title": "Multiplexed quantitation of post-translational modified peptides in single cells",
+            "organisms": [{"name": "Homo sapiens (human)"}],
+            "references": [
+                {"doi": "10.1007/s00425-025-04891-y", "referenceLine": "van Dieren A. With or without a Ca signal?: oxidative stress in Arabidopsis thaliana. Planta. 2025"},
+                {"doi": "10.1/ok", "referenceLine": "Mun DG. Multiplexed quantitation of modified peptides in single cells. J Proteome Res. 2026"},
+                {"doi": "10.1/human", "referenceLine": "X. Proteomics of Homo sapiens tissue. 2020"}
+            ]
+        });
+        let dois = misattached_reference_dois(&project);
+        assert_eq!(dois.into_iter().collect::<Vec<_>>(), vec!["10.1007/s00425-025-04891-y".to_string()]);
+        let set = misattached_reference_dois(&project);
+        assert!(path_is_misattached_publication(
+            Path::new("/a/PXD069039/PXD069039__pub1__doi_10.1007_s00425-025-04891-y.work/samples.evidence.txt"),
+            &set
+        ));
+        assert!(!path_is_misattached_publication(Path::new("/a/PXD069039/other.json"), &set));
     }
 
     #[test]

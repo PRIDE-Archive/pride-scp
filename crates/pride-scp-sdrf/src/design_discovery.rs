@@ -1186,6 +1186,7 @@ async fn recover_publications(
     record: &mut DiscoveryRecord,
 ) -> Option<String> {
     let (dois, pmids) = project_reference_ids(project);
+    let misattached = crate::misattached_reference_dois(project);
     let mut queries = vec![accession.to_string()];
     queries.extend(dois.iter().map(|d| format!("DOI:\"{d}\"")));
     let mut candidates: BTreeMap<String, PublicationCandidate> = BTreeMap::new();
@@ -1227,6 +1228,11 @@ async fn recover_publications(
     for candidate in candidates.values_mut() {
         if candidate.pmcid.is_empty() {
             candidate.reason = "no open full text (no PMCID)".into();
+            continue;
+        }
+        if misattached.contains(&candidate.doi) {
+            candidate.reason =
+                "rejected: PRIDE reference names a species the project does not declare".into();
             continue;
         }
         if accepted_text.is_some() {
