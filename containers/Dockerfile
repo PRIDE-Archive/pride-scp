@@ -97,10 +97,10 @@ COPY --from=python-builder /tmp/python-build-info.txt /tmp/python-build-info.txt
 WORKDIR /opt/pride-scp
 COPY Cargo.toml Cargo.lock rust-toolchain.toml README.md LICENSE ./
 COPY config ./config
-COPY resources ./resources
 COPY docs ./docs
 COPY python ./python
 COPY scripts ./scripts
+COPY tools ./tools
 COPY containers/run_with_ollama.sh /usr/local/bin/pride-scp-with-ollama
 
 ENV PATH="/opt/pride-scp/venv/bin:/usr/local/bin:/usr/bin:/bin" \
@@ -140,9 +140,8 @@ RUN mkdir -p /opt/pride-scp /data /models /cache /results /scratch \
  && python -c 'import requests, pymupdf, pypdf, importlib.metadata as m; print("python runtime imports: OK; sdrf-pipelines=" + m.version("sdrf-pipelines") + "; pridepy=" + m.version("pridepy"))' \
  && pridepy --version \
  && python -c 'from pridepy.download.massive import MassiveProvider; assert MassiveProvider.matches("MSV000098940")' \
- && python /opt/pride-scp/scripts/download_massive_pridepy.py --help >/dev/null \
  && parse_sdrf --help >/dev/null \
- && python /opt/pride-scp/scripts/sdrf_bigbio_readiness.py --self-test \
+ && python /opt/pride-scp/scripts/prepare_hpc_semantic_inputs.py --self-test >/dev/null \
  && pride-scp --version
 
 LABEL org.opencontainers.image.title="PRIDE-SCP" \

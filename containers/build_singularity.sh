@@ -57,7 +57,7 @@ META="$SIF.meta.txt"
 echo "Running SIF smoke tests"
 "$CONTAINER_BIN" exec "$SIF" pride-scp --version
 "$CONTAINER_BIN" exec "$SIF" python -c 'import requests, pymupdf, pypdf; print("python imports: OK")'
-"$CONTAINER_BIN" exec "$SIF" python /opt/pride-scp/scripts/scp_kg_extract_semantic_claims.py --self-test
+"$CONTAINER_BIN" exec "$SIF" python /opt/pride-scp/scripts/prepare_hpc_semantic_inputs.py --self-test >/dev/null
 "$CONTAINER_BIN" exec "$SIF" ollama --version
 (
   cd "$SIF_DIR"

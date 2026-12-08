@@ -35,10 +35,6 @@ import requests
 # Defaults
 # ---------------------------------------------------------------------------
 
-DEFAULT_PDF_PATH = (
-    "/home/sing/Documents/datasets/PXD049412/paper/"
-    "main_s41592-024-02559-1.pdf"
-)
 DEFAULT_OLLAMA_URL = "http://localhost:11434/api/generate"
 DEFAULT_MODEL = "qwen2.5:3b"
 
@@ -5140,8 +5136,8 @@ def parse_args():
 
     parser.add_argument(
         "--pdf",
-        default=DEFAULT_PDF_PATH,
-        help=f"Publication PDF (default: {DEFAULT_PDF_PATH})",
+        required=True,
+        help="Publication PDF",
     )
 
     parser.add_argument(
