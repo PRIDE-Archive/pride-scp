@@ -10725,6 +10725,24 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
     h
 }
 
+/// Rerun the deterministic late row passes on a finished SDRF with the
+/// evidence bundle of the run that produced it, and write the result.
+/// Returns one line per pass that changed rows.
+pub fn rerun_sdrf_late_passes(sdrf: &Path, evidence: &Path, output: &Path) -> Result<Vec<String>> {
+    let (headers, mut rows) = read_existing_sdrf_table(sdrf)?;
+    let evidence: DatasetEvidence = serde_json::from_str(
+        &fs::read_to_string(evidence)
+            .with_context(|| format!("read evidence {}", evidence.display()))?,
+    )
+    .with_context(|| format!("parse evidence {}", evidence.display()))?;
+    let issues = apply_evidence_backed_biological_replicate(&headers, &mut rows, &evidence);
+    write_sdrf(output, &headers, &rows)?;
+    Ok(issues
+        .into_iter()
+        .map(|i| format!("{}\t{}\t{}", i.level, i.code, i.message))
+        .collect())
+}
+
 fn is_missing_cell_value(value: &str) -> bool {
     let v = value.trim();
     v.is_empty() || v.eq_ignore_ascii_case("not available")
@@ -10758,8 +10776,12 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_non_cell_material_identifiers(headers, rows));
     issues.extend(apply_late_row_isolation(headers, rows, evidence));
     issues.extend(apply_bulk_extract_rows(headers, rows, evidence));
+    issues.extend(apply_library_fraction_rows(headers, rows, evidence));
+    issues.extend(apply_bulk_named_rows(headers, rows));
+    issues.extend(apply_digest_amount_rows(headers, rows));
     issues.extend(apply_archive_tissue_identity(headers, rows, evidence));
     issues.extend(apply_tissue_region_rows(headers, rows, evidence));
+    issues.extend(apply_multicell_rows(headers, rows));
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
@@ -11010,6 +11032,295 @@ fn apply_bulk_extract_rows(
         message: format!(
             "{applied} run(s) measure protein extracts ({reference}) with no single-cell isolation method; set to pooled material"
         ),
+    }]
+}
+
+/// Tokens of a run name: the file name without its acquisition extension,
+/// split at underscores.
+fn run_name_tokens(file_name: &str) -> Vec<String> {
+    let name = file_name.trim();
+    let lower = name.to_ascii_lowercase();
+    let mut stem = name;
+    for ext in [".d.zip", ".raw", ".wiff2", ".wiff", ".mzml", ".mzxml", ".d", ".zip"] {
+        if lower.ends_with(ext) {
+            stem = &name[..name.len() - ext.len()];
+            break;
+        }
+    }
+    stem.split('_')
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Name of the archive that holds the run, from comment[file uri], when the
+/// URI does not point at the run itself.
+fn row_archive_name(row: &[String], uri_idx: Option<usize>, file_idx: usize) -> Option<String> {
+    let uri = row.get(uri_idx?)?.trim();
+    let name = uri.rsplit('/').next()?.trim();
+    (!name.is_empty() && name != row[file_idx].trim()).then(|| name.to_string())
+}
+
+fn row_role_is_defaulted_cell(value: &str) -> bool {
+    is_missing_cell_value(value) || value.trim().eq_ignore_ascii_case("single cell")
+}
+
+fn set_not_applicable(row: &mut [String], indices: &[Option<usize>]) {
+    for j in indices.iter().flatten() {
+        if let Some(cell) = row.get_mut(*j) {
+            *cell = "not applicable".into();
+        }
+    }
+}
+
+/// Spectral-library runs: the run name has a library token ("Lib", "LibTM",
+/// "Library", "Database") before a fraction token ("F3", "Fr10",
+/// "Fraction2"). These runs measure fractions of pooled material for a
+/// spectral library, not cells. Unless the row already has a non-cell role,
+/// it gets sample type "pooled"; no cell identifier, cells per well or
+/// isolation; the fraction number from the name; one source name per library
+/// (the run name without its date, fraction and well/run tail, with any
+/// replicate tail kept); and DDA when the run name or a library sentence in
+/// the evidence says DDA.
+fn apply_library_fraction_rows(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let (Some(type_idx), Some(file_idx)) = (
+        header_first_index(headers, SC_SAMPLE_TYPE),
+        header_first_index(headers, "comment[data file]"),
+    ) else {
+        return Vec::new();
+    };
+    let library = Regex::new(r"(?i)^(?:lib[a-z0-9]*|library|database)$").expect("library token");
+    let fraction = Regex::new(r"(?i)^(?:f|fr|frac|fraction)(\d{1,3})$").expect("fraction token");
+    let replicate = Regex::new(r"(?i)^(?:r|rep)\d+$").expect("replicate token");
+    let date = Regex::new(r"^\d{6,8}$").expect("date token");
+    let dda_sentence =
+        Regex::new(r"(?i)librar[^.]{0,160}\b(?:dda|data[- ]dependent)|\b(?:dda|data[- ]dependent)[^.]{0,160}librar")
+            .expect("dda library sentence");
+    let dda_ref = evidence
+        .evidence
+        .iter()
+        .find(|i| dda_sentence.is_match(&i.text))
+        .map(|i| i.id.clone());
+    let source_idx = header_first_index(headers, "source name");
+    let fraction_idx = header_first_index(headers, "comment[fraction identifier]");
+    let acquisition_idx = header_first_index(headers, "comment[proteomics data acquisition method]");
+    let cleared = [
+        header_first_index(headers, SC_CELL_IDENTIFIER),
+        header_first_index(headers, SC_CELLS_PER_WELL),
+        header_first_index(headers, SC_ISOLATION_METHOD),
+    ];
+    let (mut applied, mut dda) = (0usize, 0usize);
+    for row in rows.iter_mut() {
+        if !row.get(type_idx).is_some_and(|v| row_role_is_defaulted_cell(v)) {
+            continue;
+        }
+        let tokens = run_name_tokens(&row[file_idx]);
+        let Some((frac_pos, number)) = tokens.iter().enumerate().find_map(|(k, t)| {
+            fraction
+                .captures(t)
+                .and_then(|c| c[1].parse::<u32>().ok())
+                .map(|n| (k, n))
+        }) else {
+            continue;
+        };
+        if !tokens[..frac_pos].iter().any(|t| library.is_match(t)) {
+            continue;
+        }
+        row[type_idx] = "pooled".into();
+        set_not_applicable(row, &cleared);
+        if let Some(j) = fraction_idx {
+            row[j] = number.to_string();
+        }
+        if let Some(j) = source_idx {
+            let mut head = tokens[..frac_pos].to_vec();
+            while head.first().is_some_and(|t| date.is_match(t)) {
+                head.remove(0);
+            }
+            if head.last().is_some_and(|t| t.parse::<u32>().ok() == Some(number)) {
+                head.pop();
+            }
+            head.extend(tokens[frac_pos + 1..].iter().filter(|t| replicate.is_match(t)).cloned());
+            row[j] = head.join("_");
+        }
+        let named_dda = tokens.iter().any(|t| t.eq_ignore_ascii_case("dda"));
+        if let Some(j) = acquisition_idx.filter(|_| named_dda || dda_ref.is_some()) {
+            row[j] = "NT=data-dependent acquisition;AC=PRIDE:0000627".into();
+            dda += 1;
+        }
+        applied += 1;
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "library_fraction_rows".into(),
+        row: 0,
+        column: SC_SAMPLE_TYPE.into(),
+        message: format!(
+            "{applied} spectral-library fraction run(s) set to pooled with fraction numbers from the run name; {dda} set to DDA{}",
+            dda_ref.map(|r| format!(" (library acquisition in {r})")).unwrap_or_default()
+        ),
+    }]
+}
+
+/// Runs named as bulk material: the run name, or the name of the archive that
+/// holds it when that name has no single-cell token, has a "bulk" token. Such
+/// rows defaulted to single cell become "bulk control" with no cell
+/// identifier, cells per well or isolation.
+fn apply_bulk_named_rows(headers: &[String], rows: &mut [Vec<String>]) -> Vec<ValidationIssue> {
+    let (Some(type_idx), Some(file_idx)) = (
+        header_first_index(headers, SC_SAMPLE_TYPE),
+        header_first_index(headers, "comment[data file]"),
+    ) else {
+        return Vec::new();
+    };
+    let uri_idx = header_first_index(headers, "comment[file uri]");
+    let split = Regex::new(r"[_\-.\s]+").expect("name split");
+    let single = Regex::new(r"(?i)^(?:single|singlecell|singcell|sc|scp|cell|cells)$").expect("single token");
+    let cleared = [
+        header_first_index(headers, SC_CELL_IDENTIFIER),
+        header_first_index(headers, SC_CELLS_PER_WELL),
+        header_first_index(headers, SC_ISOLATION_METHOD),
+    ];
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        if !row.get(type_idx).is_some_and(|v| row_role_is_defaulted_cell(v)) {
+            continue;
+        }
+        let is_bulk = |name: &str| split.split(name).any(|t| t.eq_ignore_ascii_case("bulk"));
+        let run_bulk = run_name_tokens(&row[file_idx]).iter().any(|t| is_bulk(t));
+        let archive_bulk = row_archive_name(row, uri_idx, file_idx).is_some_and(|a| {
+            is_bulk(&a) && !split.split(&a).any(|t| single.is_match(t))
+        });
+        if !(run_bulk || archive_bulk) {
+            continue;
+        }
+        row[type_idx] = "bulk control".into();
+        set_not_applicable(row, &cleared);
+        applied += 1;
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "bulk_named_rows".into(),
+        row: 0,
+        column: SC_SAMPLE_TYPE.into(),
+        message: format!("{applied} run(s) named as bulk material set to bulk control"),
+    }]
+}
+
+/// Species of a commercial digest cell line named in a run or archive token.
+fn digest_line_species(line: &str) -> Option<&'static str> {
+    match line.to_ascii_lowercase().as_str() {
+        "hela" | "k562" | "hek" | "hek293" | "hek293t" => Some("Homo sapiens"),
+        "yeast" => Some("Saccharomyces cerevisiae"),
+        _ => None,
+    }
+}
+
+/// Runs of a cell-line digest at a stated mass: one name token joins a
+/// digest line and a pg/ng amount ("HeLa200pg", "200pgHeLa",
+/// "250pgHela.zip"), in the run name or in the name of its archive. This
+/// material holds no cell, so a row defaulted to single cell becomes "bulk
+/// control" with the organism of the line. Cell identity values copied from
+/// the study (cell identifier, cells per well, isolation, cell type,
+/// individual) become "not applicable".
+fn apply_digest_amount_rows(headers: &[String], rows: &mut [Vec<String>]) -> Vec<ValidationIssue> {
+    let (Some(type_idx), Some(file_idx)) = (
+        header_first_index(headers, SC_SAMPLE_TYPE),
+        header_first_index(headers, "comment[data file]"),
+    ) else {
+        return Vec::new();
+    };
+    let uri_idx = header_first_index(headers, "comment[file uri]");
+    let organism_idx = header_first_index(headers, "characteristics[organism]");
+    let split = Regex::new(r"[_\-\s]+").expect("name split");
+    let token = Regex::new(
+        r"(?i)^(?:(hela|k562|hek293t?|hek|yeast)\d+(?:\.\d+)?\s?[pn]g|\d+(?:\.\d+)?\s?[pn]g(hela|k562|hek293t?|hek|yeast))(?:\.[a-z0-9]+)*$",
+    )
+    .expect("digest amount token");
+    let cleared = [
+        header_first_index(headers, SC_CELL_IDENTIFIER),
+        header_first_index(headers, SC_CELLS_PER_WELL),
+        header_first_index(headers, SC_ISOLATION_METHOD),
+        header_first_index(headers, "characteristics[cell type]"),
+        header_first_index(headers, SC_INDIVIDUAL),
+    ];
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        if !row.get(type_idx).is_some_and(|v| row_role_is_defaulted_cell(v)) {
+            continue;
+        }
+        let mut names = vec![row[file_idx].clone()];
+        names.extend(row_archive_name(row, uri_idx, file_idx));
+        let species = names.iter().find_map(|name| {
+            split.split(name).find_map(|t| {
+                token.captures(t).and_then(|c| {
+                    c.get(1).or_else(|| c.get(2)).and_then(|m| digest_line_species(m.as_str()))
+                })
+            })
+        });
+        let Some(species) = species else { continue };
+        row[type_idx] = "bulk control".into();
+        set_not_applicable(row, &cleared);
+        if let Some(j) = organism_idx {
+            row[j] = species.into();
+        }
+        applied += 1;
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "digest_amount_rows".into(),
+        row: 0,
+        column: SC_SAMPLE_TYPE.into(),
+        message: format!("{applied} run(s) of a named cell-line digest amount set to bulk control"),
+    }]
+}
+
+/// A well with more than one cell is not a single-cell observation. Rows with
+/// a numeric cells-per-well value above 1 and a single-cell or unresolved
+/// sample type become "pooled" and lose the per-cell identifier; the count
+/// stays.
+fn apply_multicell_rows(headers: &[String], rows: &mut [Vec<String>]) -> Vec<ValidationIssue> {
+    let (Some(type_idx), Some(cells_idx)) = (
+        header_first_index(headers, SC_SAMPLE_TYPE),
+        header_first_index(headers, SC_CELLS_PER_WELL),
+    ) else {
+        return Vec::new();
+    };
+    let cell_idx = header_first_index(headers, SC_CELL_IDENTIFIER);
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        let many = row
+            .get(cells_idx)
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .is_some_and(|n| n > 1);
+        if !many || !row.get(type_idx).is_some_and(|v| row_role_is_defaulted_cell(v)) {
+            continue;
+        }
+        row[type_idx] = "pooled".into();
+        set_not_applicable(row, &[cell_idx]);
+        applied += 1;
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "multicell_rows_pooled".into(),
+        row: 0,
+        column: SC_SAMPLE_TYPE.into(),
+        message: format!("{applied} row(s) with more than one cell per well set to pooled"),
     }]
 }
 
@@ -25742,6 +26053,94 @@ mod v18_generalization_tests {
                 .map(String::as_str),
             Some("1")
         );
+    }
+
+    fn table(headers: &[&str], rows: &[&[&str]]) -> (Vec<String>, Vec<Vec<String>>) {
+        (
+            headers.iter().map(|h| h.to_string()).collect(),
+            rows.iter()
+                .map(|r| r.iter().map(|v| v.to_string()).collect())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn library_fraction_runs_become_pooled_fractions_of_one_source() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.evidence = vec![item(
+            "E1",
+            "pride_project",
+            "project:dataProcessingProtocol",
+            "Single fibers were measured in DIA-PASEF mode, while library fractions were measured using DDA-PASEF.",
+        )];
+        let (headers, mut rows) = table(
+            &[
+                "source name",
+                SC_SAMPLE_TYPE,
+                SC_CELL_IDENTIFIER,
+                SC_CELLS_PER_WELL,
+                "comment[data file]",
+                "comment[fraction identifier]",
+                "comment[proteomics data acquisition method]",
+            ],
+            &[
+                &["a", "single cell", "a", "1", "Database_HELA_1_2_Fraction2_R1.raw", "1", "DIA"],
+                &["b", "single cell", "b", "1", "20160823_QEp3_HuSec_LibTM_F10.raw", "1", "DIA"],
+                &["c", "single cell", "c", "1", "20220310_P8_DDA_Lib_Fr10_S2-B2_1_4871.d", "1", "DIA"],
+                &["d", "single cell", "d", "1", "Fiber_F10_S2-B2.d", "1", "DIA"],
+                &["e", "bulk control", "x", "1", "Lib_F2.raw", "1", "DIA"],
+            ],
+        );
+        let issues = apply_library_fraction_rows(&headers, &mut rows, &evidence);
+        assert_eq!(issues.len(), 1);
+        let dda = "NT=data-dependent acquisition;AC=PRIDE:0000627";
+        assert_eq!(
+            rows[0],
+            ["Database_HELA_1_R1", "pooled", "not applicable", "not applicable", "Database_HELA_1_2_Fraction2_R1.raw", "2", dda]
+        );
+        assert_eq!(rows[1][0], "QEp3_HuSec_LibTM");
+        assert_eq!(rows[1][5], "10");
+        assert_eq!(rows[2][0], "P8_DDA_Lib");
+        // No library token before the fraction-like well token.
+        assert_eq!(rows[3][1], "single cell");
+        // Explicit non-cell roles stay.
+        assert_eq!(rows[4][1], "bulk control");
+    }
+
+    #[test]
+    fn bulk_digest_and_multicell_rows_leave_single_cell() {
+        let (headers, mut rows) = table(
+            &[
+                SC_SAMPLE_TYPE,
+                SC_CELL_IDENTIFIER,
+                SC_CELLS_PER_WELL,
+                "characteristics[organism]",
+                "characteristics[cell type]",
+                "comment[data file]",
+                "comment[file uri]",
+            ],
+            &[
+                &["single cell", "c1", "1", "Homo sapiens", "fiber", "x_control_1.d", "ftp://x/raw_bulk_muscle_disease.zip"],
+                &["single cell", "c2", "1", "Mus musculus", "neuron", "m1_singcell10.d", "ftp://x/single_cell_tissue_bulk_raw.rar"],
+                &["single cell", "c3", "1", "Xenopus laevis", "blastomere", "BS01_HeLa200pg_rep1.d", "ftp://x/method_200pgHeLa.7z"],
+                &["single cell", "c4", "1", "Homo sapiens", "HeLa", "Hela_P1_SC_DIA250pg.raw", "ftp://x/HelaSC.zip"],
+                &["single cell", "c5", "40", "Homo sapiens", "HeLa", "run_40cells.raw", "ftp://x/run_40cells.raw"],
+                &["bulk control", "not applicable", "200", "Homo sapiens", "HeLa", "run.raw", "ftp://x/run.raw"],
+            ],
+        );
+        assert_eq!(apply_bulk_named_rows(&headers, &mut rows).len(), 1);
+        assert_eq!(apply_digest_amount_rows(&headers, &mut rows).len(), 1);
+        assert_eq!(apply_multicell_rows(&headers, &mut rows).len(), 1);
+        assert_eq!(rows[0][..3], ["bulk control", "not applicable", "not applicable"]);
+        assert_eq!(rows[1][0], "single cell");
+        assert_eq!(
+            rows[2][..5],
+            ["bulk control", "not applicable", "not applicable", "Homo sapiens", "not applicable"]
+        );
+        // "DIA250pg" is a method name without a cell line.
+        assert_eq!(rows[3][0], "single cell");
+        assert_eq!(rows[4][..3], ["pooled", "not applicable", "40"]);
+        assert_eq!(rows[5][0], "bulk control");
     }
 
     #[test]

@@ -13,6 +13,7 @@ use pride_scp_index::{
 };
 use pride_scp_sdrf::{
     acquire_sdrf_evidence, annotate_sdrf, audit_sdrf_sources, discover_sdrf_designs,
+    rerun_sdrf_late_passes,
     resolve_sdrf_sources, run_scientific_sdrf_agent, SdrfAcquireEvidenceOptions,
     SdrfAnnotateOptions, SdrfAuditOptions, SdrfDesignDiscoveryOptions, SdrfResolveOptions,
     SdrfScientificAgentOptions, DEFAULT_OLLAMA_URL as DEFAULT_SDRF_OLLAMA_URL,
@@ -381,6 +382,19 @@ enum Command {
         /// Re-download already materialized provider artifacts.
         #[arg(long)]
         force: bool,
+    },
+    /// Rerun the deterministic late row passes on a finished SDRF, using the
+    /// evidence bundle written by the run that produced it. No model calls.
+    SdrfLatePass {
+        /// Finished SDRF TSV.
+        #[arg(long)]
+        sdrf: PathBuf,
+        /// `<ACC>.evidence.json` from the scientific-agent output.
+        #[arg(long)]
+        evidence: PathBuf,
+        /// Output SDRF TSV.
+        #[arg(long)]
+        output: PathBuf,
     },
     /// Execute blocker-directed PRIDE evidence acquisition tasks from the SDRF harness.
     /// Community-annotated SDRFs are recorded separately and are never promoted to depositor evidence.
@@ -942,6 +956,15 @@ async fn main() -> Result<()> {
             })
             .await?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        Command::SdrfLatePass {
+            sdrf,
+            evidence,
+            output,
+        } => {
+            for message in rerun_sdrf_late_passes(&sdrf, &evidence, &output)? {
+                println!("{message}");
+            }
         }
         Command::SdrfAudit {
             accessions,
