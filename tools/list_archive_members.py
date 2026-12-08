@@ -26,11 +26,13 @@ from __future__ import annotations
 
 import argparse
 import csv
+import ftplib
 import json
 import re
 import struct
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -47,42 +49,98 @@ FIELDS = [
 ]
 
 
+class _RangeDone(Exception):
+    """Internal control flow for stopping FTP once the requested bytes arrive."""
+
+
 def http_url(url: str) -> str:
     # The PRIDE FTP host serves identical content over plain HTTP; HTTPS adds a
     # multi-second TLS handshake per range request, which dominates header walks.
     return re.sub(r"^(?:ftp|https)://ftp\.pride\.ebi\.ac\.uk/", "http://ftp.pride.ebi.ac.uk/", url)
 
 
-def fetch(url: str, start: int, length: int) -> bytes:
+def fetch_http(url: str, start: int, length: int, timeout: float, retries: int) -> bytes:
     err: Exception | None = None
-    for attempt in range(6):
+    for attempt in range(retries):
         try:
             req = urllib.request.Request(url, headers={"Range": f"bytes={start}-{start + length - 1}"})
-            with urllib.request.urlopen(req, timeout=180) as resp:
-                return resp.read()
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = resp.read(length + 1)
+                if resp.status != 206 or len(data) != length:
+                    raise RuntimeError(f"server did not honor range (status={resp.status}, bytes={len(data)})")
+                return data
         except Exception as exc:  # transient network failure
             err = exc
-            if url.startswith("http://") and attempt >= 1:
-                # The plain-HTTP frontend intermittently answers 503; HTTPS is slower but serves.
-                url = "https://" + url[len("http://"):]
-            time.sleep(2 + 3 * attempt)
+            if attempt + 1 < retries:
+                time.sleep(min(2 ** attempt, 8))
     raise RuntimeError(f"range read failed {url} @{start}: {err}")
 
 
-def remote_size(url: str) -> int:
-    for candidate in (url, url.replace("http://", "https://", 1)):
+def fetch_ftp(url: str, start: int, length: int, timeout: float, retries: int) -> bytes:
+    parsed = urllib.parse.urlparse(url)
+    err: Exception | None = None
+    for attempt in range(retries):
+        ftp = None
         try:
-            req = urllib.request.Request(candidate, method="HEAD")
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                return int(resp.headers["Content-Length"])
-        except Exception:
-            if candidate != url or not url.startswith("http://"):
-                raise
-    raise RuntimeError(f"HEAD failed {url}")
+            ftp = ftplib.FTP(timeout=timeout)
+            ftp.connect(parsed.hostname, parsed.port or 21, timeout=timeout)
+            ftp.login()
+            ftp.sendcmd("TYPE I")
+            ftp.sendcmd(f"REST {start}")
+            chunks: list[bytes] = []
+            remaining = length
+            def collect(chunk: bytes) -> None:
+                nonlocal remaining
+                if remaining:
+                    chunks.append(chunk[:remaining])
+                    remaining -= len(chunk)
+                if remaining == 0:
+                    raise _RangeDone
+            try:
+                ftp.retrbinary(f"RETR {parsed.path}", collect, blocksize=64 * 1024, rest=start)
+            except _RangeDone:
+                pass
+            if remaining:
+                raise RuntimeError(f"short FTP range ({length - remaining}/{length} bytes)")
+            return b"".join(chunks)
+        except Exception as exc:
+            err = exc
+            if attempt + 1 < retries:
+                time.sleep(min(2 ** attempt, 8))
+        finally:
+            if ftp:
+                try: ftp.close()
+                except Exception: pass
+    raise RuntimeError(f"FTP REST read failed {url} @{start}: {err}")
 
 
-def central_directory_names(url: str, size: int) -> list[str] | None:
-    tail = fetch(url, max(0, size - 65536 - 22), min(size, 65536 + 22))
+def fetch(url: str, start: int, length: int, timeout: float = 30, retries: int = 3) -> bytes:
+    if length <= 0:
+        return b""
+    if url.startswith("ftp://"):
+        return fetch_ftp(url, start, length, timeout, retries)
+    return fetch_http(url, start, length, timeout, retries)
+
+
+def remote_size(url: str, declared_size: int | None = None, timeout: float = 30) -> int:
+    if declared_size:
+        return declared_size
+    if url.startswith("ftp://"):
+        parsed = urllib.parse.urlparse(url)
+        ftp = ftplib.FTP(timeout=timeout)
+        try:
+            ftp.connect(parsed.hostname, parsed.port or 21, timeout=timeout)
+            ftp.login(); ftp.sendcmd("TYPE I")
+            return ftp.size(parsed.path)
+        finally:
+            ftp.close()
+    req = urllib.request.Request(url, method="HEAD")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return int(resp.headers["Content-Length"])
+
+
+def central_directory_names(url: str, size: int, timeout: float = 30, retries: int = 3) -> list[str] | None:
+    tail = fetch(url, max(0, size - 65536 - 22), min(size, 65536 + 22), timeout, retries)
     i = tail.rfind(b"PK\x05\x06")
     if i < 0:
         return None
@@ -92,11 +150,11 @@ def central_directory_names(url: str, size: int) -> list[str] | None:
         if k < 0:
             return None
         z64_off = struct.unpack("<Q", tail[k + 8:k + 16])[0]
-        z64 = fetch(url, z64_off, 56)
+        z64 = fetch(url, z64_off, 56, timeout, retries)
         if z64[:4] != b"PK\x06\x06":
             return None
         count, cd_size, cd_off = struct.unpack("<QQQ", z64[32:56])
-    cd = fetch(url, cd_off, cd_size)
+    cd = fetch(url, cd_off, cd_size, timeout, retries)
     names: list[str] = []
     p = 0
     while p + 46 <= len(cd) and cd[p:p + 4] == b"PK\x01\x02":
@@ -180,7 +238,7 @@ def acquisition_units(names: list[str]) -> list[tuple[str, str]]:
     return sorted((base, path) for path, base in seen.items())
 
 
-def archive_records(files_json: Path) -> list[tuple[str, str]]:
+def archive_records(files_json: Path) -> list[tuple[str, str, int | None]]:
     """All repository ZIPs except obvious derived-data bundles.
 
     PRIDE categories are unreliable for archives (raw bundles are sometimes
@@ -201,7 +259,9 @@ def archive_records(files_json: Path) -> list[tuple[str, str]]:
         urls = [loc.get("value", "") for loc in item.get("publicFileLocations", [])]
         url = next((u for u in urls if u.startswith(("ftp://", "http://", "https://"))), "")
         if url:
-            out.append((name, http_url(url)))
+            # HTTP is primary because PRIDE serves efficient tail ranges there.
+            # main() derives the original FTP endpoint as a real fallback.
+            out.append((name, http_url(url), item.get("fileSizeBytes")))
     return out
 
 
@@ -213,23 +273,67 @@ def main() -> int:
     parser.add_argument("--state-dir", type=Path, help="resume state for local-header walks")
     parser.add_argument("--archive", action="append", default=[], help="limit to these archive names")
     parser.add_argument("--progress", action="store_true")
+    parser.add_argument("--timeout", type=float, default=30.0, help="connect/read timeout per request")
+    parser.add_argument("--retries", type=int, default=3)
+    parser.add_argument("--whole-download-limit", type=int, default=64 << 20,
+                        help="maximum archive size eligible for a whole download")
     args = parser.parse_args()
 
     rows: list[dict[str, str]] = []
-    for archive, url in archive_records(args.files_json):
+    failures: list[str] = []
+    for archive, url, declared_size in archive_records(args.files_json):
         if args.archive and archive not in args.archive:
             continue
-        size = remote_size(url)
-        names = central_directory_names(url, size)
+        try:
+            size = remote_size(url, declared_size, args.timeout)
+        except Exception as exc:
+            failures.append(f"{archive}: size: {exc}")
+            print(f"{args.accession}\t{archive}\tfailed: size: {exc}", file=sys.stderr, flush=True)
+            continue
+        names = None
+        errors = []
+        candidates = [url]
+        if url.startswith("http://"):
+            candidates.append(url.replace("http://", "https://", 1))
+        if url.startswith(("http://", "https://")):
+            ftp_candidate = url.replace("http://", "ftp://", 1).replace("https://", "ftp://", 1)
+            candidates.append(ftp_candidate)
+        for candidate in candidates:
+            try:
+                names = central_directory_names(candidate, size, args.timeout, args.retries)
+                if names is not None:
+                    url = candidate
+                    break
+            except Exception as exc:
+                errors.append(f"{candidate}: {exc}")
+        if names is None and size <= args.whole_download_limit:
+            try:
+                import io, zipfile
+                payload = fetch(candidates[-1], 0, size, args.timeout, args.retries)
+                with zipfile.ZipFile(io.BytesIO(payload)) as zf:
+                    names = zf.namelist()
+                url = candidates[-1]
+            except Exception as exc:
+                errors.append(f"whole-download: {exc}")
         method, status, note = "central_directory", "true", ""
-        if names is None:
+        if names is None and size <= args.whole_download_limit:
             state = args.state_dir / f"{args.accession}.{archive}.walk.json" if args.state_dir else None
             if state:
                 state.parent.mkdir(parents=True, exist_ok=True)
-            names, status, note = local_header_names(url, size, state, args.progress)
+            try:
+                names, status, note = local_header_names(url, size, state, args.progress)
+            except Exception as exc:
+                names, status, note = [], "false", "; ".join(errors + [f"local headers: {exc}"])
             method = "local_headers"
+        elif names is None:
+            status = "false"
+            note = "; ".join(errors) or "remote metadata unavailable; local walk disabled for large archive"
+            names = []
+            method = "remote_metadata"
         units = acquisition_units(names)
         print(f"{args.accession}\t{archive}\t{method}\tstatus={status}\tunits={len(units)}\t{note}", file=sys.stderr, flush=True)
+        if status == "false":
+            failures.append(f"{archive}: {note}")
         if not units:
             continue
         for base, path in units:
@@ -246,6 +350,10 @@ def main() -> int:
         writer = csv.DictWriter(handle, fieldnames=FIELDS, delimiter="\t", lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
+    if failures:
+        print("archive listing failures:", file=sys.stderr)
+        for failure in failures:
+            print(f"  {failure}", file=sys.stderr)
     return 0
 
 

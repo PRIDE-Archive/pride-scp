@@ -91,6 +91,27 @@ class ArchiveMemberListingTest(unittest.TestCase):
         self.assertEqual(names, ["sc/cell1.d/analysis.tdf", "sc/b.raw"])
         self.assertEqual(status, "true")
 
+    def test_http_range_refusal_is_a_bounded_failure(self):
+        class NoRange(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "1")
+                self.end_headers()
+                self.wfile.write(b"x")
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), NoRange)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with self.assertRaisesRegex(RuntimeError, "server did not honor range"):
+            ARCHIVE.fetch_http(f"http://127.0.0.1:{server.server_port}/x", 0, 1, timeout=1, retries=1)
+
+    def test_declared_size_avoids_unbounded_head_request(self):
+        self.assertEqual(ARCHIVE.remote_size("http://127.0.0.1:1/x", 123, timeout=1), 123)
+
     def test_truncated_archive_drops_the_cut_off_unit(self):
         full = zip_bytes(
             {
