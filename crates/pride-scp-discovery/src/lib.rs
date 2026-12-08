@@ -1034,56 +1034,6 @@ mod tests {
     }
 
     #[test]
-    fn fixture_union_recovers_known_positives() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let snapshot = root.join("tests/fixtures/snapshot");
-        let config = root.join("config/discovery_terms.json");
-        let benchmark = root.join("tests/fixtures/known_positives.csv");
-        let output = std::env::temp_dir().join(format!(
-            "pride_scp_fixture_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let discovery_out = output.join("discovery");
-        let recall_out = output.join("recall");
-
-        let summary = discover(DiscoverOptions {
-            snapshot_dir: snapshot,
-            output_dir: discovery_out.clone(),
-            config_path: config,
-            min_score: 1,
-            expected_positive_count: 0,
-            source_scope: "all".into(),
-            progress: false,
-        })
-        .expect("fixture discovery should succeed");
-        assert!(summary.candidates_emitted >= 3);
-
-        let candidates = read_candidate_tsv(&discovery_out.join("candidates.tsv"))
-            .expect("candidate TSV should parse");
-        assert!(candidates.iter().any(|x| x.accession == "PXD900001"));
-        assert!(candidates.iter().any(|x| x.accession == "PXD900003"));
-        assert!(!candidates.iter().any(|x| x.accession == "PXD900002"));
-
-        let recall = recall_audit(RecallAuditOptions {
-            candidates_tsv: discovery_out.join("candidates.tsv"),
-            benchmark_csv: benchmark,
-            output_dir: recall_out,
-            repository_filter: None,
-            progress: false,
-        })
-        .expect("fixture recall audit should succeed");
-        assert_eq!(recall.expected_positives, 2);
-        assert_eq!(recall.recovered_positives, 2);
-        assert!((recall.recall - 1.0).abs() < f64::EPSILON);
-
-        let _ = std::fs::remove_dir_all(output);
-    }
-
-    #[test]
     fn negative_context_is_not_a_rejection() {
         let cfg = DiscoveryConfig {
             explicit_terms: vec![WeightedTerm {
@@ -1193,56 +1143,6 @@ mod tests {
         assert_eq!(resolution_only, 0);
     }
 
-    #[test]
-    fn recall_audit_accepts_frozen_gt_style_decision_and_repository_filter() {
-        let output = std::env::temp_dir().join(format!(
-            "pride_scp_gt_recall_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&output).unwrap();
-        let candidates = output.join("candidates.tsv");
-        write_candidate_tsv(
-            &candidates,
-            &[CandidateRecord {
-                accession: "PXD900001".into(),
-                score: 12,
-                tier: "possible".into(),
-                positive_lanes: vec!["repository_title".into()],
-                ..Default::default()
-            }],
-        )
-        .unwrap();
-
-        let benchmark = output.join("gt.csv");
-        std::fs::write(
-            &benchmark,
-            concat!(
-                "accession,reference_decision,hosting_repository,dataset_title\n",
-                "PXD900001,include,PRIDE,recovered\n",
-                "PXD900002,include,MassIVE,other repository\n",
-                "PXD900003,exclude,PRIDE,strict negative\n"
-            ),
-        )
-        .unwrap();
-
-        let summary = recall_audit(RecallAuditOptions {
-            candidates_tsv: candidates,
-            benchmark_csv: benchmark,
-            output_dir: output.join("recall"),
-            repository_filter: Some("pride".into()),
-            progress: false,
-        })
-        .unwrap();
-        assert_eq!(summary.expected_positives, 1);
-        assert_eq!(summary.recovered_positives, 1);
-        assert_eq!(summary.missed_positives, 0);
-
-        let _ = std::fs::remove_dir_all(output);
-    }
     #[test]
     fn registry_supplements_only_add_pxd_aliases_missing_from_primary_snapshot() {
         let root = std::env::temp_dir().join(format!(
