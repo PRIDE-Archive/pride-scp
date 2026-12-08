@@ -92,17 +92,35 @@ observed TMT reporter channels from deposited RAW files. See
 - a comma-separated list, for example `ms-proteomics,human`: these templates are used.
 
 In template mode, the agent fills cells only from sources and records each
-source as an issue. Sources:
+source as an issue. A rule fills a cell only when the cell is empty and the
+source gives one value. Corpus precision is measured on the even accessions of
+sdrf-annotated-datasets. Sources:
 
 - PRIDE project metadata: organism, only when there is one value; PTMs, when
-  the protocol text names no modification; instruments.
-- File names: fraction and technical replicate tokens.
-- Protocol text: modifications, tolerances, dissociation method.
+  the protocol text names no modification; instrument, only when there is one
+  value; label free, when no labeling word (TMT, iTRAQ, SILAC, label, heavy,
+  and others) occurs in the project record or the data file names (precision
+  0.99).
+- Protocol text: modifications, tolerances, dissociation method, acquisition
+  method (DDA or DIA, only when the text names one; precision 0.97).
+- File names: fraction, biological replicate and technical replicate tokens.
+  In a fractionated project, a numbered file series gives the fraction number
+  and one source name for each series. A cell line in the file name is used
+  only when the project text names the same cell line near the word "cell"
+  (precision 0.87). The Cellosaurus accession and name come from the vendored
+  dictionary `crates/pride-scp-sdrf/templates/cell_lines.json`. To update it,
+  run `scripts/vendor_cell_lines.py` with a Cellosaurus `cellosaurus.txt`.
+- Template conventions: biological replicate `1` when no source numbers the
+  replicates; fraction identifier `1` when the protocol does not name
+  fractionation.
 
 Cells without a source stay `not available`. TMT, iTRAQ and SILAC designs
-give the error `template_multiplex_label_unresolved`, because the channel rows
-need a curator. The validator gets every selected template (one `--template`
-each). The templates are vendored in
+get one row for each channel only when the sources give the plex size. Other
+multiplexed designs give the error `template_multiplex_label_unresolved`,
+because the channel rows need a curator. When the rows have DDA and DIA runs,
+the draft does not declare the `dia-acquisition` template. The validator gets
+the templates that the draft declares (one `--template` each). The templates
+are vendored in
 `crates/pride-scp-sdrf/templates/sdrf_templates.json`. To update them, run
 `scripts/vendor_sdrf_templates.py`.
 

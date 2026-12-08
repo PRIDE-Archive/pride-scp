@@ -11265,14 +11265,26 @@ fn external_validator_messages(run: &ExternalValidatorRun) -> Vec<String> {
         .collect()
 }
 
-/// Templates passed to the external validator: the dataset's template set when
-/// template-driven columns are active, otherwise the configured template.
+/// Templates passed to the external validator: when template-driven columns
+/// are active, the templates that the draft declares (the projection can
+/// remove a declaration that the rows contradict), else the dataset's
+/// template set. Otherwise the configured template.
 fn validator_templates(
     opts: &SdrfScientificAgentOptions,
     evidence: &DatasetEvidence,
+    headers: &[String],
+    rows: &[Vec<String>],
 ) -> Vec<String> {
     if evidence.template_context.uses_template_columns() {
-        evidence.template_context.templates.clone()
+        let declared = rows
+            .first()
+            .map(|r| crate::template_projection::declared_templates(headers, r))
+            .unwrap_or_default();
+        if declared.is_empty() {
+            evidence.template_context.templates.clone()
+        } else {
+            declared
+        }
     } else {
         vec![opts.external_validator_template.clone()]
     }
@@ -11902,8 +11914,12 @@ async fn run_one_scientific_agent(
         records: baseline.adjudications.clone(),
     });
     write_sdrf(&draft_path, &baseline.headers, &baseline.rows)?;
-    let baseline_external =
-        run_external_validation(opts, &validator_templates(opts, &evidence), &draft_path).await;
+    let baseline_external = run_external_validation(
+        opts,
+        &validator_templates(opts, &evidence, &baseline.headers, &baseline.rows),
+        &draft_path,
+    )
+    .await;
     baseline.issues.extend(baseline_external.issues.clone());
     fs::write(
         workspace_dir.join("external_validation.turn00.json"),
@@ -12675,7 +12691,12 @@ async fn run_one_scientific_agent(
                     write_sdrf(&draft_path, &compiled_now.headers, &compiled_now.rows)?;
                     let external = run_external_validation(
                         opts,
-                        &validator_templates(opts, &evidence),
+                        &validator_templates(
+                            opts,
+                            &evidence,
+                            &compiled_now.headers,
+                            &compiled_now.rows,
+                        ),
                         &draft_path,
                     )
                     .await;
@@ -12756,8 +12777,12 @@ async fn run_one_scientific_agent(
     // exact artifact that will be released so the audit cannot report the
     // status of an earlier candidate.
     write_sdrf(&draft_path, &compiled.headers, &compiled.rows)?;
-    let final_external =
-        run_external_validation(opts, &validator_templates(opts, &evidence), &draft_path).await;
+    let final_external = run_external_validation(
+        opts,
+        &validator_templates(opts, &evidence, &compiled.headers, &compiled.rows),
+        &draft_path,
+    )
+    .await;
     replace_external_validation_issues(&mut compiled, &final_external);
     trace.final_external_validation = Some(final_external.clone());
     fs::write(
