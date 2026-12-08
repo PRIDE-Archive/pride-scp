@@ -2,11 +2,14 @@
 //! vendored Cellosaurus subset (`templates/cell_lines.json`, written by
 //! `scripts/vendor_cell_lines.py`).
 //!
-//! Rule (corpus precision 0.87 on even and 0.92 on odd accessions of
-//! sdrf-annotated-datasets): a data file name names exactly one dictionary
-//! cell line, and the project title, description or sample protocol names the
-//! same cell line within six words of "cell". A cell line in the text only is
-//! not used (precision 0.67).
+//! Rule (corpus precision 0.88 on even and 0.93 on odd accessions of
+//! sdrf-annotated-datasets, rows of curated SDRFs with a cell line column): a
+//! data file name names exactly one dictionary cell line, and the project
+//! title, description or sample protocol names the same cell line within six
+//! words of "cell". In file names, words are also split at letter/digit
+//! boundaries (`Hela60`) and names without a digit match in any case (`HELA`);
+//! the text match keeps the case. Not used: a cell line in the text only
+//! (precision 0.67), or in the file name only (precision 0.68 even, 0.77 odd).
 
 use regex::Regex;
 use serde::Deserialize;
@@ -30,6 +33,8 @@ struct Index {
     lines: Vec<CellLine>,
     /// Forms without a digit, matched exactly (case and separators kept).
     exact: HashMap<String, usize>,
+    /// The same forms in lowercase, for file names.
+    exact_lower: HashMap<String, usize>,
     /// Forms with a digit, matched lowercase without separators.
     normalized: HashMap<String, usize>,
 }
@@ -49,6 +54,7 @@ fn index() -> &'static Index {
             serde_json::from_str(include_str!("../templates/cell_lines.json"))
                 .expect("vendored cell line dictionary");
         let mut exact = HashMap::new();
+        let mut exact_lower = HashMap::new();
         let mut normalized = HashMap::new();
         for (i, line) in dictionary.cell_lines.iter().enumerate() {
             for form in &line.forms {
@@ -56,12 +62,14 @@ fn index() -> &'static Index {
                     normalized.insert(normalize(form), i);
                 } else {
                     exact.insert(form.clone(), i);
+                    exact_lower.entry(form.to_lowercase()).or_insert(i);
                 }
             }
         }
         Index {
             lines: dictionary.cell_lines,
             exact,
+            exact_lower,
             normalized,
         }
     })
@@ -69,11 +77,16 @@ fn index() -> &'static Index {
 
 /// Cell lines named by a word list: exact words, or one to three joined
 /// words for forms with a digit (`HEK 293 T`).
-fn find(words: &[&str]) -> BTreeSet<usize> {
+fn find(words: &[&str], ignore_case: bool) -> BTreeSet<usize> {
     let index = index();
     let mut hits = BTreeSet::new();
     for i in 0..words.len() {
-        if let Some(&k) = index.exact.get(words[i]) {
+        let hit = if ignore_case {
+            index.exact_lower.get(&words[i].to_lowercase())
+        } else {
+            index.exact.get(words[i])
+        };
+        if let Some(&k) = hit {
             hits.insert(k);
         }
         let mut joined = String::new();
@@ -106,7 +119,7 @@ pub(crate) fn text_cell_lines(text: &str) -> Vec<usize> {
         .filter(|(_, n)| **n)
         .map(|(w, _)| *w)
         .collect();
-    find(&selected).into_iter().collect()
+    find(&selected, false).into_iter().collect()
 }
 
 /// The one cell line that the data file name names and the text also names.
@@ -114,9 +127,19 @@ pub(crate) fn file_cell_line(file: &str, text_lines: &[usize]) -> Option<&'stati
     let stem = Regex::new(r"(?i)\.(raw|wiff2?|mzml|mzxml|d|d\.zip)$")
         .unwrap()
         .replace(file, "");
-    let re = Regex::new(r"[A-Za-z0-9]+").unwrap();
-    let words: Vec<&str> = re.find_iter(&stem).map(|m| m.as_str()).collect();
-    let hits: Vec<usize> = find(&words)
+    let words: Vec<&str> = Regex::new(r"[A-Za-z0-9]+")
+        .unwrap()
+        .find_iter(&stem)
+        .map(|m| m.as_str())
+        .collect();
+    let parts: Vec<&str> = Regex::new(r"[A-Za-z]+|[0-9]+")
+        .unwrap()
+        .find_iter(&stem)
+        .map(|m| m.as_str())
+        .collect();
+    let mut found = find(&words, true);
+    found.extend(find(&parts, true));
+    let hits: Vec<usize> = found
         .into_iter()
         .filter(|k| text_lines.contains(k))
         .collect();
@@ -155,6 +178,15 @@ mod tests {
         assert!(file_cell_line("K562_rep1.raw", &lines).is_none());
         // Two cell lines in one file name give no answer.
         assert!(file_cell_line("HeLa_A549_mix.raw", &lines).is_none());
+        // Case and letter/digit boundaries in file names.
+        assert_eq!(
+            file_cell_line("CL_Orbi2_Hela60_Ecoli10_Frac16.RAW", &lines)
+                .unwrap()
+                .name,
+            "HeLa"
+        );
+        // The text match keeps the case.
+        assert!(text_cell_lines("HELA cells").is_empty());
     }
 
     #[test]

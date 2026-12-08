@@ -107,7 +107,10 @@ sdrf-annotated-datasets. Sources:
   In a fractionated project, a numbered file series gives the fraction number
   and one source name for each series. A cell line in the file name is used
   only when the project text names the same cell line near the word "cell"
-  (precision 0.87). The Cellosaurus accession and name come from the vendored
+  (precision 0.88). A numbered series keeps its name when a fraction was run
+  again on another day (date prefix) or has a timestamp suffix. A trailing
+  well-like token (`_A07`) gives the fraction number when the numbers run from
+  1 without gaps (precision 0.87). The Cellosaurus accession and name come from the vendored
   dictionary `crates/pride-scp-sdrf/templates/cell_lines.json`. To update it,
   run `scripts/vendor_cell_lines.py` with a Cellosaurus `cellosaurus.txt`.
 - Template conventions: biological replicate `1` when no source numbers the

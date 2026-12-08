@@ -419,22 +419,75 @@ fn file_stem(file: &str) -> &str {
 /// Data files that form a numbered series (`sample_01` .. `sample_12`) in a
 /// fractionated project. A series has at least five members, numbers that run
 /// without gaps from 1, and no replicate, run or time word before the number
-/// (`rep3`, `run2`, `T4`, `day5` number other things). Returns file ->
-/// (series name, number).
+/// (`rep3`, `run2`, `T4`, `day5` number other things). A trailing timestamp is
+/// not part of the series name. Files that are in no series after this pass
+/// are grouped again without a leading acquisition date, so fractions that
+/// were run again on another day join their series. In this second pass a
+/// number can occur again in up to 20% of the series (a fraction run twice).
+/// Returns file -> (series name, number).
 fn fraction_series(files: &[String], fractionated: bool) -> HashMap<String, (String, u32)> {
     let mut out = HashMap::new();
     if !fractionated {
         return out;
     }
+    let date = Regex::new(r"^(?:19|20)\d{6}[_\-. ]").unwrap();
+    let timestamp = Regex::new(r"[_\-. ]\d{12,14}$").unwrap();
+    let candidates: Vec<(String, String)> = files
+        .iter()
+        .filter(|f| fraction_number(file_stem(f)).is_none())
+        .map(|f| (f.clone(), timestamp.replace(file_stem(f), "").into_owned()))
+        .collect();
+    out.extend(numbered_series(&candidates, false));
+    let rest: Vec<(String, String)> = candidates
+        .into_iter()
+        .filter(|(f, _)| !out.contains_key(f))
+        .map(|(f, stem)| {
+            let undated = date.replace(&stem, "").into_owned();
+            (f, undated)
+        })
+        .collect();
+    out.extend(numbered_series(&rest, true));
+    out
+}
+
+/// Fraction numbers from a trailing well-like token (`Heart_Mito_A07`) in a
+/// fractionated project. Used only when the numbers of all such files run
+/// from 0 or 1 without gaps and there are at least five (corpus precision
+/// 0.86 on even and 0.87 on odd accessions).
+fn well_fractions(files: &[String], fractionated: bool) -> HashMap<String, u32> {
+    if !fractionated {
+        return HashMap::new();
+    }
+    let well = Regex::new(r"[_\-. ][A-Pa-p]0*(\d{1,2})$").unwrap();
+    let found: HashMap<String, u32> = files
+        .iter()
+        .filter_map(|f| {
+            let n = well.captures(file_stem(f))?[1].parse::<u32>().ok()?;
+            Some((f.clone(), n))
+        })
+        .collect();
+    let numbers: BTreeSet<u32> = found.values().copied().collect();
+    let contiguous = match (numbers.first(), numbers.last()) {
+        (Some(&first), Some(&last)) => {
+            numbers.len() >= 5 && first <= 1 && (last - first + 1) as usize == numbers.len()
+        }
+        _ => false,
+    };
+    if contiguous {
+        found
+    } else {
+        HashMap::new()
+    }
+}
+
+/// Series of (file, stem) pairs that pass the `fraction_series` rules.
+fn numbered_series(stems: &[(String, String)], reruns: bool) -> HashMap<String, (String, u32)> {
     let trail = Regex::new(r"^(.*?)[_\-. ]?0*(\d{1,3})$").unwrap();
     let counted =
         Regex::new(r"(?i)(rep|replicate|run|r|inj|injection|tr|br|t|time|tp|day|d)$").unwrap();
     let mut groups: BTreeMap<String, BTreeMap<String, u32>> = BTreeMap::new();
-    for file in files {
-        if fraction_number(file_stem(file)).is_some() {
-            continue;
-        }
-        if let Some(c) = trail.captures(file_stem(file)) {
+    for (file, stem) in stems {
+        if let Some(c) = trail.captures(stem) {
             if let Ok(n) = c[2].parse::<u32>() {
                 groups
                     .entry(c[1].to_ascii_lowercase())
@@ -443,14 +496,19 @@ fn fraction_series(files: &[String], fractionated: bool) -> HashMap<String, (Str
             }
         }
     }
+    let mut out = HashMap::new();
     for (series, members) in groups {
         let numbers: BTreeSet<u32> = members.values().copied().collect();
         let (Some(&first), Some(&last)) = (numbers.first(), numbers.last()) else {
             continue;
         };
-        let contiguous = numbers.len() == members.len()
-            && first <= 1
-            && (last - first + 1) as usize == numbers.len();
+        let repeats = members.len() - numbers.len();
+        let repeats_ok = if reruns {
+            repeats as f64 <= 0.2 * numbers.len() as f64
+        } else {
+            repeats == 0
+        };
+        let contiguous = repeats_ok && first <= 1 && (last - first + 1) as usize == numbers.len();
         if members.len() >= 5 && contiguous && !counted.is_match(&series) {
             for (file, n) in members {
                 out.insert(file, (series.clone(), n));
@@ -691,6 +749,7 @@ pub(crate) fn project_to_templates(
         .map(|j| project_rows.iter().map(|r| r[j].clone()).collect())
         .unwrap_or_default();
     let series = fraction_series(&files, fractionated);
+    let wells = well_fractions(&files, fractionated);
     let label_free_by_absence = no_labeling_words(facts, &files);
     // One PRIDE instrument: it applies to every run. On the corpus this is
     // the curated instrument or a model of the same family in 0.78 of the
@@ -867,6 +926,11 @@ pub(crate) fn project_to_templates(
                         set(
                             n.to_string(),
                             "numbered file series in a fractionated project".into(),
+                        );
+                    } else if let Some(n) = wells.get(&data_file) {
+                        set(
+                            n.to_string(),
+                            "well-like file name token in a fractionated project".into(),
                         );
                     } else if !fractionated {
                         // ms-proteomics template: `1` for non-fractionated samples.
@@ -1054,6 +1118,36 @@ mod tests {
         // Three files are more often replicates than fractions.
         let three: Vec<String> = (1..=3).map(|n| format!("S_{n}.raw")).collect();
         assert!(fraction_series(&three, true).is_empty());
+        // Fractions run again on another day, and a timestamp suffix.
+        let mut rerun: Vec<String> = (1..=8)
+            .filter(|n| *n != 3 && *n != 5)
+            .map(|n| format!("20190219_HCT116_Down_{n}.raw"))
+            .collect();
+        rerun.push("20190510_Hct116_down_3.raw".into());
+        rerun.push("20190510_Hct116_down_4.raw".into());
+        rerun.push("20190219_HCT116_Down_5_20190414173146.raw".into());
+        let series = fraction_series(&rerun, true);
+        assert_eq!(series["20190510_Hct116_down_3.raw"].1, 3);
+        assert_eq!(series["20190219_HCT116_Down_5_20190414173146.raw"].1, 5);
+        assert_eq!(series["20190510_Hct116_down_4.raw"].1, 4);
+        assert_eq!(series["20190219_HCT116_Down_4.raw"].1, 4);
+        // The same number twice without a date: replicates, not one series.
+        let twice: Vec<String> = (1..=6)
+            .flat_map(|n| [format!("A_{n}.raw"), format!("a_{n}.raw")])
+            .collect();
+        assert!(fraction_series(&twice, true).is_empty());
+        // Two full series on two days stay two series.
+        let days: Vec<String> = (1..=6)
+            .flat_map(|n| [format!("20190101_A_{n}.raw"), format!("20190202_A_{n}.raw")])
+            .collect();
+        let series = fraction_series(&days, true);
+        assert_ne!(series["20190101_A_1.raw"].0, series["20190202_A_1.raw"].0);
+        let wells: Vec<String> = (1..=8)
+            .map(|n| format!("C57_Heart_Mito_A{n:02}.raw"))
+            .collect();
+        assert_eq!(well_fractions(&wells, true)["C57_Heart_Mito_A07.raw"], 7);
+        assert!(well_fractions(&wells, false).is_empty());
+        assert!(well_fractions(&wells[1..], true).is_empty());
     }
 
     #[test]
