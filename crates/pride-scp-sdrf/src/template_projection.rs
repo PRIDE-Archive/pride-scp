@@ -22,7 +22,7 @@ use crate::{DatasetEvidence, ValidationIssue};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(crate) const TEMPLATE_MODE_SINGLE_CELL: &str = "single-cell";
 pub(crate) const TEMPLATE_MODE_AUTO: &str = "auto";
@@ -387,6 +387,109 @@ fn fraction_number(file: &str) -> Option<String> {
     re.captures(file).map(|c| c[1].to_string())
 }
 
+fn biological_replicate_number(file: &str) -> Option<String> {
+    let re = Regex::new(
+        r"(?i)(?:^|[_\-. ])(?:rep|replicate|biorep|bio[_\-]?rep|br)[_\-]?0*(\d{1,2})(?:[_\-. ]|$)",
+    )
+    .unwrap();
+    re.captures(file).map(|c| c[1].to_string())
+}
+
+/// File name without the data file extension.
+fn file_stem(file: &str) -> &str {
+    let lower = file.to_ascii_lowercase();
+    for ext in [
+        ".d.zip", ".raw", ".wiff2", ".wiff", ".mzml", ".mzxml", ".d", ".baf", ".tdf",
+    ] {
+        if lower.ends_with(ext) {
+            return &file[..file.len() - ext.len()];
+        }
+    }
+    file
+}
+
+/// Data files that form a numbered series (`sample_01` .. `sample_12`) in a
+/// fractionated project. A series has at least five members, numbers that run
+/// without gaps from 1, and no replicate, run or time word before the number
+/// (`rep3`, `run2`, `T4`, `day5` number other things). Returns file ->
+/// (series name, number).
+fn fraction_series(files: &[String], fractionated: bool) -> HashMap<String, (String, u32)> {
+    let mut out = HashMap::new();
+    if !fractionated {
+        return out;
+    }
+    let trail = Regex::new(r"^(.*?)[_\-. ]?0*(\d{1,3})$").unwrap();
+    let counted =
+        Regex::new(r"(?i)(rep|replicate|run|r|inj|injection|tr|br|t|time|tp|day|d)$").unwrap();
+    let mut groups: BTreeMap<String, BTreeMap<String, u32>> = BTreeMap::new();
+    for file in files {
+        if fraction_number(file_stem(file)).is_some() {
+            continue;
+        }
+        if let Some(c) = trail.captures(file_stem(file)) {
+            if let Ok(n) = c[2].parse::<u32>() {
+                groups
+                    .entry(c[1].to_ascii_lowercase())
+                    .or_default()
+                    .insert(file.clone(), n);
+            }
+        }
+    }
+    for (series, members) in groups {
+        let numbers: BTreeSet<u32> = members.values().copied().collect();
+        let (Some(&first), Some(&last)) = (numbers.first(), numbers.last()) else {
+            continue;
+        };
+        let contiguous = numbers.len() == members.len()
+            && first <= 1
+            && (last - first + 1) as usize == numbers.len();
+        if members.len() >= 5 && contiguous && !counted.is_match(&series) {
+            for (file, n) in members {
+                out.insert(file, (series.clone(), n));
+            }
+        }
+    }
+    out
+}
+
+/// SDRF term for a label-free label written as free text.
+fn normalized_label(value: &str) -> Option<&'static str> {
+    let v = value.trim().to_ascii_lowercase();
+    matches!(
+        v.as_str(),
+        "label free"
+            | "label-free"
+            | "label free sample"
+            | "label-free sample"
+            | "label-free quantification"
+            | "label free quantification"
+            | "lfq"
+    )
+    .then_some("NT=label free sample;AC=MS:1002038")
+}
+
+/// Acquisition method named in the protocol text: data-dependent or
+/// data-independent, only when the text names one and not the other.
+fn acquisition_from_text(facts: &ProjectFacts) -> Option<(&'static str, String)> {
+    let t = format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
+    let dda = Regex::new(
+        r"data[- ]dependent|\bdda\b|\btop[- ]?\d{1,2}\b|\d{1,2} most (intense|abundant)|most intense (precursor|ion|peptide)s?|dynamic exclusion",
+    )
+    .unwrap();
+    let dia = Regex::new(r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef").unwrap();
+    match (dda.find(&t), dia.find(&t)) {
+        (Some(m), None) => Some((
+            "NT=data-dependent acquisition;AC=PRIDE:0000627",
+            format!("protocol text '{}'", m.as_str()),
+        )),
+        (None, Some(m)) => Some((
+            "NT=Data-independent acquisition;AC=PRIDE:0000450",
+            format!("protocol text '{}'", m.as_str()),
+        )),
+        _ => None,
+    }
+}
+
 fn technical_replicate_number(file: &str) -> Option<String> {
     let re = Regex::new(
         r"(?i)(?:^|[_\-. ])(?:tr|techrep|tech[_\-]?rep|technical[_\-]?replicate|inj|injection)[_\-]?0*(\d{1,2})(?:[_\-. ]|$)",
@@ -448,13 +551,41 @@ pub(crate) fn project_to_templates(
     let reg = registry();
     let facts = &ctx.facts;
     let mut issues = Vec::new();
-    let (project_rows, multiplex_expanded) = match crate::template_multiplex::expand_multiplex_rows(headers, rows, facts) {
-        Some((expanded, expansion_issues)) => {
-            issues.extend(expansion_issues);
-            (expanded, true)
-        }
-        None => (rows.to_vec(), false),
-    };
+    // SCIEX `.wiff.scan` files are part of the `.wiff` acquisition, not runs.
+    let data_col = headers.iter().position(|h| h == "comment[data file]");
+    let listed: BTreeSet<String> = data_col
+        .map(|j| rows.iter().map(|r| r[j].to_ascii_lowercase()).collect())
+        .unwrap_or_default();
+    let rows: Vec<Vec<String>> = rows
+        .iter()
+        .filter(|r| {
+            data_col.is_none_or(|j| {
+                let lower = r[j].to_ascii_lowercase();
+                !lower
+                    .strip_suffix(".scan")
+                    .is_some_and(|primary| listed.contains(primary))
+            })
+        })
+        .cloned()
+        .collect();
+    if listed.len() > rows.len() {
+        issues.push(issue(
+            "comment[data file]",
+            "template_companion_rows_removed",
+            format!(
+                "{} rows of companion files (.wiff.scan) removed; the .wiff row describes the run",
+                listed.len() - rows.len()
+            ),
+        ));
+    }
+    let (project_rows, multiplex_expanded) =
+        match crate::template_multiplex::expand_multiplex_rows(headers, &rows, facts) {
+            Some((expanded, expansion_issues)) => {
+                issues.extend(expansion_issues);
+                (expanded, true)
+            }
+            None => (rows.clone(), false),
+        };
     let columns = reg.columns_for(&ctx.templates);
     let (mods, mod_sources) = dataset_modifications(facts);
 
@@ -526,6 +657,29 @@ pub(crate) fn project_to_templates(
     let dissociation = dissociation(facts);
     let fractionated = mentions_fractionation(facts);
     let tech_reps = mentions_technical_replicates(facts);
+    let acquisition = acquisition_from_text(facts);
+    let files: Vec<String> = data_col
+        .map(|j| project_rows.iter().map(|r| r[j].clone()).collect())
+        .unwrap_or_default();
+    let series = fraction_series(&files, fractionated);
+    // Fractions of one series are one sample: every row of the series takes
+    // the source name of its first fraction (per label channel).
+    let source_col = headers.iter().position(|h| h == "source name");
+    let label_col = headers.iter().position(|h| h == "comment[label]");
+    let mut series_source: BTreeMap<(String, String), (u32, String)> = BTreeMap::new();
+    if let (Some(dj), Some(sj)) = (data_col, source_col) {
+        for r in &project_rows {
+            if let Some((name, n)) = series.get(&r[dj]) {
+                let label = label_col.map(|l| r[l].clone()).unwrap_or_default();
+                let entry = series_source
+                    .entry((name.clone(), label))
+                    .or_insert((*n, r[sj].clone()));
+                if *n < entry.0 {
+                    *entry = (*n, r[sj].clone());
+                }
+            }
+        }
+    }
 
     let mut filled: BTreeSet<(String, String)> = BTreeSet::new();
     let mut out_rows = Vec::with_capacity(project_rows.len());
@@ -580,9 +734,51 @@ pub(crate) fn project_to_templates(
                         set(v.clone(), s.clone());
                     }
                 }
+                "source name" => {
+                    if let Some((series_name, _)) = series.get(&data_file) {
+                        let label = label_col.map(|l| row[l].clone()).unwrap_or_default();
+                        if let Some((_, first)) = series_source.get(&(series_name.clone(), label)) {
+                            if *first != existing {
+                                set(
+                                    first.clone(),
+                                    "numbered file series in a fractionated project (one sample per series)".into(),
+                                );
+                            }
+                        }
+                    }
+                }
+                "comment[label]" => {
+                    if let Some(term) = normalized_label(&existing) {
+                        if term != existing {
+                            set(term.into(), format!("label text '{existing}'"));
+                        }
+                    }
+                }
+                "comment[proteomics data acquisition method]" if is_missing(&existing) => {
+                    if let Some((v, s)) = &acquisition {
+                        set(v.to_string(), s.clone());
+                    }
+                }
+                "characteristics[biological replicate]" if is_missing(&existing) => {
+                    if let Some(n) = biological_replicate_number(file_stem(&data_file)) {
+                        set(n, "file name biological replicate token".into());
+                    } else {
+                        // Template convention: an integer is required; `1`
+                        // when no source numbers the replicates.
+                        set(
+                            "1".into(),
+                            "no replicate number in sources (template convention)".into(),
+                        );
+                    }
+                }
                 "comment[fraction identifier]" if is_missing(&existing) => {
                     if let Some(n) = fraction_number(&data_file) {
                         set(n, "file name fraction token".into());
+                    } else if let Some((_, n)) = series.get(&data_file) {
+                        set(
+                            n.to_string(),
+                            "numbered file series in a fractionated project".into(),
+                        );
                     } else if !fractionated {
                         // ms-proteomics template: `1` for non-fractionated samples.
                         set(
@@ -696,6 +892,47 @@ mod tests {
             Some("2")
         );
         assert_eq!(technical_replicate_number("A_rep2.raw"), None);
+    }
+
+    #[test]
+    fn numbered_series_are_fractions_only_in_fractionated_projects() {
+        let files: Vec<String> = (1..=12).map(|n| format!("Ctrl-01-{n:02}.raw")).collect();
+        let series = fraction_series(&files, true);
+        assert_eq!(series["Ctrl-01-03.raw"].1, 3);
+        assert!(fraction_series(&files, false).is_empty());
+        // Replicate or run numbers are not fractions.
+        let reps: Vec<String> = (1..=6).map(|n| format!("A_rep{n}.raw")).collect();
+        assert!(fraction_series(&reps, true).is_empty());
+        // Three files are more often replicates than fractions.
+        let three: Vec<String> = (1..=3).map(|n| format!("S_{n}.raw")).collect();
+        assert!(fraction_series(&three, true).is_empty());
+    }
+
+    #[test]
+    fn labels_and_acquisition_from_text() {
+        assert_eq!(
+            normalized_label("Label-free quantification"),
+            Some("NT=label free sample;AC=MS:1002038")
+        );
+        assert_eq!(normalized_label("TMT126"), None);
+        let dda = ProjectFacts {
+            data_protocol: "Top 10 method with dynamic exclusion of 30 s".into(),
+            ..Default::default()
+        };
+        assert!(acquisition_from_text(&dda)
+            .unwrap()
+            .0
+            .contains("PRIDE:0000627"));
+        let both = ProjectFacts {
+            data_protocol: "DDA library and DIA runs".into(),
+            ..Default::default()
+        };
+        assert!(acquisition_from_text(&both).is_none());
+        assert_eq!(
+            biological_replicate_number("WT_rep2_F1").as_deref(),
+            Some("2")
+        );
+        assert_eq!(file_stem("a.d.zip"), "a");
     }
 
     #[test]
