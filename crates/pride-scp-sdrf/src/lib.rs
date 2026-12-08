@@ -10761,6 +10761,7 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_archive_tissue_identity(headers, rows, evidence));
     issues.extend(apply_tissue_region_rows(headers, rows, evidence));
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
+    normalize_template_declarations(headers, rows);
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
@@ -11084,6 +11085,26 @@ fn apply_late_row_isolation(
         });
     }
     issues
+}
+
+/// Template declarations use the `NT=<name>;VV=v<version>` form that
+/// sdrf-annotated-datasets CI parses. Imported `<name> v<version>` values are
+/// rewritten. Other values stay as they are.
+fn normalize_template_declarations(headers: &[String], rows: &mut [Vec<String>]) {
+    let plain = Regex::new(r"^([a-z][a-z0-9-]*) v?([0-9][A-Za-z0-9.+-]*)$")
+        .expect("static template declaration regex");
+    for (j, _) in headers
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.as_str() == "comment[sdrf template]")
+    {
+        for row in rows.iter_mut() {
+            let Some(cell) = row.get_mut(j) else { continue };
+            if let Some(c) = plain.captures(cell.trim()) {
+                *cell = format!("NT={};VV=v{}", &c[1], &c[2]);
+            }
+        }
+    }
 }
 
 /// Rows still lacking an acquisition method take the one dataset-level mode
@@ -13211,7 +13232,7 @@ fn enrich_existing_sdrf_rows(
             }
         }
         if let Some(j) = sc_template_idx {
-            row[j] = format!("single-cell v{SINGLE_CELL_TEMPLATE_VERSION}");
+            row[j] = format!("NT=single-cell;VV=v{SINGLE_CELL_TEMPLATE_VERSION}");
         }
         if let (Some(data_j), Some(uri_j)) = (data_idx, uri_idx) {
             let file = row
@@ -13515,7 +13536,7 @@ fn draft_rows_from_explicit_mappings(
         set(
             &mut row,
             "comment[sdrf template]",
-            format!("single-cell v{SINGLE_CELL_TEMPLATE_VERSION}"),
+            format!("NT=single-cell;VV=v{SINGLE_CELL_TEMPLATE_VERSION}"),
         );
         set(
             &mut row,
@@ -13893,7 +13914,7 @@ fn draft_rows_with_explicit_mappings(
         set(
             &mut row,
             "comment[sdrf template]",
-            format!("single-cell v{SINGLE_CELL_TEMPLATE_VERSION}"),
+            format!("NT=single-cell;VV=v{SINGLE_CELL_TEMPLATE_VERSION}"),
         );
         set(
             &mut row,
@@ -25720,6 +25741,21 @@ mod v18_generalization_tests {
                 .get("technical_replicate")
                 .map(String::as_str),
             Some("1")
+        );
+    }
+
+    #[test]
+    fn template_declarations_use_nt_vv_form() {
+        let headers = ["comment[sdrf template]", "comment[sdrf template]"]
+            .map(String::from)
+            .to_vec();
+        let mut rows = vec![["ms-proteomics v1.1.0", "NT=human;VV=v1.1.0"]
+            .map(String::from)
+            .to_vec()];
+        normalize_template_declarations(&headers, &mut rows);
+        assert_eq!(
+            rows[0],
+            ["NT=ms-proteomics;VV=v1.1.0", "NT=human;VV=v1.1.0"]
         );
     }
 
