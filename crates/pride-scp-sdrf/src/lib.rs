@@ -12573,6 +12573,9 @@ fn validate_draft_with_policy(
     }
     let identity_skeleton = !evidence.existing_sdrf_path.is_empty()
         && is_identity_skeleton_sdrf(Path::new(&evidence.existing_sdrf_path));
+    // Template-driven columns: the selected templates (checked by the external
+    // validator) define the required set, not the single-cell schema.
+    let template_columns = evidence.template_context.uses_template_columns();
     let required: Vec<&str> = if identity_skeleton {
         &[
             "source name",
@@ -12610,7 +12613,7 @@ fn validate_draft_with_policy(
         )
     });
     let mut required = required;
-    if !identity_skeleton && has_single_cell_schema {
+    if !identity_skeleton && !template_columns && has_single_cell_schema {
         required.extend([SC_ISOLATION_METHOD, SC_CELL_IDENTIFIER]);
     }
     let index: HashMap<&str, usize> = headers
@@ -13138,11 +13141,12 @@ fn validate_draft_with_policy(
             if let Some(&j) = index.get(column) {
                 let v = row[j].trim();
                 if !v.chars().all(|c| c.is_ascii_digit()) {
-                    let unresolved_reserved = (identity_skeleton || non_single_role)
-                        && matches!(
-                            v.to_ascii_lowercase().as_str(),
-                            "not available" | "not applicable"
-                        );
+                    let unresolved_reserved =
+                        (identity_skeleton || non_single_role || template_columns)
+                            && matches!(
+                                v.to_ascii_lowercase().as_str(),
+                                "not available" | "not applicable"
+                            );
                     issues.push(ValidationIssue {
                         level: if unresolved_reserved {
                             "warning"
