@@ -94,8 +94,8 @@ observed TMT reporter channels from deposited RAW files. See
 In template mode, the agent fills cells only from sources and records each
 source as an issue. Sources:
 
-- PRIDE project metadata: organism, organism part and disease, only when there
-  is one value; PTMs; instruments.
+- PRIDE project metadata: organism, only when there is one value; PTMs, when
+  the protocol text names no modification; instruments.
 - File names: fraction and technical replicate tokens.
 - Protocol text: modifications, tolerances, dissociation method.
 
@@ -105,6 +105,21 @@ need a curator. The validator gets every selected template (one `--template`
 each). The templates are vendored in
 `crates/pride-scp-sdrf/templates/sdrf_templates.json`. To update them, run
 `scripts/vendor_sdrf_templates.py`.
+
+To see the templates that `auto` selects, without the agent:
+
+```bash
+$B sdrf-detect-templates --snapshot data/snapshot --accessions-file accessions.txt \
+  --output work/templates.jsonl
+```
+
+Each line has the templates, the signal for each template, and the layers
+without a signal (`uncertain`). The detector uses the PRIDE project record and
+file names only. The sample layer comes from the project organisms. To check
+the rules against curated SDRF files (for example
+`sdrf-annotated-datasets/datasets`), run
+`tools/evaluate_template_detection.py --predictions work/templates.jsonl --datasets DIR --split odd`.
+It prints precision and recall for each template and exact match for each layer.
 
 ## HPC run
 

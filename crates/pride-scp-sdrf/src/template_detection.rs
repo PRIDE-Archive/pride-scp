@@ -1,23 +1,25 @@
 //! Detect the SDRF template set (technology, sample and experiment layers) of a
-//! dataset from its public metadata.
+//! dataset from its PRIDE project record and repository file names.
 //!
-//! Inputs are the PRIDE project record, the repository file names and, when
-//! available, publication text. Each selected template carries the signal that
-//! selected it. Without a clear signal for a layer the detector selects only
-//! the safe default (`ms-proteomics` plus the organism layer) and records the
-//! layer as uncertain instead of guessing.
+//! Each selected template carries the signal that selected it. A layer without
+//! a clear signal is left out and recorded as uncertain, so the column set
+//! falls back to the `ms-proteomics` columns instead of a guess.
+//!
+//! The rules were tuned on the even-numbered accessions of
+//! bigbio/sdrf-annotated-datasets and checked on the odd-numbered accessions
+//! with `tools/evaluate_template_detection.py`.
 
 use crate::templates;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy)]
 pub struct TemplateDetectionInput<'a> {
-    pub accession: &'a str,
     pub project: &'a Value,
     pub file_names: &'a [String],
-    pub publication_text: &'a str,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -35,207 +37,336 @@ pub struct TemplateDetection {
     pub uncertain: Vec<String>,
 }
 
-fn text(v: &Value, out: &mut String) {
-    match v {
-        Value::String(s) => {
-            out.push_str(s);
-            out.push(' ');
-        }
-        Value::Array(a) => {
-            for x in a {
-                text(x, out)
+/// File names from a PRIDE files record, without SDRF files, which can be
+/// copies of a curated reference.
+pub fn detection_file_strings(files: &Value) -> Vec<String> {
+    files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.get("fileName").and_then(Value::as_str))
+        .filter(|n| !n.to_ascii_lowercase().contains("sdrf"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Genus -> sample layer, for the organisms most often seen in PRIDE.
+/// Microbes, fungi, protists and viruses have no sample-layer template.
+const VERTEBRATE_GENERA: &str =
+    "mus rattus bos sus gallus danio equus xenopus canis ovis oryctolagus \
+macaca cricetulus capra naja cercopithecus bothrops mesocricetus oncorhynchus salmo felis ursus \
+chlorocebus cavia cervus pan camelus labeo pongo gadus bubalus anas crotalus anser sarcophilus \
+taeniopygia sparus panthera meleagris tenualosa mouse rat papio callithrix heterocephalus \
+monodelphis ornithorhynchus coturnix columba oryzias cyprinus ictalurus lates dicentrarchus \
+scophthalmus salvelinus takifugu carassius ambystoma struthio vicugna lama mustela rousettus \
+myotis tupaia microcebus octodon peromyscus phodopus spermophilus marmota dasypus loxodonta \
+tursiops physeter orcinus gorilla saimiri aotus nomascus ctenopharyngodon oreochromis \
+epinephelus larimichthys silurus pelodiscus alligator anolis python micrurus dendroaspis \
+bungarus vipera agkistrodon echis daboia trimeresurus protobothrops lachesis notechis \
+oxyuranus pseudechis acanthophis hydrophis ophiophagus dromaius";
+const INVERTEBRATE_GENERA: &str =
+    "drosophila caenorhabditis apis bombyx aedes acyrthosiphon anopheles \
+crassostrea conus fasciola schistosoma mytilus ixodes haemonchus nematostella gammarus spodoptera \
+diaphorina orbicella galleria daphnia amphibalanus rhipicephalus rhodnius echinococcus tribolium \
+manduca helicoverpa bombus culex glossina brugia ascaris trichinella strongyloides octopus sepia \
+aplysia lymnaea biomphalaria haliotis pinctada ruditapes penaeus litopenaeus artemia hydra \
+schmidtea ciona strongylocentrotus acropora pocillopora stylophora tetranychus varroa folsomia \
+eisenia lumbricus procambarus eriocheir scylla portunus mizuhopecten chlamys dermatophagoides \
+toxocara onchocerca necator ancylostoma teladorsagia ostertagia trichuris globodera meloidogyne \
+heterodera pristionchus macrobrachium cherax homarus limulus apostichopus stichopus branchiostoma \
+tityus centruroides androctonus leiurus loxosceles latrodectus phoneutria";
+const PLANT_GENERA: &str =
+    "arabidopsis oryza triticum nicotiana solanum zea glycine hordeum brassica \
+vitis physcomitrella physcomitrium pisum medicago cicer arachis citrus populus gossypium pinus \
+saccharum capsicum quercus marchantia eucalyptus coffea malus camellia beta ricinus olea petunia \
+cucumis sorghum lupinus picea prunus avena phaseolus vigna lotus cucurbita helianthus lactuca \
+daucus spinacia manihot musa ananas cocos elaeis theobroma hevea jatropha fragaria pyrus actinidia \
+carica mangifera secale setaria panicum brachypodium lolium festuca sesamum linum cannabis humulus \
+papaver catharanthus artemisia ginkgo selaginella ceratopteris salix betula fagus castanea juglans \
+persea vaccinium rubus rosa chrysanthemum dendrobium phalaenopsis mesembryanthemum thellungiella \
+eutrema camelina raphanus chenopodium amaranthus fagopyrum ipomoea nelumbo sphagnum abies larix \
+cryptomeria";
+
+fn genus_layers() -> &'static HashMap<&'static str, &'static str> {
+    static MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut map = HashMap::new();
+        for (layer, genera) in [
+            ("vertebrates", VERTEBRATE_GENERA),
+            ("invertebrates", INVERTEBRATE_GENERA),
+            ("plants", PLANT_GENERA),
+        ] {
+            for genus in genera.split_whitespace() {
+                map.insert(genus, layer);
             }
         }
-        Value::Object(m) => {
-            for (k, x) in m {
-                out.push_str(k);
-                out.push(' ');
-                text(x, out)
-            }
-        }
-        _ => {}
+        map
+    })
+}
+
+/// (name, accession) of each item of a CV-term list in the project record.
+fn cv_terms(project: &Value, key: &str) -> Vec<(String, String)> {
+    project
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            let field = |k: &str| {
+                item.get(k)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+            };
+            (field("name"), field("accession"))
+        })
+        .collect()
+}
+
+fn field_text(project: &Value, key: &str) -> String {
+    match project.get(key) {
+        Some(Value::String(s)) => s.to_ascii_lowercase(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase(),
+        _ => String::new(),
     }
 }
-fn has(s: &str, terms: &[&str]) -> bool {
-    terms.iter().any(|t| s.contains(t))
-}
-fn ev(name: &str, layer: &str, signal: impl Into<String>, source: &str) -> TemplateEvidence {
-    TemplateEvidence {
-        template: name.into(),
-        layer: layer.into(),
-        signal: signal.into(),
-        source: source.into(),
+
+/// Sample layer from the project organisms: `human` when human is listed,
+/// otherwise the one layer that all known organisms share.
+fn sample_layer(project: &Value) -> Option<(&'static str, String)> {
+    let organisms = cv_terms(project, "organisms");
+    if let Some((name, _)) = organisms.iter().find(|(name, accession)| {
+        accession.ends_with(":9606") || name.starts_with("homo sapiens") || name == "human"
+    }) {
+        return Some(("human", format!("organism '{name}'")));
     }
+    let layers: BTreeSet<&str> = organisms
+        .iter()
+        .filter_map(|(name, _)| {
+            let genus = name.split_whitespace().next()?;
+            genus_layers().get(genus).copied()
+        })
+        .collect();
+    match (layers.len(), layers.first()) {
+        (1, Some(layer)) => Some((
+            layer,
+            format!(
+                "organism genus of {:?}",
+                organisms.iter().map(|o| &o.0).collect::<Vec<_>>()
+            ),
+        )),
+        _ => None,
+    }
+}
+
+fn re(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("static detection pattern")
 }
 
 pub fn detect_templates(input: &TemplateDetectionInput) -> TemplateDetection {
-    let mut all = String::new();
-    text(input.project, &mut all);
-    all.push_str(input.publication_text);
-    all.make_ascii_lowercase();
+    let project = input.project;
+    let title = field_text(project, "title");
+    let keywords = format!(
+        "{} {}",
+        field_text(project, "keywords"),
+        field_text(project, "projectTags")
+    );
+    let description = field_text(project, "projectDescription");
+    let sample_protocol = field_text(project, "sampleProcessingProtocol");
+    let data_protocol = field_text(project, "dataProcessingProtocol");
+    let all = [
+        title.as_str(),
+        keywords.as_str(),
+        description.as_str(),
+        sample_protocol.as_str(),
+        data_protocol.as_str(),
+    ]
+    .join(" ");
+    let organisms = cv_terms(project, "organisms")
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>()
+        .join(" ");
     let files = input
         .file_names
         .iter()
-        .filter(|n| !n.to_ascii_lowercase().contains("sdrf"))
         .map(|n| n.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    let file_text = files.join(" ");
-    let mut templates = vec!["ms-proteomics".to_string()];
-    let mut evidence = vec![ev(
-        "ms-proteomics",
-        "technology",
-        "proteomics project metadata",
-        "project",
-    )];
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let mut templates = Vec::new();
+    let mut evidence = Vec::new();
     let mut uncertain = Vec::new();
-
-    if has(
-        &all,
-        &["metabolomics", "metabolome", "metabolite profiling"],
-    ) {
-        templates[0] = "ms-metabolomics".into();
-        evidence[0] = ev(
-            "ms-metabolomics",
-            "technology",
-            "metabolomics signal",
-            "project",
-        );
-    } else if has(
-        &all,
-        &[
-            "affinity purification",
-            "immunoaffinity",
-            "affinity proteomics",
-        ],
-    ) {
-        templates[0] = "affinity-proteomics".into();
-        evidence[0] = ev(
-            "affinity-proteomics",
-            "technology",
-            "affinity proteomics signal",
-            "project",
-        );
-    }
-
-    let taxon_human = has(&all, &["9606", "homo sapiens", "human"]);
-    let taxon_plant = has(&all, &["3702", "arabidopsis", "plant", "plants"]);
-    let taxon_invert = has(
-        &all,
-        &["invertebrate", "drosophila", "caenorhabditis", "148305"],
-    );
-    let sample = if taxon_human {
-        ("human", "organism human/NEWT signal")
-    } else if taxon_plant {
-        ("plants", "plant organism signal")
-    } else if taxon_invert {
-        ("invertebrates", "invertebrate organism signal")
-    } else {
-        ("vertebrates", "default vertebrate organism layer")
-    };
-    templates.push(sample.0.into());
-    evidence.push(ev(sample.0, "sample", sample.1, "project.organisms"));
-    if sample.0 == "vertebrates" {
-        uncertain.push("sample".into());
-    }
-
-    let is_metabolomics = templates[0].contains("metabolomics");
-    let mut add = |name: &str, signal: &str, source: &str| {
-        if !templates.contains(&name.to_string()) {
-            templates.push(name.into());
-            evidence.push(ev(name, "experiment", signal, source));
+    let mut add = |name: &str, layer: &str, signal: String, source: &str| {
+        if !templates.iter().any(|t| t == name) {
+            templates.push(name.to_string());
+            evidence.push(TemplateEvidence {
+                template: name.into(),
+                layer: layer.into(),
+                signal,
+                source: source.into(),
+            });
         }
     };
-    if has(
-        &all,
-        &[
-            "single-cell",
-            "single cell",
-            "sc proteomics",
-            "single-cell proteomics",
-            "single muscle fiber",
-            "single fiber",
-            "single blastomere",
-            "single oocyte",
-            "single bovine oocyte",
-            "laser capture microdissection",
-            "laser microdissection",
-            "tims tof scp",
-        ],
-    ) || has(&file_text, &["single-cell", "single_cell", "singlecell"])
-    {
+    let found = |pattern: &str, text: &str| re(pattern).find(text).map(|m| m.as_str().to_string());
+
+    // Technology: PRIDE datasets are mass spectrometry proteomics unless an
+    // affinity platform is named.
+    if let Some(m) = found(r"\bolink\b|somascan|proximity extension assay", &all) {
         add(
-            "single-cell",
-            "single-cell signal",
-            "project/file_names/publication",
+            "affinity-proteomics",
+            "technology",
+            format!("text '{m}'"),
+            "project text",
+        );
+    } else {
+        add(
+            "ms-proteomics",
+            "technology",
+            "PRIDE proteomics project".into(),
+            "project",
         );
     }
-    if has(
+
+    let sample = sample_layer(project);
+    let human = matches!(sample, Some(("human", _)));
+    match sample {
+        Some((layer, signal)) => add(layer, "sample", signal, "project.organisms"),
+        None => uncertain.push("sample".to_string()),
+    }
+
+    // Single-cell has high recall on purpose: a single-cell dataset sent to the
+    // bulk column set loses its single-cell columns.
+    if let Some(m) = found(
+        r"single-cell|single cell|sc proteomics|single muscle fiber|single fiber|single blastomere|single oocyte|laser capture microdissection|laser microdissection|tims tof scp",
         &all,
-        &[
-            "data-independent acquisition",
-            "dia acquisition",
-            "dia proteomics",
-            " dia ",
-        ],
-    ) || has(&file_text, &["dia"])
+    )
+    .or_else(|| found(r"single-cell|single_cell|singlecell", &files))
+    {
+        add("single-cell", "experiment", format!("text '{m}'"), "project text or file names");
+    }
+    if let Some(m) = found(
+        r"data[- ]independent acquisition|\bswath\b|\bdia\b|dia-pasef|diapasef",
+        &all,
+    )
+    .or_else(|| found(r"(^|[_\-. ])dia([_\-. ]|$)", &files))
     {
         add(
             "dia-acquisition",
-            "DIA acquisition signal",
-            "project/file_names",
+            "experiment",
+            format!("'{}'", m.trim()),
+            "project text or file names",
         );
     }
-    if has(&all, &["crosslink", "cross-link", "crosslinking"]) {
-        add("crosslinking", "crosslinking signal", "project/publication");
-    }
-    if has(&all, &["immunopeptidom", "mhc ligand", "hLA peptide"]) {
-        add(
-            "immunopeptidomics",
-            "immunopeptidomics signal",
-            "project/publication",
-        );
-    }
-    if has(
+    if let Some(m) = found(
+        r"cross-?link(ing|ed|er)? mass spectrometry|\bxl-?ms\b|\bcl-?ms\b|dsso|\bbs3\b|\bdss\b|crosslinker|cross-linker|chemical cross-?linking|\bdsbu\b|phoda|\bdhsd\b",
         &all,
-        &[
-            "targeted proteom",
-            "parallel reaction monitoring",
-            "selected reaction monitoring",
-            " sr m ",
-        ],
     ) {
         add(
-            "targeted-proteomics",
-            "targeted proteomics signal",
-            "project/publication",
+            "crosslinking",
+            "experiment",
+            format!("text '{m}'"),
+            "project text",
         );
     }
-    if has(&all, &["top-down proteom", "top down proteom"]) {
+    if let Some(m) = found(
+        r"immunopeptidom|mhc[- ](class|ligand|peptide|i\b)|hla[- ](class|ligand|peptide|i\b)|hla peptidome|ligandome",
+        &all,
+    ) {
         add(
-            "top-down",
-            "top-down proteomics signal",
-            "project/publication",
+            "immunopeptidomics",
+            "experiment",
+            format!("text '{m}'"),
+            "project text",
         );
     }
-    if has(&all, &["cell line", "cell-line", "cell lines"]) {
-        add("cell-lines", "cell-line sample signal", "project");
+    if let Some(m) = found(
+        r"cell lines?\b|cell-lines?\b|\bhela\b|\bhek ?293|\bmcf-?7\b|\bjurkat\b|\bhepg2\b|\bu2os\b|\ba549\b|\bk562\b|\bhct ?116\b|\bthp-1\b",
+        &format!("{sample_protocol} {description} {title}"),
+    ) {
+        add(
+            "cell-lines",
+            "experiment",
+            format!("text '{m}'"),
+            "project title, description or sample protocol",
+        );
     }
-    if is_metabolomics && has(&all, &["gas chromatography", " gc-ms", "gc-ms"]) {
-        add("gc-ms-metabolomics", "GC-MS signal", "project");
+    let community = format!("{all} {organisms}");
+    if let Some(m) = found(
+        r"metaproteom|metagenom|microbiome|microbiota|microbial communit",
+        &community,
+    )
+    .or_else(|| found(r"environmental sample|metagenome|uncultured", &organisms))
+    {
+        add(
+            "metaproteomics",
+            "experiment",
+            format!("'{m}'"),
+            "project text or organisms",
+        );
+        if human {
+            if let Some(m) = found(
+                r"\bgut\b|fecal|faecal|feces|faeces|stool|intestin",
+                &community,
+            ) {
+                add(
+                    "human-gut",
+                    "sample",
+                    format!("'{m}'"),
+                    "project text or organisms",
+                );
+            }
+        }
+        if let Some(m) = found(r"\bsoil\b|rhizosphere|sediment", &community) {
+            add(
+                "soil",
+                "sample",
+                format!("'{m}'"),
+                "project text or organisms",
+            );
+        }
+        if let Some(m) = found(
+            r"seawater|sea water|marine water|freshwater|lake water|river water|ocean",
+            &community,
+        ) {
+            add(
+                "water",
+                "sample",
+                format!("'{m}'"),
+                "project text or organisms",
+            );
+        }
     }
-    let problems = templates::registry().selection_problems(&templates);
-    if !problems.is_empty() {
-        templates.retain(|x| templates::registry().layer(x) != Some("experiment"));
-        uncertain.push("experiment".into());
+
+    // Drop experiment templates that conflict with the rest of the selection.
+    let registry = templates::registry();
+    if !registry.selection_problems(&templates).is_empty() {
+        let keep: Vec<bool> = templates
+            .iter()
+            .map(|t| registry.layer(t) != Some("experiment"))
+            .collect();
+        let mut i = 0;
+        templates.retain(|_| {
+            i += 1;
+            keep[i - 1]
+        });
+        let mut j = 0;
+        evidence.retain(|_| {
+            j += 1;
+            keep[j - 1]
+        });
+        uncertain.push("experiment".to_string());
     }
     TemplateDetection {
         templates,
         evidence,
-        uncertain: uncertain
-            .into_iter()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect(),
+        uncertain,
     }
 }
 
@@ -243,29 +374,71 @@ pub fn detect_templates(input: &TemplateDetectionInput) -> TemplateDetection {
 mod tests {
     use super::*;
     use serde_json::json;
-    #[test]
-    fn detects_human_single_cell() {
-        let d = detect_templates(&TemplateDetectionInput {
-            accession: "PXD",
-            project: &json!({"organisms":[{"taxonId":"9606"}],"title":"single-cell proteomics"}),
-            file_names: &[],
-            publication_text: "",
-        });
-        assert!(d.templates.contains(&"human".into()));
-        assert!(d.templates.contains(&"single-cell".into()));
-        assert!(templates::registry()
-            .selection_problems(&d.templates)
-            .is_empty());
+
+    fn detect(project: Value, files: &[&str]) -> Vec<String> {
+        let names = files.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        detect_templates(&TemplateDetectionInput {
+            project: &project,
+            file_names: &names,
+        })
+        .templates
     }
+
     #[test]
-    fn fails_closed() {
+    fn human_single_cell() {
+        let t = detect(
+            json!({"organisms":[{"name":"Homo sapiens (human)","accession":"NEWT:9606"}],"title":"Single-cell proteomics of HeLa"}),
+            &[],
+        );
+        assert_eq!(
+            t,
+            vec!["ms-proteomics", "human", "single-cell", "cell-lines"]
+        );
+        assert!(templates::registry().selection_problems(&t).is_empty());
+    }
+
+    #[test]
+    fn sample_layer_from_organism_genus() {
+        let mouse = json!({"organisms":[{"name":"Mus musculus (mouse)","accession":"NEWT:10090"}],
+            "projectDescription":"Heart tissue was transplanted"});
+        assert_eq!(detect(mouse, &[]), vec!["ms-proteomics", "vertebrates"]);
+        let plant = json!({"organisms":[{"name":"Arabidopsis thaliana (mouse-ear cress)"}]});
+        assert_eq!(detect(plant, &[]), vec!["ms-proteomics", "plants"]);
+        let yeast = json!({"organisms":[{"name":"Saccharomyces cerevisiae"}]});
+        assert_eq!(detect(yeast, &[]), vec!["ms-proteomics"]);
+    }
+
+    #[test]
+    fn affinity_purification_stays_ms_proteomics() {
+        let t = detect(
+            json!({"sampleProcessingProtocol":"affinity purification with anti-FLAG beads"}),
+            &[],
+        );
+        assert_eq!(t, vec!["ms-proteomics"]);
+    }
+
+    #[test]
+    fn dia_from_file_names_needs_a_token() {
+        assert_eq!(
+            detect(json!({}), &["sample_DIA_01.raw"]),
+            vec!["ms-proteomics", "dia-acquisition"]
+        );
+        assert_eq!(detect(json!({}), &["media_01.raw"]), vec!["ms-proteomics"]);
+    }
+
+    #[test]
+    fn no_signal_fails_closed() {
         let d = detect_templates(&TemplateDetectionInput {
-            accession: "PXD",
             project: &json!({}),
             file_names: &[],
-            publication_text: "",
         });
-        assert_eq!(d.templates, vec!["ms-proteomics", "vertebrates"]);
+        assert_eq!(d.templates, vec!["ms-proteomics"]);
         assert!(d.uncertain.contains(&"sample".into()));
+    }
+
+    #[test]
+    fn file_strings_drop_sdrf_files() {
+        let files = json!([{"fileName":"a.raw"},{"fileName":"PXD1.sdrf.tsv"},{"other":"x"}]);
+        assert_eq!(detection_file_strings(&files), vec!["a.raw"]);
     }
 }

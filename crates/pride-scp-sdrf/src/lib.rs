@@ -769,13 +769,11 @@ fn looks_raw(name: &str, category: &str) -> bool {
 /// Template set for one accession. `single-cell` mode keeps the legacy fixed
 /// column set (empty context). `auto` runs the detector; an explicit list is
 /// used as given. Project facts are copied so later passes need no snapshot.
-fn build_template_context(
-    mode: &str,
-    accession: &str,
-    project: &Value,
-    files: &Value,
-    manuscript_sources: &[String],
-) -> TemplateContext {
+/// The detector input is the same as for `sdrf-detect-templates`, where the
+/// rules were evaluated: PRIDE metadata and file records, no publication text.
+/// Publication text often names other study types (for example single-cell
+/// work in the introduction).
+fn build_template_context(mode: &str, project: &Value, files: &Value) -> TemplateContext {
     let (mode, explicit) = template_projection::parse_template_mode(mode);
     if mode == template_projection::TEMPLATE_MODE_SINGLE_CELL {
         return TemplateContext::default();
@@ -789,28 +787,11 @@ fn build_template_context(
             facts,
         };
     }
-    // SDRF files in the repository can be copies of a curated reference.
-    let file_names = extract_file_records(files, |_, _| true)
-        .into_iter()
-        .map(|f| f.file_name)
-        .filter(|n| !n.to_ascii_lowercase().contains("sdrf"))
-        .collect::<Vec<_>>();
-    let mut text = String::new();
-    for path in manuscript_sources {
-        if let Ok(t) = fs::read_to_string(path) {
-            text.push_str(&t);
-            text.push('\n');
-        }
-        if text.len() > 400_000 {
-            break;
-        }
-    }
+    let file_names = template_detection::detection_file_strings(files);
     let detection =
         template_detection::detect_templates(&template_detection::TemplateDetectionInput {
-            accession,
             project,
             file_names: &file_names,
-            publication_text: &text,
         });
     TemplateContext {
         mode,
@@ -5766,13 +5747,7 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         &archive_members,
     )?;
     metadata_scaffold.archive_members = archive_members;
-    let template_context = build_template_context(
-        &opts.template_mode,
-        accession,
-        &project,
-        &files,
-        &manuscript_sources,
-    );
+    let template_context = build_template_context(&opts.template_mode, &project, &files);
 
     Ok(DatasetEvidence {
         accession: accession.to_string(),

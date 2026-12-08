@@ -5,14 +5,16 @@
 //! `template_detection`), and columns that the single-cell generator does not
 //! fill are completed from source metadata with fixed rules:
 //!
-//! - PRIDE project metadata: organism, organism part, disease, identified PTMs,
-//!   instrument, quantification method.
-//! - Protocol and publication text: modification parameters, mass
-//!   tolerances, dissociation method.
+//! - PRIDE project metadata: organism, identified PTMs, instrument,
+//!   quantification method.
+//! - Protocol text: modification parameters, mass tolerances, dissociation
+//!   method.
 //! - Repository file names: fraction and technical replicate numbers.
 //!
 //! A rule fills a cell only when the cell is missing and the source gives one
-//! unambiguous value. Every filled column produces a warning-level issue that
+//! unambiguous value. PRIDE organism parts and diseases are not used: on the
+//! sdrf-annotated-datasets corpus they agree with the curated value in only
+//! about half of the projects. Every filled column produces a warning-level issue that
 //! names the source. Columns without a source stay `not available`.
 
 use crate::templates::{order_headers, registry};
@@ -31,10 +33,6 @@ pub(crate) const TEMPLATE_MODE_AUTO: &str = "auto";
 pub(crate) struct ProjectFacts {
     #[serde(default)]
     pub organisms: Vec<String>,
-    #[serde(default)]
-    pub organism_parts: Vec<String>,
-    #[serde(default)]
-    pub diseases: Vec<String>,
     #[serde(default)]
     pub ptms: Vec<String>,
     #[serde(default)]
@@ -116,8 +114,6 @@ pub(crate) fn project_facts(project: &Value) -> ProjectFacts {
     };
     ProjectFacts {
         organisms: cv_names(project, "organisms"),
-        organism_parts: cv_names(project, "organismParts"),
-        diseases: cv_names(project, "diseases"),
         ptms: cv_names(project, "identifiedPTMStrings"),
         instruments: cv_names(project, "instruments"),
         quantification_methods: cv_names(project, "quantificationMethods"),
@@ -152,15 +148,6 @@ fn is_missing(value: &str) -> bool {
     v.is_empty() || v == "not available" || v == "not applicable"
 }
 
-fn is_reserved_fact(name: &str) -> bool {
-    let v = name.trim().to_ascii_lowercase();
-    v.is_empty()
-        || v == "not available"
-        || v == "not applicable"
-        || v == "unknown"
-        || v.starts_with("no ptms")
-}
-
 /// Organism name without the NEWT common-name suffix: `Homo sapiens (human)`.
 fn organism_name(fact: &str) -> String {
     let name = name_of(fact);
@@ -168,14 +155,6 @@ fn organism_name(fact: &str) -> String {
         Some(i) => name[..i].trim().to_string(),
         None => name.to_string(),
     }
-}
-
-/// PRIDE organism parts that describe the sample form, not the anatomy.
-fn is_generic_organism_part(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_lowercase().as_str(),
-        "cell culture" | "cell line" | "cell" | "whole body" | "blood plasma fraction"
-    )
 }
 
 fn single<'a>(values: impl Iterator<Item = &'a String>) -> Option<String> {
@@ -307,25 +286,27 @@ fn ptm_modification(fact: &str) -> Option<Modification> {
     }
 }
 
-/// Modifications from the PRIDE PTM list and the data-processing protocol.
-/// The PRIDE list is the identified PTMs, so it is used first; protocol text
-/// adds modifications that the list omits.
+/// Modifications named in the protocol text (the search settings). The PRIDE
+/// identified-PTM list is used only when the text names none: it lists PTMs
+/// found in the results, which can differ from the searched set.
 fn dataset_modifications(facts: &ProjectFacts) -> (Vec<Modification>, Vec<String>) {
     let mut mods: Vec<Modification> = Vec::new();
     let mut sources = Vec::new();
-    for fact in &facts.ptms {
-        if let Some(m) = ptm_modification(fact) {
-            if !mods.contains(&m) {
-                sources.push(format!("project.identifiedPTMStrings '{}'", name_of(fact)));
-                mods.push(m);
-            }
-        }
-    }
     let text = format!("{}\n{}", facts.data_protocol, facts.sample_protocol);
     for (m, snippet) in text_modifications(&text) {
         if !mods.contains(&m) {
             sources.push(format!("protocol text '...{}...'", snippet.trim()));
             mods.push(m);
+        }
+    }
+    if mods.is_empty() {
+        for fact in &facts.ptms {
+            if let Some(m) = ptm_modification(fact) {
+                if !mods.contains(&m) {
+                    sources.push(format!("project.identifiedPTMStrings '{}'", name_of(fact)));
+                    mods.push(m);
+                }
+            }
         }
     }
     mods.sort_by_key(|m| (!m.fixed, m.name));
@@ -529,31 +510,6 @@ pub(crate) fn project_to_templates(
             .collect::<Vec<_>>()
             .iter(),
     );
-    let organism_part = single(
-        facts
-            .organism_parts
-            .iter()
-            .map(|p| name_of(p).to_ascii_lowercase())
-            .filter(|p| !is_generic_organism_part(p) && !is_reserved_fact(p))
-            .collect::<Vec<_>>()
-            .iter(),
-    );
-    let disease = single(
-        facts
-            .diseases
-            .iter()
-            .map(|d| name_of(d).to_ascii_lowercase())
-            .filter(|d| !is_reserved_fact(d))
-            .map(|d| {
-                if d == "disease free" {
-                    "normal".to_string()
-                } else {
-                    d
-                }
-            })
-            .collect::<Vec<_>>()
-            .iter(),
-    );
     let protocol_text = format!("{}\n{}", facts.data_protocol, facts.sample_protocol);
     let precursor = tolerance(
         &protocol_text,
@@ -600,16 +556,6 @@ pub(crate) fn project_to_templates(
                 "characteristics[organism]" if is_missing(&existing) => {
                     if let Some(v) = &organism {
                         set(v.clone(), "project.organisms".into());
-                    }
-                }
-                "characteristics[organism part]" if is_missing(&existing) => {
-                    if let Some(v) = &organism_part {
-                        set(v.clone(), "project.organismParts".into());
-                    }
-                }
-                "characteristics[disease]" if is_missing(&existing) => {
-                    if let Some(v) = &disease {
-                        set(v.clone(), "project.diseases".into());
                     }
                 }
                 "comment[precursor mass tolerance]" if is_missing(&existing) => {
@@ -705,7 +651,15 @@ mod tests {
         assert_eq!(organism_name(&facts.organisms[0]), "Homo sapiens");
         let (mods, _) = dataset_modifications(&facts);
         let names: Vec<_> = mods.iter().map(|m| m.name).collect();
-        assert_eq!(names, vec!["Carbamidomethyl", "Acetyl", "Oxidation"]);
+        // The protocol names a modification, so the PRIDE PTM list is not used.
+        assert_eq!(names, vec!["Acetyl"]);
+        let no_text = ProjectFacts {
+            data_protocol: String::new(),
+            ..facts.clone()
+        };
+        let (mods, _) = dataset_modifications(&no_text);
+        let names: Vec<_> = mods.iter().map(|m| m.name).collect();
+        assert_eq!(names, vec!["Carbamidomethyl", "Oxidation"]);
         assert_eq!(
             CARBAMIDOMETHYL.serialize(),
             "NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed"

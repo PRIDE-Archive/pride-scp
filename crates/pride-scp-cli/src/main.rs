@@ -9,7 +9,7 @@ use pride_scp_index::{
 use pride_scp_sdrf::{
     audit_sdrf_sources, discover_sdrf_designs, rerun_sdrf_late_passes, resolve_sdrf_sources,
     run_scientific_sdrf_agent,
-    template_detection::{detect_templates, TemplateDetectionInput},
+    template_detection::{detect_templates, detection_file_strings, TemplateDetectionInput},
     SdrfAuditOptions, SdrfDesignDiscoveryOptions, SdrfResolveOptions, SdrfScientificAgentOptions,
     DEFAULT_OLLAMA_URL as DEFAULT_SDRF_OLLAMA_URL,
 };
@@ -466,30 +466,10 @@ async fn main() -> Result<()> {
                 } else {
                     serde_json::Value::Null
                 };
-                let mut names = Vec::new();
-                fn collect(v: &serde_json::Value, out: &mut Vec<String>) {
-                    match v {
-                        serde_json::Value::String(s) => out.push(s.clone()),
-                        serde_json::Value::Array(a) => {
-                            for x in a {
-                                collect(x, out)
-                            }
-                        }
-                        serde_json::Value::Object(m) => {
-                            for x in m.values() {
-                                collect(x, out)
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                collect(&files, &mut names);
-                names.retain(|n| !n.to_ascii_lowercase().contains("sdrf"));
+                let names = detection_file_strings(&files);
                 let d = detect_templates(&TemplateDetectionInput {
-                    accession: &accession,
                     project: &project,
                     file_names: &names,
-                    publication_text: "",
                 });
                 use std::io::Write;
                 writeln!(
