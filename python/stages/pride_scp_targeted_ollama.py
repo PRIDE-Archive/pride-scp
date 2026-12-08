@@ -5126,7 +5126,7 @@ def build_catalogue_note(
 # CLI
 # ---------------------------------------------------------------------------
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=(
             "Hybrid local annotation pipeline for PRIDE single-cell "
@@ -5136,8 +5136,8 @@ def parse_args():
 
     parser.add_argument(
         "--pdf",
-        required=True,
-        help="Publication PDF",
+        default=None,
+        help="Publication PDF. Required unless --source-text is supplied.",
     )
 
     parser.add_argument(
@@ -5315,7 +5315,10 @@ def parse_args():
         help="Output JSON path. Default: <pdf>.pride_annotation.json",
     )
 
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+    if not args.pdf and not args.source_text:
+        parser.error("supply --pdf or --source-text")
+    return args
 
 
 # ---------------------------------------------------------------------------

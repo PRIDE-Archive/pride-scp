@@ -43,7 +43,13 @@ annotations for a set of accessions into one portable bundle for an HPC run.
 
 ## Local run
 
+Prerequisites: Rust, Python 3.12, Ollama and the `parse_sdrf` validator from
+`sdrf-pipelines`:
+
 ```bash
+python3 -m pip install -r python/requirements.txt -r python/requirements-bigbio.txt
+PARSE_SDRF=$(command -v parse_sdrf) || { echo "parse_sdrf not found" >&2; exit 1; }
+
 cargo build --release -p pride-scp-cli
 B=target/release/pride-scp
 
@@ -51,6 +57,9 @@ $B snapshot --accessions-file accessions.txt --output data/snapshot
 python3 python/stages/01_fetch_pride_publications.py --accessions-file accessions.txt --output work/pubs.tsv
 python3 python/stages/02_download_publication_pdfs.py work/pubs.tsv --output work/pubs_pdf.tsv --pdf-dir work/pdfs
 python3 python/stages/03_resolve_publication_content.py work/pubs_pdf.tsv --output work/publication_manifest.tsv --content-dir work/content
+# Optional. Writes work/annotations/<PXD>/ (needs Ollama, see below).
+python3 python/stages/04_run_pride_scp_annotations.py work/publication_manifest.tsv \
+  --targeted-script python/stages/pride_scp_targeted_ollama.py --all-valid-content --output-dir work
 scripts/list_all_archives.sh accessions.txt data/snapshot work/annotations
 $B sdrf-resolve --accessions-file accessions.txt --snapshot data/snapshot --output work/sdrf_sources
 $B sdrf-discover-design --accessions-file accessions.txt --snapshot data/snapshot --output work/design
@@ -61,7 +70,7 @@ printf 'FROM qwen3.6:27b\nPARAMETER temperature 0\n' > Modelfile && ollama creat
 $B sdrf-agent --accessions-file accessions.txt --snapshot data/snapshot \
   --publication-manifest work/publication_manifest.tsv --annotations-dir work/annotations \
   --resolved-sdrf-dir work/sdrf_sources/resolved --design-discovery-dir work/design \
-  --model qwen3.6:27b-t0 --external-validator "$(command -v parse_sdrf)" \
+  --model qwen3.6:27b-t0 --external-validator "$PARSE_SDRF" \
   --external-validator-template single-cell --output work/sdrf
 ```
 
@@ -72,14 +81,31 @@ observed TMT reporter channels from deposited RAW files. See
 ## HPC run
 
 `scripts/slurm/sdrf_agent.sbatch` runs the agent inside the PRIDE-SCP SIF with a
-private Ollama server on one GPU. All paths come from environment variables:
+job-local Ollama server on one GPU. It uses `apptainer`, or `singularity` if
+`apptainer` is not available. All paths come from environment variables:
 
 ```bash
-export PRIDE_SCP_SIF=/path/pride-scp.sif PRIDE_SCP_BIN=/path/pride-scp
+export PRIDE_SCP_SIF=/path/pride-scp.sif PRIDE_SCP_BIN=pride-scp
 export OLLAMA_MODEL_DIR=/path/ollama-models INPUT_BUNDLE=/path/bundle
-export ACCESSIONS=/path/accessions.txt OUT=/path/output PARSE_SDRF=/path/parse_sdrf
+export ACCESSIONS=/path/accessions.txt OUT=/path/output
+mkdir -p logs
 sbatch --output=logs/%j.out scripts/slurm/sdrf_agent.sbatch
 ```
+
+The job uses the `parse_sdrf` in the image. To use a different validator, set
+`PARSE_SDRF` to a path that is executable inside the container and add its
+directories to `EXTRA_BINDS`. The job checks the validator before it starts.
+
+The job fails (exit 3) when no requested accession gives a draft. Partial
+results are in `$OUT/scientific_agent_results.tsv` and
+`$OUT/scientific_agent_summary.json` (`successful`, `errors`,
+`incomplete_drafts`).
+
+The Ollama server listens on a random loopback port. Loopback is not isolated
+from other jobs on a shared node, so the job starts the agent only after `ss`
+shows that the port belongs to its own `ollama` process. A process of another
+user on that port stops the job. For full isolation, run on an exclusive node
+(`#SBATCH --exclusive`).
 
 The container build is described in [`github_container_registry.md`](github_container_registry.md).
 

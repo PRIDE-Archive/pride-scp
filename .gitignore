@@ -14,7 +14,7 @@ __pycache__/
 /persistent_cache/
 /publication_pdfs/
 /manual_pdfs/
-/0
+/pride_scp_annotations/
 
 # Local run bundles, handoffs, continuation prompts and notes
 /PRIDE_SCP_*

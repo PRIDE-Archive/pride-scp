@@ -1,21 +1,25 @@
 #!/bin/bash -l
-# Run `pride-scp sdrf-agent` on one GPU node with a private Ollama server.
+# Run `pride-scp sdrf-agent` on one GPU node with a job-local Ollama server.
 #
 # Required environment:
-#   PRIDE_SCP_SIF     PRIDE-SCP Singularity/Apptainer image (contains ollama)
-#   PRIDE_SCP_BIN     pride-scp binary (or set to "pride-scp" to use the one in the image)
+#   PRIDE_SCP_SIF     PRIDE-SCP Apptainer/Singularity image (contains ollama and parse_sdrf)
+#   PRIDE_SCP_BIN     pride-scp binary (a host path, or "pride-scp" to use the one in the image)
 #   OLLAMA_MODEL_DIR  Ollama model store that holds the base model
 #   INPUT_BUNDLE      bundle from scripts/prepare_hpc_semantic_inputs.py
 #                     (snapshot/, publication_manifest.tsv, annotations/)
 #   ACCESSIONS        accession list, one PXD per line
 #   OUT               output directory
-#   PARSE_SDRF        parse_sdrf executable used as the external validator
 # Optional environment:
+#   PARSE_SDRF        validator executable inside the container (default: parse_sdrf in the image)
+#   EXTRA_BINDS       space-separated host directories to bind (for example for PARSE_SDRF)
 #   RESOLVED_SDRF_DIR, DESIGN_DISCOVERY_DIR, PRIDEQC_WORK_DIR,
 #   BASE_MODEL (default qwen3.6:27b), MODEL (default qwen3.6:27b-t0),
 #   SINGULARITY_MODULE (module to load, for example singularityce/4.1.0)
 #
-# Usage: sbatch --output=logs/%j.out scripts/slurm/sdrf_agent.sbatch
+# Exit codes: 0 at least one accession gave a draft, 2 setup failure,
+#             3 no accession gave a draft, other: sdrf-agent exit code.
+#
+# Usage: mkdir -p logs && sbatch --output=logs/%j.out scripts/slurm/sdrf_agent.sbatch
 #SBATCH --job-name=pride-scp-sdrf-agent
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
@@ -23,10 +27,20 @@
 #SBATCH --time=12:00:00
 set -euo pipefail
 : "${PRIDE_SCP_SIF:?}" "${PRIDE_SCP_BIN:?}" "${OLLAMA_MODEL_DIR:?}" "${INPUT_BUNDLE:?}"
-: "${ACCESSIONS:?}" "${OUT:?}" "${PARSE_SDRF:?}"
+: "${ACCESSIONS:?}" "${OUT:?}"
+PARSE_SDRF=${PARSE_SDRF:-parse_sdrf}
 BASE_MODEL=${BASE_MODEL:-qwen3.6:27b}
 MODEL=${MODEL:-qwen3.6:27b-t0}
 if [ -n "${SINGULARITY_MODULE:-}" ]; then module load "$SINGULARITY_MODULE"; fi
+if command -v apptainer >/dev/null 2>&1; then
+  CONTAINER_BIN=apptainer
+elif command -v singularity >/dev/null 2>&1; then
+  CONTAINER_BIN=singularity
+else
+  echo "ERROR: neither apptainer nor singularity is available" >&2
+  exit 2
+fi
+command -v ss >/dev/null 2>&1 || { echo "ERROR: ss (iproute2) is required to verify the Ollama port owner" >&2; exit 2; }
 
 LOGS=$OUT/logs
 mkdir -p "$OUT" "$LOGS"
@@ -46,24 +60,44 @@ cp -a "$OLLAMA_MODEL_DIR/." "$TEMP/models/"
 PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')
 HOST=127.0.0.1:$PORT
 ENV="OLLAMA_HOST=$HOST,OLLAMA_MODELS=$TEMP/models,OLLAMA_NO_CLOUD=1,OLLAMA_KEEP_ALIVE=10m,OLLAMA_CONTEXT_LENGTH=65536,OLLAMA_NUM_PARALLEL=1"
-SING=(singularity exec --nv --cleanenv --bind "$TEMP:$TEMP" --env "$ENV" "$PRIDE_SCP_SIF" /usr/bin/env "HOME=$TEMP/home")
+SING=("$CONTAINER_BIN" exec --nv --cleanenv --bind "$TEMP:$TEMP" --env "$ENV" "$PRIDE_SCP_SIF" /usr/bin/env "HOME=$TEMP/home")
 BINDS=()
-for d in "$INPUT_BUNDLE" "$OUT" "$(dirname "$ACCESSIONS")" "$(dirname "$PARSE_SDRF")" "$TEMP" \
+for d in "$INPUT_BUNDLE" "$OUT" "$(dirname "$ACCESSIONS")" "$TEMP" \
          ${RESOLVED_SDRF_DIR:+"$RESOLVED_SDRF_DIR"} ${DESIGN_DISCOVERY_DIR:+"$DESIGN_DISCOVERY_DIR"} \
-         ${PRIDEQC_WORK_DIR:+"$PRIDEQC_WORK_DIR"}; do
+         ${PRIDEQC_WORK_DIR:+"$PRIDEQC_WORK_DIR"} ${EXTRA_BINDS:-}; do
   BINDS+=(--bind "$d:$d")
 done
 if [ -f "$PRIDE_SCP_BIN" ]; then BINDS+=(--bind "$(dirname "$PRIDE_SCP_BIN"):$(dirname "$PRIDE_SCP_BIN")"); fi
-CLI=(singularity exec --cleanenv "${BINDS[@]}" "$PRIDE_SCP_SIF" /usr/bin/env "HOME=$TEMP/home")
+CLI=("$CONTAINER_BIN" exec --cleanenv "${BINDS[@]}" "$PRIDE_SCP_SIF" /usr/bin/env "HOME=$TEMP/home")
+
+# The validator must run inside the container, so check it there.
+"${CLI[@]}" sh -c 'command -v "$1" >/dev/null && "$1" --help >/dev/null' _ "$PARSE_SDRF" \
+  || { echo "ERROR: validator '$PARSE_SDRF' is not executable inside $PRIDE_SCP_SIF" >&2; exit 2; }
+
+# The loopback port is visible to other jobs on the node. Accept the server only
+# when the listening socket belongs to this job's own ollama process. `ss -p`
+# shows the owner only for processes of the current user, so a listener with no
+# visible owner is never accepted.
+port_owned_by_ollama() {
+  local listeners
+  listeners=$(ss -ltnpH "sport = :$PORT" 2>/dev/null)
+  [[ $listeners == *'users:(("ollama"'* ]] && return 0
+  if [[ $listeners == *'users:'* ]]; then
+    echo "ERROR: port $PORT is held by another process: $listeners" >&2
+    exit 2
+  fi
+  return 1
+}
 
 "${SING[@]}" ollama serve > "$LOGS/ollama.log" 2>&1 &
 SERVER_PID=$!
+READY=0
 for _ in $(seq 1 90); do
-  curl --silent --fail "http://$HOST/api/version" >/dev/null && break
+  if port_owned_by_ollama && curl --silent --fail "http://$HOST/api/version" >/dev/null; then READY=1; break; fi
   kill -0 "$SERVER_PID" 2>/dev/null || { tail -80 "$LOGS/ollama.log"; exit 2; }
   sleep 2
 done
-curl --silent --fail "http://$HOST/api/version" >/dev/null
+[ "$READY" = 1 ] || { echo "ERROR: no Ollama server owned by this job is listening on port $PORT" >&2; tail -80 "$LOGS/ollama.log"; exit 2; }
 
 # Deterministic decoding: temperature 0 variant of the base model.
 printf 'FROM %s\nPARAMETER temperature 0\n' "$BASE_MODEL" > "$TEMP/Modelfile"
@@ -74,6 +108,9 @@ OPTIONAL=()
 [ -n "${DESIGN_DISCOVERY_DIR:-}" ] && OPTIONAL+=(--design-discovery-dir "$DESIGN_DISCOVERY_DIR")
 [ -n "${PRIDEQC_WORK_DIR:-}" ] && OPTIONAL+=(--prideqc --prideqc-install-if-missing --prideqc-work-dir "$PRIDEQC_WORK_DIR" --prideqc-max-files 16)
 
+SUMMARY=$OUT/scientific_agent_summary.json
+# Keep a summary from an earlier run apart so only this run's summary is checked.
+if [ -f "$SUMMARY" ]; then mv -f "$SUMMARY" "$SUMMARY.prev"; fi
 set +e
 "${CLI[@]}" "$PRIDE_SCP_BIN" sdrf-agent \
   --accessions-file "$ACCESSIONS" \
@@ -90,4 +127,16 @@ set +e
 RC=$?
 set -e
 echo "AGENT_EXIT=$RC" >> "$LOGS/agent.stderr"
-exit "$RC"
+[ "$RC" = 0 ] || exit "$RC"
+
+# sdrf-agent exits 0 even when every accession failed. Check this run's summary.
+if [ ! -f "$SUMMARY" ]; then
+  echo "ERROR: sdrf-agent did not write $SUMMARY" >&2
+  exit 3
+fi
+read -r SUCCESSFUL REQUESTED < <(python3 -c 'import json,sys;s=json.load(open(sys.argv[1]));print(s["successful"],s["accessions_requested"])' "$SUMMARY")
+echo "accessions requested=$REQUESTED successful=$SUCCESSFUL (details: $OUT/scientific_agent_results.tsv)"
+if [ "$SUCCESSFUL" = 0 ]; then
+  echo "ERROR: no accession gave a draft; see $OUT/scientific_agent_results.tsv" >&2
+  exit 3
+fi

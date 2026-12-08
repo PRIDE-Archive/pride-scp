@@ -14,7 +14,9 @@ packages in `requirements.txt` (Python 3.12).
 `pride_scp_targeted_ollama.py` once per publication.
 
 The stage 03 manifest is the `--publication-manifest` of `pride-scp sdrf-agent`.
-The stage 04 output directory goes into `--annotations-dir`. See
+Stage 04 writes `<output-dir>/annotations/<PXD>/` (default output directory
+`pride_scp_annotations`). Give `<output-dir>/annotations`, for example
+`pride_scp_annotations/annotations`, to `--annotations-dir`. See
 [`../docs/sdrf_agent.md`](../docs/sdrf_agent.md).
 
 `requirements-bigbio.txt` pins `sdrf-pipelines` (the `parse_sdrf` validator) for
