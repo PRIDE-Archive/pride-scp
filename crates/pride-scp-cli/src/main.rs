@@ -178,8 +178,6 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Execute blocker-directed PRIDE evidence acquisition tasks from the SDRF harness.
-    /// Community-annotated SDRFs are recorded separately and are never promoted to depositor evidence.
     /// Deterministically audit already-resolved SDRFs without invoking Ollama.
     /// Reports validator errors/warnings and target fields that would still need enrichment.
     SdrfAudit {
