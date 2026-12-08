@@ -10657,6 +10657,8 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_non_cell_material_identifiers(headers, rows));
     issues.extend(apply_late_row_isolation(headers, rows, evidence));
     issues.extend(apply_bulk_extract_rows(headers, rows, evidence));
+    issues.extend(apply_archive_tissue_identity(headers, rows, evidence));
+    issues.extend(apply_tissue_region_rows(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
@@ -10980,6 +10982,323 @@ fn apply_late_row_isolation(
         });
     }
     issues
+}
+
+const TISSUE_ORGANS: &str = "liver|tonsil|kidney|brain|heart|lung|spleen|colon|pancreas|skin|retina|testis|ovary|breast|prostate|placenta|stomach|thymus|cortex|hippocampus|cerebellum";
+
+fn species_taxon(adjective: &str) -> Option<&'static str> {
+    Some(match adjective {
+        "human" => "Homo sapiens",
+        "mouse" | "murine" => "Mus musculus",
+        "rat" => "Rattus norvegicus",
+        "porcine" | "pig" => "Sus scrofa",
+        "bovine" => "Bos taurus",
+        "zebrafish" => "Danio rerio",
+        _ => return None,
+    })
+}
+
+/// Organ -> taxa it is paired with in the text ("murine liver", "human FFPE
+/// tonsil"). An organ paired with several taxa maps to all of them.
+fn species_organ_pairs(evidence_text: &str) -> BTreeMap<String, BTreeSet<&'static str>> {
+    let re = Regex::new(&format!(
+        r"\b(human|murine|mouse|rat|porcine|pig|bovine|zebrafish)\s+(?:ffpe\s+|fixed\s+|frozen\s+|fresh\s+)?({TISSUE_ORGANS})\b"
+    ))
+    .expect("static species organ regex");
+    let mut pairs: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
+    for c in re.captures_iter(evidence_text) {
+        if let Some(taxon) = species_taxon(&c[1]) {
+            pairs.entry(c[2].to_string()).or_default().insert(taxon);
+        }
+    }
+    pairs
+}
+
+/// Lower-case word tokens of an archive stem, split at separators and
+/// camel-case boundaries ("Figure2_MouseLiverTitration" -> figure2, mouse,
+/// liver, titration).
+fn archive_name_tokens(archive: &str) -> Vec<String> {
+    let stem = archive.split('.').next().unwrap_or("");
+    let mut spaced = String::new();
+    let mut prev_lower = false;
+    for ch in stem.chars() {
+        if ch.is_ascii_uppercase() && prev_lower {
+            spaced.push(' ');
+        }
+        prev_lower = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        spaced.push(ch.to_ascii_lowercase());
+    }
+    spaced
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// (taxon, organ) of a repository archive that holds one tissue experiment,
+/// in order of directness:
+/// 1. the archive names an organ the text pairs with exactly one taxon
+///    ("Figure3_TonsilTitration" + "human tonsil");
+/// 2. the archive names a main figure ("Figure1_...") and every sentence
+///    citing that figure's panels names one organ of one taxon ("liver tissue
+///    amounts were highly consistent (Figures 1C-1E)" + "murine liver");
+/// 3. the archive is a method comparison/titration naming no organ, and the
+///    text states one benchmarking tissue ("Benchmarking in the murine
+///    liver").
+/// Anything ambiguous gives nothing.
+fn archive_tissue_identity(archive: &str, evidence_text: &str) -> Option<(String, String)> {
+    let tokens = archive_name_tokens(archive);
+    if tokens.is_empty() {
+        return None;
+    }
+    let pairs = species_organ_pairs(evidence_text);
+    let single = |organ: &str| {
+        pairs
+            .get(organ)
+            .filter(|t| t.len() == 1)
+            .and_then(|t| t.iter().next())
+            .map(|t| (t.to_string(), organ.to_string()))
+    };
+    let named = tokens
+        .iter()
+        .filter(|t| pairs.contains_key(t.as_str()))
+        .collect::<BTreeSet<_>>();
+    if !named.is_empty() {
+        let found = named
+            .iter()
+            .map(|o| single(o))
+            .collect::<Option<BTreeSet<_>>>()?;
+        return (found.len() == 1).then(|| found.into_iter().next().unwrap());
+    }
+    let figure = Regex::new(r"^figure(\d+)$").expect("static figure token regex");
+    let main_figure = tokens.iter().enumerate().find_map(|(i, t)| {
+        let n = figure.captures(t)?[1].to_string();
+        let qualified = i > 0
+            && matches!(
+                tokens[i - 1].as_str(),
+                "data" | "extended" | "supplementary" | "supplemental" | "s"
+            );
+        (!qualified).then_some(n)
+    });
+    if let Some(n) = main_figure {
+        let cite = Regex::new(&format!(
+            r"\bfig(?:ure)?s?\.?\s+{n}[a-z]?\b(?:\s*[-\u{{2013}}]\s*{n}?[a-z]\b)?"
+        ))
+        .expect("figure citation regex");
+        let organ_re = Regex::new(&format!(r"\b({TISSUE_ORGANS})\b")).expect("static organ regex");
+        let mut organs = BTreeSet::new();
+        for sentence in evidence_text.split(". ").filter(|s| cite.is_match(s)) {
+            organs.extend(organ_re.captures_iter(sentence).map(|c| c[1].to_string()));
+        }
+        if organs.len() == 1 {
+            if let Some(found) = single(organs.iter().next().unwrap()) {
+                return Some(found);
+            }
+        }
+    }
+    let method = tokens.iter().any(|t| {
+        matches!(
+            t.as_str(),
+            "comparison"
+                | "retrieval"
+                | "benchmark"
+                | "benchmarking"
+                | "optimization"
+                | "optimisation"
+                | "titration"
+        )
+    });
+    if !method {
+        return None;
+    }
+    let bench = Regex::new(&format!(
+        r"\bbenchmark(?:ing|ed)?\s+(?:in|on|with|using)\s+(?:the\s+)?(human|murine|mouse|rat|porcine|pig|bovine|zebrafish)\s+(?:ffpe\s+)?({TISSUE_ORGANS})\b"
+    ))
+    .expect("static benchmark tissue regex");
+    let found = bench
+        .captures_iter(evidence_text)
+        .filter_map(|c| species_taxon(&c[1]).map(|t| (t.to_string(), c[2].to_string())))
+        .collect::<BTreeSet<_>>();
+    (found.len() == 1).then(|| found.into_iter().next().unwrap())
+}
+
+/// Organism (when unresolved and declared for the project) and organism part
+/// (when missing) of rows inside an archive that holds one tissue experiment.
+fn apply_archive_tissue_identity(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let (Some(org_idx), Some(uri_idx)) = (
+        header_first_index(headers, "characteristics[organism]"),
+        header_first_index(headers, "comment[file uri]"),
+    ) else {
+        return Vec::new();
+    };
+    let part_idx = header_first_index(headers, "characteristics[organism part]");
+    let file_idx = header_first_index(headers, "comment[data file]");
+    let declared = evidence_project_values(evidence, "organisms")
+        .into_iter()
+        .map(|v| normalize_project_organism(v).to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    let evidence_text = evidence
+        .evidence
+        .iter()
+        .map(|item| item.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut cache: HashMap<String, Option<(String, String)>> = HashMap::new();
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        let archive = data_file_basename(&row[uri_idx]);
+        let file = file_idx
+            .map(|j| row[j].trim().to_string())
+            .unwrap_or_default();
+        let is_archive = [".rar", ".zip", ".7z", ".tar", ".tar.gz", ".tgz"]
+            .iter()
+            .any(|ext| archive.to_ascii_lowercase().ends_with(ext));
+        if !is_archive || archive.eq_ignore_ascii_case(&file) {
+            continue;
+        }
+        let identity = cache
+            .entry(archive.clone())
+            .or_insert_with(|| archive_tissue_identity(&archive, &evidence_text))
+            .clone();
+        let Some((taxon, organ)) = identity else {
+            continue;
+        };
+        if !declared.contains(&taxon.to_ascii_lowercase()) {
+            continue;
+        }
+        let current = row[org_idx].trim().to_string();
+        let mut changed = false;
+        if is_missing_cell_value(&current) {
+            row[org_idx] = taxon.clone();
+            changed = true;
+        } else if !current.eq_ignore_ascii_case(&taxon) {
+            continue;
+        }
+        if let Some(j) = part_idx.filter(|&j| is_missing_cell_value(&row[j])) {
+            row[j] = organ;
+            changed = true;
+        }
+        applied += usize::from(changed);
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "archive_tissue_identity_applied".into(),
+        row: 0,
+        column: "characteristics[organism]".into(),
+        message: format!(
+            "{applied} archive member row(s) took organism/organism part from the tissue experiment their archive holds"
+        ),
+    }]
+}
+
+/// Laser-microdissected tissue rows left without a sample role: one data file
+/// per microdissected region. A region is not one cell (cell identifier "not
+/// applicable") unless its file is named a single-cell contour; regions of
+/// one tissue are spatial samples of one specimen (biological replicate 1)
+/// unless the text counts several donors or animals; an unfractionated single
+/// injection is fraction 1, technical replicate 1.
+fn apply_tissue_region_rows(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let (Some(iso_idx), Some(type_idx), Some(cell_idx), Some(file_idx)) = (
+        header_first_index(headers, SC_ISOLATION_METHOD),
+        header_first_index(headers, SC_SAMPLE_TYPE),
+        header_first_index(headers, SC_CELL_IDENTIFIER),
+        header_first_index(headers, "comment[data file]"),
+    ) else {
+        return Vec::new();
+    };
+    let label_idx = header_first_index(headers, "comment[label]");
+    let cells_idx = header_first_index(headers, "characteristics[cells per well]");
+    let replicate_idx = header_first_index(headers, "characteristics[biological replicate]");
+    let fraction_idx = header_first_index(headers, "comment[fraction identifier]");
+    let technical_idx = header_first_index(headers, "comment[technical replicate]");
+    let evidence_text = evidence
+        .evidence
+        .iter()
+        .map(|item| item.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let several_specimens = Regex::new(
+        // "C57BL/6 mice" is a strain, not a count.
+        r"(?:^|[^/\w])(?:\d+|two|three|four|five|six|seven|eight|nine|ten|several|multiple)\s+(?:independent\s+|different\s+)?(?:mice|animals|donors|patients|individuals|biological\s+replicates|tonsils|livers)\b",
+    )
+    .expect("static specimen count regex")
+    .is_match(&evidence_text);
+    let fractionated = evidence_text.contains("fractionat");
+    let single_cell = Regex::new(r"(?i)(?:^|[_\-. ])single[_\- ]?cells?(?:[_\-. ]|$)")
+        .expect("static single cell file regex");
+    let mut per_file: HashMap<String, usize> = HashMap::new();
+    for row in rows.iter() {
+        *per_file
+            .entry(row[file_idx].trim().to_ascii_lowercase())
+            .or_default() += 1;
+    }
+    let (mut regions, mut contours) = (0usize, 0usize);
+    for row in rows.iter_mut() {
+        let lcm = row[iso_idx]
+            .trim()
+            .eq_ignore_ascii_case("laser capture microdissection");
+        let label_free =
+            label_idx.is_none_or(|j| row[j].to_ascii_lowercase().contains("label free"));
+        let file = row[file_idx].trim().to_string();
+        if !lcm
+            || !label_free
+            || file.is_empty()
+            || per_file.get(&file.to_ascii_lowercase()) != Some(&1)
+            || !is_missing_cell_value(&row[type_idx])
+            || !is_missing_cell_value(&row[cell_idx])
+        {
+            continue;
+        }
+        if single_cell.is_match(&file) {
+            row[type_idx] = "single cell".into();
+            row[cell_idx] = safe_identifier_from_file(&file);
+            if let Some(j) = cells_idx.filter(|&j| is_missing_cell_value(&row[j])) {
+                row[j] = "1".into();
+            }
+            contours += 1;
+        } else {
+            row[cell_idx] = "not applicable".into();
+            regions += 1;
+        }
+        if !several_specimens {
+            if let Some(j) = replicate_idx.filter(|&j| {
+                is_missing_cell_value(&row[j])
+                    || row[j].trim().eq_ignore_ascii_case("not applicable")
+            }) {
+                row[j] = "1".into();
+            }
+        }
+        if !fractionated {
+            for j in [fraction_idx, technical_idx].into_iter().flatten() {
+                if is_missing_cell_value(&row[j]) {
+                    row[j] = "1".into();
+                }
+            }
+        }
+    }
+    if regions + contours == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "tissue_region_rows_resolved".into(),
+        row: 0,
+        column: SC_CELL_IDENTIFIER.into(),
+        message: format!(
+            "{regions} microdissected tissue-region row(s) and {contours} single-contour row(s) took region-level identifiers"
+        ),
+    }]
 }
 
 /// Taxon of a repository archive named after one sub-dataset, from the
@@ -24428,6 +24747,103 @@ mod v18_generalization_tests {
         );
         assert!(single_cell_line_taxon("single hela cells and single raw264 cells").is_none());
         assert!(single_cell_line_taxon("single cell proteomics of tissue").is_none());
+    }
+
+    #[test]
+    fn archive_tissue_identity_uses_organ_figure_then_benchmark() {
+        let text = "benchmarking in the murine liver resulted in up to 2,000 proteins. applied to human tonsil, we profiled 146 microregions. proteomics results from three different liver tissue amounts were highly consistent (figures 1c\u{2013}1e). in murine liver, 50\u{2013}100 cell contours yielded the highest depth (figures 2c\u{2013}2e). analyzing tonsil (figures 2c and 3a), mouse liver tissue samples were collected.";
+        let id = |a: &str| archive_tissue_identity(a, text);
+        let mouse = Some(("Mus musculus".to_string(), "liver".to_string()));
+        let human = Some(("Homo sapiens".to_string(), "tonsil".to_string()));
+        assert_eq!(id("Figure3_TonsilTitration.rar"), human);
+        assert_eq!(id("Figure4_tonsil_niches.rar"), human);
+        assert_eq!(id("Figure2_MouseLiverTitration.rar"), mouse);
+        assert_eq!(id("Figure1_AntigenRetrieval.rar"), mouse);
+        assert_eq!(id("ExtendedDataFigure2g_BufferComparison.rar"), mouse);
+        // Figure 2 cites both organs; no method token, so nothing.
+        assert_eq!(id("Figure2_Panels.rar"), None);
+        assert_eq!(id("RawData.zip"), None);
+        let two_benchmarks = format!("{text} benchmarking on the human tonsil too.");
+        assert_eq!(
+            archive_tissue_identity("ExtendedDataFigure2g_BufferComparison.rar", &two_benchmarks),
+            None
+        );
+    }
+
+    #[test]
+    fn tissue_region_rows_get_region_level_values() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.evidence = vec![EvidenceItem {
+            id: "E1".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:projectDescription".into(),
+            text: "Murine liver FFPE tissue from C57BL/6 mice was laser microdissected.".into(),
+        }];
+        let headers = [
+            SC_SAMPLE_TYPE,
+            SC_CELL_IDENTIFIER,
+            "characteristics[cells per well]",
+            "characteristics[biological replicate]",
+            "comment[fraction identifier]",
+            "comment[technical replicate]",
+            SC_ISOLATION_METHOD,
+            "comment[label]",
+            "comment[data file]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let row = |iso: &str, file: &str| {
+            [
+                "not available",
+                "not available",
+                "not available",
+                "not applicable",
+                "not available",
+                "not available",
+                iso,
+                "NT=label free sample;AC=MS:1002038",
+                file,
+            ]
+            .map(String::from)
+            .to_vec()
+        };
+        let lcm = "laser capture microdissection";
+        let mut rows = vec![
+            row(lcm, "Bluto_AnM_tonsil_140000_E3_1_2338.d"),
+            row(lcm, "Bluto_AnM_singlecell_10um1_E1_1_1417.d"),
+            row("FACS", "cell_9.raw"),
+        ];
+        assert_eq!(
+            apply_tissue_region_rows(&headers, &mut rows, &evidence).len(),
+            1
+        );
+        assert_eq!(
+            rows[0][..6],
+            [
+                "not available",
+                "not applicable",
+                "not available",
+                "1",
+                "1",
+                "1"
+            ]
+        );
+        assert_eq!(
+            rows[1][..4],
+            [
+                "single cell",
+                "Bluto_AnM_singlecell_10um1_E1_1_1417",
+                "1",
+                "1"
+            ]
+        );
+        assert_eq!(rows[2][1], "not available");
+
+        evidence.evidence[0].text = "Tissue from three donors was microdissected.".into();
+        let mut rows = vec![row(lcm, "region_1.d")];
+        apply_tissue_region_rows(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][3], "not applicable");
+        assert_eq!(rows[0][1], "not applicable");
     }
 
     #[test]
