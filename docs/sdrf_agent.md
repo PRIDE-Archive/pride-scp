@@ -78,6 +78,34 @@ Optional: `--prideqc --prideqc-install-if-missing --prideqc-work-dir DIR` reads
 observed TMT reporter channels from deposited RAW files. See
 [`sdrf_prideqc_tool.md`](sdrf_prideqc_tool.md).
 
+## SDRF templates
+
+`--templates` selects the column set:
+
+- `single-cell` (default): the single-cell column set. The output does not change.
+- `auto`: `sdrf-detect-templates` rules select the templates for each accession
+  (technology, sample and experiment layers of
+  [bigbio/sdrf-templates](https://github.com/bigbio/sdrf-templates)). If
+  `single-cell` is selected, the single-cell column set is used. Otherwise the
+  columns are the union of the selected templates: required, recommended, and
+  columns that already have a value.
+- a comma-separated list, for example `ms-proteomics,human`: these templates are used.
+
+In template mode, the agent fills cells only from sources and records each
+source as an issue. Sources:
+
+- PRIDE project metadata: organism, organism part and disease, only when there
+  is one value; PTMs; instruments.
+- File names: fraction and technical replicate tokens.
+- Protocol text: modifications, tolerances, dissociation method.
+
+Cells without a source stay `not available`. TMT, iTRAQ and SILAC designs
+give the error `template_multiplex_label_unresolved`, because the channel rows
+need a curator. The validator gets every selected template (one `--template`
+each). The templates are vendored in
+`crates/pride-scp-sdrf/templates/sdrf_templates.json`. To update them, run
+`scripts/vendor_sdrf_templates.py`.
+
 ## HPC run
 
 `scripts/slurm/sdrf_agent.sbatch` runs the agent inside the PRIDE-SCP SIF with a

@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod design_discovery;
 mod scientific_agent;
 pub mod template_detection;
+mod template_projection;
 pub mod templates;
 pub use design_discovery::{
     discover_sdrf_designs, SdrfDesignDiscoveryOptions, SdrfDesignDiscoverySummary,
@@ -27,6 +28,7 @@ pub use scientific_agent::{
     run_scientific_sdrf_agent, SdrfScientificAgentOptions, SdrfScientificAgentSummary,
     SCIENTIFIC_AGENT_HARNESS_VERSION,
 };
+use template_projection::TemplateContext;
 
 pub const SDRF_SPEC_VERSION: &str = "v1.1.0";
 pub const SINGLE_CELL_TEMPLATE_VERSION: &str = "1.0.0";
@@ -234,6 +236,9 @@ pub(crate) struct SdrfAnnotateOptions {
     pub prideqc_max_files: usize,
     pub max_evidence_items: usize,
     pub max_evidence_chars: usize,
+    /// `single-cell` (legacy fixed columns), `auto` (detected template set) or
+    /// a comma-separated template list.
+    pub template_mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -363,6 +368,10 @@ struct DatasetEvidence {
     annotation_sources: Vec<String>,
     #[serde(skip)]
     prideqc_runtime: Option<PrideQcRuntime>,
+    /// Template set and project facts for template-driven columns. Empty for
+    /// the legacy single-cell column set.
+    #[serde(default, skip_serializing_if = "TemplateContext::is_empty")]
+    template_context: TemplateContext,
 }
 
 #[derive(Debug, Clone)]
@@ -755,6 +764,60 @@ fn looks_raw(name: &str, category: &str) -> bool {
         return true;
     }
     RAW_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
+}
+
+/// Template set for one accession. `single-cell` mode keeps the legacy fixed
+/// column set (empty context). `auto` runs the detector; an explicit list is
+/// used as given. Project facts are copied so later passes need no snapshot.
+fn build_template_context(
+    mode: &str,
+    accession: &str,
+    project: &Value,
+    files: &Value,
+    manuscript_sources: &[String],
+) -> TemplateContext {
+    let (mode, explicit) = template_projection::parse_template_mode(mode);
+    if mode == template_projection::TEMPLATE_MODE_SINGLE_CELL {
+        return TemplateContext::default();
+    }
+    let facts = template_projection::project_facts(project);
+    if mode != template_projection::TEMPLATE_MODE_AUTO {
+        return TemplateContext {
+            mode,
+            templates: explicit,
+            detection: Value::Null,
+            facts,
+        };
+    }
+    // SDRF files in the repository can be copies of a curated reference.
+    let file_names = extract_file_records(files, |_, _| true)
+        .into_iter()
+        .map(|f| f.file_name)
+        .filter(|n| !n.to_ascii_lowercase().contains("sdrf"))
+        .collect::<Vec<_>>();
+    let mut text = String::new();
+    for path in manuscript_sources {
+        if let Ok(t) = fs::read_to_string(path) {
+            text.push_str(&t);
+            text.push('\n');
+        }
+        if text.len() > 400_000 {
+            break;
+        }
+    }
+    let detection =
+        template_detection::detect_templates(&template_detection::TemplateDetectionInput {
+            accession,
+            project,
+            file_names: &file_names,
+            publication_text: &text,
+        });
+    TemplateContext {
+        mode,
+        templates: detection.templates.clone(),
+        detection: serde_json::to_value(&detection).unwrap_or(Value::Null),
+        facts,
+    }
 }
 
 fn extract_raw_files(value: &Value) -> Vec<RawFile> {
@@ -5703,6 +5766,13 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         &archive_members,
     )?;
     metadata_scaffold.archive_members = archive_members;
+    let template_context = build_template_context(
+        &opts.template_mode,
+        accession,
+        &project,
+        &files,
+        &manuscript_sources,
+    );
 
     Ok(DatasetEvidence {
         accession: accession.to_string(),
@@ -5727,6 +5797,7 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
             install_if_missing: opts.prideqc_install_if_missing,
             max_files: opts.prideqc_max_files.max(1),
         }),
+        template_context,
     })
 }
 
@@ -13573,6 +13644,7 @@ fn audit_resolved_one(opts: &SdrfAuditOptions, accession: &str) -> Result<SdrfAu
         manuscript_sources: Vec::new(),
         annotation_sources: Vec::new(),
         prideqc_runtime: None,
+        template_context: Default::default(),
     };
     let relation_mode = existing_sdrf_relation_hint(&headers, &rows);
     let issues = validate_draft_with_policy(
@@ -14028,6 +14100,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let mapping = ExplicitRowMapping {
             accession: "PXD000001".into(),
@@ -14099,6 +14172,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let mapping = |raw_file: &str| ExplicitRowMapping {
             accession: "PXD000002".into(),
@@ -14184,6 +14258,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let root = tmp();
         fs::create_dir_all(&root).unwrap();
@@ -14269,6 +14344,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let root = tmp();
         fs::create_dir_all(&root).unwrap();
@@ -14345,6 +14421,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let skeleton_root = tmp();
         fs::create_dir_all(&skeleton_root).unwrap();
@@ -14443,6 +14520,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let root = tmp();
         fs::create_dir_all(&root).unwrap();
@@ -14655,6 +14733,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal {
             relation_mode: "uncertain".into(),
@@ -14680,6 +14759,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         assert!(proposal_target_fields(&evidence).contains("relation_mode"));
     }
@@ -14698,6 +14778,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let mut proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -14730,6 +14811,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let mut refs = BTreeMap::new();
         refs.insert("cell_type".into(), vec!["E0000".into()]);
@@ -14761,6 +14843,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let mut proposal = SdrfProposal {
             relation_mode: "uncertain".into(),
@@ -14871,6 +14954,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -14953,6 +15037,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -14996,6 +15081,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -15074,6 +15160,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -15135,6 +15222,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -15168,6 +15256,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -15205,6 +15294,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal {
             relation_mode: "one_cell_per_data_file".into(),
@@ -15280,6 +15370,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let issues = validate_draft(&headers, &rows, &evidence);
         assert!(issues.iter().any(|issue| {
@@ -15394,6 +15485,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let issues = validate_draft(&headers, &rows, &evidence);
         assert!(issues
@@ -15473,6 +15565,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let targets = proposal_target_fields(&evidence);
         assert!(!targets.contains("organism"));
@@ -15532,6 +15625,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let headers = vec!["source name".into()];
         let issues = validate_draft(&headers, &[], &evidence);
@@ -15908,6 +16002,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         assert!(proposal_target_fields(&evidence).is_empty());
         let _ = fs::remove_dir_all(root);
@@ -15963,6 +16058,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let issues = validate_draft_with_policy(
             &headers,
@@ -16031,6 +16127,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let issues = validate_annotation_draft(&headers, &rows, &evidence, true);
         assert!(!issues
@@ -16109,6 +16206,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let issues = validate_draft_with_policy(
             &headers,
@@ -16173,6 +16271,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let issues = validate_draft_with_policy(
             &headers,
@@ -16243,6 +16342,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let issues = validate_draft_with_policy(
             &headers,
@@ -16578,6 +16678,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let mut proposal = SdrfProposal {
             relation_mode: "uncertain".into(),
@@ -16934,6 +17035,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal {
             cleavage_agent_details: "not available".into(),
@@ -16995,6 +17097,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal {
             cleavage_agent_details: "not available".into(),
@@ -17040,6 +17143,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal {
             cleavage_agent_details: "trypsin".into(),
@@ -17122,6 +17226,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let headers = vec![
             "source name".into(),
@@ -17173,7 +17278,7 @@ mod tests {
             }],
             manuscript_sources: vec![],
             annotation_sources: vec![],
-            prideqc_runtime: None,
+            prideqc_runtime: None, template_context: Default::default(),
         };
         let headers = vec![
             "source name".into(),
@@ -17229,6 +17334,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal::default();
         let headers = vec![
@@ -17317,6 +17423,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal::default();
         let headers = vec![
@@ -17372,6 +17479,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let proposal = SdrfProposal::default();
         let headers = vec![
@@ -17560,6 +17668,7 @@ mod tests {
             manuscript_sources: Vec::new(),
             annotation_sources: Vec::new(),
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let mut proposal = SdrfProposal {
             cleavage_agent_details: "not available".into(),
@@ -18931,6 +19040,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let issues = validate_draft(&headers, &rows, &evidence);
         assert!(issues
@@ -19019,6 +19129,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let issues = validate_draft(&headers, &rows, &evidence);
         assert!(issues
@@ -19102,6 +19213,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let issues = validate_draft(&headers, &rows, &evidence);
         assert!(issues
@@ -19214,6 +19326,7 @@ mod tests {
             manuscript_sources: Vec::new(),
             annotation_sources: Vec::new(),
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         evidence
             .metadata_scaffold
@@ -19249,6 +19362,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let actions = vec![EvidenceActionRequest {
             action: "SEARCH_EXACT_RAW_NAME".into(),
@@ -19286,6 +19400,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let actions = vec![EvidenceActionRequest {
             action: "SEARCH_EXACT_RAW_NAME".into(),
@@ -19322,6 +19437,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let actions = vec![EvidenceActionRequest {
             action: "SEARCH_PUBLICATION".into(),
@@ -19358,6 +19474,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let actions = vec![EvidenceActionRequest {
             action: "SEARCH_EXACT_RAW_NAME".into(),
@@ -19395,6 +19512,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let actions = vec![EvidenceActionRequest {
             action: PRIDEQC_ACTION.into(),
@@ -19441,6 +19559,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let assessment = DatasetDesignAssessment {
             field_scopes: vec![FieldScopeClaim {
@@ -19490,6 +19609,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let assessment = DatasetDesignAssessment {
             field_scopes: vec![FieldScopeClaim {
@@ -19528,6 +19648,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let query = EvidenceQuery {
             match_kind: "raw_exact".into(),
@@ -19565,6 +19686,7 @@ mod tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         };
         let actions = vec![EvidenceActionRequest {
             action: "SEARCH_REPOSITORY_METADATA".into(),
@@ -19754,6 +19876,7 @@ mod v18_generalization_tests {
             manuscript_sources: vec![],
             annotation_sources: vec![],
             prideqc_runtime: None,
+            template_context: Default::default(),
         }
     }
 

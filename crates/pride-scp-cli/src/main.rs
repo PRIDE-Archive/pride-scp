@@ -280,6 +280,12 @@ enum Command {
         /// Template passed to the upstream validator.
         #[arg(long, default_value = "single-cell")]
         external_validator_template: String,
+        /// SDRF template selection: `single-cell` keeps the single-cell column
+        /// set; `auto` detects the template set per accession (technology,
+        /// organism and experiment layers) and builds columns from it; a
+        /// comma-separated list (for example `ms-proteomics,human`) is used as given.
+        #[arg(long, default_value = "single-cell")]
+        templates: String,
         #[arg(long)]
         force: bool,
     },
@@ -532,6 +538,7 @@ async fn main() -> Result<()> {
             max_validator_cycles,
             external_validator,
             external_validator_template,
+            templates,
             force,
         } => {
             log::info!(
@@ -572,6 +579,7 @@ async fn main() -> Result<()> {
                 max_validator_cycles,
                 external_validator,
                 external_validator_template,
+                templates,
                 force,
                 progress,
             })

@@ -15,6 +15,7 @@
 #   RESOLVED_SDRF_DIR, DESIGN_DISCOVERY_DIR, PRIDEQC_WORK_DIR,
 #   BASE_MODEL (default qwen3.6:27b), MODEL (default qwen3.6:27b-t0),
 #   VALIDATOR_TEMPLATE (parse_sdrf template, default single-cell; for example ms-proteomics),
+#   TEMPLATES (sdrf-agent --templates: single-cell (default), auto, or a list),
 #   SINGULARITY_MODULE (module to load, for example singularityce/4.1.0)
 #
 # Exit codes: 0 at least one accession gave a draft, 2 setup failure,
@@ -33,6 +34,7 @@ PARSE_SDRF=${PARSE_SDRF:-parse_sdrf}
 BASE_MODEL=${BASE_MODEL:-qwen3.6:27b}
 MODEL=${MODEL:-qwen3.6:27b-t0}
 VALIDATOR_TEMPLATE=${VALIDATOR_TEMPLATE:-single-cell}
+TEMPLATES=${TEMPLATES:-single-cell}
 if [ -n "${SINGULARITY_MODULE:-}" ]; then module load "$SINGULARITY_MODULE"; fi
 if command -v apptainer >/dev/null 2>&1; then
   CONTAINER_BIN=apptainer
@@ -128,7 +130,7 @@ set +e
   --model "$MODEL" --ollama-url "http://$HOST/api/generate" --timeout 1200 \
   --max-evidence-items 128 --max-evidence-chars 60000 --max-files-in-prompt 64 \
   --max-agent-turns 12 --max-tool-actions 20 --max-validator-cycles 3 \
-  --external-validator "$PARSE_SDRF" --external-validator-template "$VALIDATOR_TEMPLATE" \
+  --external-validator "$PARSE_SDRF" --external-validator-template "$VALIDATOR_TEMPLATE" --templates "$TEMPLATES" \
   --no-progress > "$LOGS/agent.stdout" 2> "$LOGS/agent.stderr"
 RC=$?
 set -e
