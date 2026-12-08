@@ -24,7 +24,6 @@ PRIDE_SCP_*.md
 *_NOTES.md
 RUN_*.md
 *_REPORT.md
-/$JCODE_SCRATCH_DIR/
 
 # Archives
 *.tar.gz
