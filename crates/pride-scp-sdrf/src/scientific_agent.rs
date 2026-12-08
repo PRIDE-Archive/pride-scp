@@ -123,7 +123,12 @@ fn load_agent_inputs(
         crate::design_discovery::derive_mapping_manifest(dir, accession, &evidence, &out)?;
     log::info!("{accession} design discovery: {}", derived.note);
     let Some(path) = derived.manifest_path else {
-        return Ok(with_text_channel_layout(opts, accession, evidence, Some(dir)));
+        return Ok(with_text_channel_layout(
+            opts,
+            accession,
+            evidence,
+            Some(dir),
+        ));
     };
     match load_explicit_row_mappings(&path, accession, &evidence.raw_files) {
         Ok(mappings) => Ok((evidence, mappings)),
@@ -8941,7 +8946,10 @@ fn canonical_claim_value(
 
 /// True when an organism value names more than one taxon ("A, B", "A and B", "A; B").
 fn lists_multiple_taxa(value: &str) -> bool {
-    let normalized = value.replace(" and ", ",").replace(';', ",").replace(" + ", ",");
+    let normalized = value
+        .replace(" and ", ",")
+        .replace(';', ",")
+        .replace(" + ", ",");
     normalized
         .split(',')
         .filter(|part| {

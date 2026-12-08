@@ -581,8 +581,8 @@ fn tmt_kit_channels(plex: u32, pro: bool) -> Option<Vec<&'static str>> {
         "126", "127N", "127C", "128N", "128C", "129N", "129C", "130N", "130C", "131",
     ];
     const PRO18: [&str; 18] = [
-        "126", "127N", "127C", "128N", "128C", "129N", "129C", "130N", "130C", "131N",
-        "131C", "132N", "132C", "133N", "133C", "134N", "134C", "135N",
+        "126", "127N", "127C", "128N", "128C", "129N", "129C", "130N", "130C", "131N", "131C",
+        "132N", "132C", "133N", "133C", "134N", "134C", "135N",
     ];
     match (plex, pro) {
         (6, false) => Some(vec!["126", "127", "128", "129", "130", "131"]),
@@ -601,8 +601,24 @@ fn tmt_kit_channels(plex: u32, pro: bool) -> Option<Vec<&'static str>> {
 
 fn number_word(token: &str) -> Option<usize> {
     let words = [
-        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-        "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
     ];
     token
         .parse()
@@ -647,10 +663,14 @@ pub(crate) fn text_channel_layout(text: &str) -> Result<TextChannelLayout, Strin
 
     // Roles are read per clause so "130N was left empty and 131 was used for
     // booster cells" assigns each channel to its own role.
-    let channel_re = Regex::new(r"(?:\btmt(?:pro)?[\s_-]*|\btags?\s*|\bchannels?\s*|\()?\b(1[23]\d)\s?([nc])?\b")
-        .expect("static channel regex");
-    let clause_split = Regex::new(r"[.;,]|\band\b|\bwhile\b|\bwhereas\b").expect("static clause regex");
-    let (mut carrier, mut empty, mut reference) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let channel_re = Regex::new(
+        r"(?:\btmt(?:pro)?[\s_-]*|\btags?\s*|\bchannels?\s*|\()?\b(1[23]\d)\s?([nc])?\b",
+    )
+    .expect("static channel regex");
+    let clause_split =
+        Regex::new(r"[.;,]|\band\b|\bwhile\b|\bwhereas\b").expect("static clause regex");
+    let (mut carrier, mut empty, mut reference) =
+        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for clause in clause_split.split(&low) {
         let role_word = Regex::new(r"carrier|booster|empty|blank|unused|reference").unwrap();
         let role_at = role_word.find(clause).map(|m| m.start());
@@ -683,7 +703,8 @@ pub(crate) fn text_channel_layout(text: &str) -> Result<TextChannelLayout, Strin
         let is_empty = Regex::new(r"\b(?:left empty|empty|blank|unused|not used)\b")
             .unwrap()
             .is_match(clause);
-        let is_reference = clause.contains("reference channel") || clause.contains("used as reference");
+        let is_reference =
+            clause.contains("reference channel") || clause.contains("used as reference");
         match (is_carrier, is_empty, is_reference) {
             (true, false, false) => carrier.extend(channels),
             (false, true, false) => empty.extend(channels),
@@ -694,7 +715,9 @@ pub(crate) fn text_channel_layout(text: &str) -> Result<TextChannelLayout, Strin
     if carrier.len() != 1 {
         return Err(format!("carrier channel not unique in text: {carrier:?}"));
     }
-    if carrier.iter().any(|c| empty.contains(c) || reference.contains(c))
+    if carrier
+        .iter()
+        .any(|c| empty.contains(c) || reference.contains(c))
         || empty.iter().any(|c| reference.contains(c))
     {
         return Err("a channel is named for more than one role".into());
@@ -706,8 +729,9 @@ pub(crate) fn text_channel_layout(text: &str) -> Result<TextChannelLayout, Strin
         r"\b(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)\s+(?:different\s+|individual\s+|distinct\s+)?(?:single[\s-]+)?(?:cells|cardiomyocytes|neurons|oocytes|blastomeres)\b",
     )
     .expect("static count regex");
-    let set_context = Regex::new(r"\b(?:tmts?|batch|batches|set|sets|plex|channels?|multiplex\w*)\b")
-        .expect("static set context regex");
+    let set_context =
+        Regex::new(r"\b(?:tmts?|batch|batches|set|sets|plex|channels?|multiplex\w*)\b")
+            .expect("static set context regex");
     let mut counts = BTreeSet::new();
     for sentence in low.split(['.', ';', '\n']) {
         let has_each = sentence.contains("each") || sentence.contains("per ");
@@ -785,7 +809,9 @@ pub(crate) fn derive_text_layout_manifest(
     // A processed .mzML next to its vendor file is the same acquisition.
     let stem = |name: &str| {
         let low = name.to_ascii_lowercase();
-        low.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(low)
+        low.rsplit_once('.')
+            .map(|(s, _)| s.to_string())
+            .unwrap_or(low)
     };
     let vendor_stems = raws
         .iter()
@@ -800,18 +826,36 @@ pub(crate) fn derive_text_layout_manifest(
         })
         .collect::<Vec<_>>();
     if raws.is_empty() || raws.iter().any(|f| non_set.is_match(&f.file_name)) {
-        result.note = "text channel layout found but some acquisitions are not multiplexed sets".into();
+        result.note =
+            "text channel layout found but some acquisitions are not multiplexed sets".into();
         return Ok(result);
     }
     if let Some(parent) = out_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut writer = csv::WriterBuilder::new().delimiter(b'\t').from_path(out_path)?;
+    let mut writer = csv::WriterBuilder::new()
+        .delimiter(b'\t')
+        .from_path(out_path)?;
     writer.write_record([
-        "accession", "raw_file", "source_name", "cell_identifier", "organism_part", "disease",
-        "treatment", "biological_replicate", "technical_replicate", "fraction_identifier",
-        "sample_type", "cells_per_well", "label", "carrier_channel", "reference_channel",
-        "design_source", "design_ref", "mapping_key", "mapping_confidence",
+        "accession",
+        "raw_file",
+        "source_name",
+        "cell_identifier",
+        "organism_part",
+        "disease",
+        "treatment",
+        "biological_replicate",
+        "technical_replicate",
+        "fraction_identifier",
+        "sample_type",
+        "cells_per_well",
+        "label",
+        "carrier_channel",
+        "reference_channel",
+        "design_source",
+        "design_ref",
+        "mapping_key",
+        "mapping_confidence",
     ])?;
     let carrier = format!("TMT{}", layout.carrier[0]);
     let reference = layout
@@ -828,7 +872,13 @@ pub(crate) fn derive_text_layout_manifest(
         let stem = base.rsplit_once('.').map(|(s, _)| s).unwrap_or(&base);
         let safe = stem
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect::<String>();
         for ch in &layout.single_cell_channels {
             let cell = format!("{safe}_{ch}");
@@ -1803,12 +1853,19 @@ mod layout_probe {
     #[test]
     #[ignore]
     fn probe_text_layouts() {
-        let Ok(dir) = std::env::var("LAYOUT_PROBE_DIR") else { return };
+        let Ok(dir) = std::env::var("LAYOUT_PROBE_DIR") else {
+            return;
+        };
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             let ev: crate::DatasetEvidence =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            let text = ev.evidence.iter().map(|i| i.text.as_str()).collect::<Vec<_>>().join("\n");
+            let text = ev
+                .evidence
+                .iter()
+                .map(|i| i.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
             println!("{} {:?}", ev.accession, super::text_channel_layout(&text));
         }
     }

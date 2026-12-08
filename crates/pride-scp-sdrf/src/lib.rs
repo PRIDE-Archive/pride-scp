@@ -2805,12 +2805,41 @@ fn publication_paths_for_accession(manifest: &Path, accession: &str) -> Result<V
 
 /// Genera whose binomial in a reference title identifies the studied organism.
 const REFERENCE_TITLE_GENERA: &[&str] = &[
-    "Arabidopsis", "Saccharomyces", "Schizosaccharomyces", "Escherichia", "Mus", "Rattus",
-    "Danio", "Drosophila", "Caenorhabditis", "Xenopus", "Oryza", "Zea", "Nicotiana",
-    "Solanum", "Triticum", "Hordeum", "Medicago", "Glycine", "Chlamydomonas", "Physcomitrium",
-    "Plasmodium", "Toxoplasma", "Trypanosoma", "Leishmania", "Mycobacterium", "Bacillus",
-    "Staphylococcus", "Streptococcus", "Pseudomonas", "Salmonella", "Candida", "Bos", "Sus",
-    "Gallus", "Homo",
+    "Arabidopsis",
+    "Saccharomyces",
+    "Schizosaccharomyces",
+    "Escherichia",
+    "Mus",
+    "Rattus",
+    "Danio",
+    "Drosophila",
+    "Caenorhabditis",
+    "Xenopus",
+    "Oryza",
+    "Zea",
+    "Nicotiana",
+    "Solanum",
+    "Triticum",
+    "Hordeum",
+    "Medicago",
+    "Glycine",
+    "Chlamydomonas",
+    "Physcomitrium",
+    "Plasmodium",
+    "Toxoplasma",
+    "Trypanosoma",
+    "Leishmania",
+    "Mycobacterium",
+    "Bacillus",
+    "Staphylococcus",
+    "Streptococcus",
+    "Pseudomonas",
+    "Salmonella",
+    "Candida",
+    "Bos",
+    "Sus",
+    "Gallus",
+    "Homo",
 ];
 
 /// DOIs of PRIDE-linked references that cannot describe this project: the
@@ -2864,9 +2893,11 @@ pub(crate) fn misattached_reference_dois(project: &Value) -> BTreeSet<String> {
             .filter_map(|c| c.get(1).map(|m| m.as_str().to_ascii_lowercase()))
             .collect::<BTreeSet<_>>();
         let conflicting = !genera.is_empty()
-            && genera
-                .iter()
-                .all(|g| !declared.iter().any(|d| d.split_whitespace().next() == Some(g)));
+            && genera.iter().all(|g| {
+                !declared
+                    .iter()
+                    .any(|d| d.split_whitespace().next() == Some(g))
+            });
         if conflicting && crate::design_discovery::title_overlap(project_title, line) < 0.25 {
             out.insert(doi);
         }
@@ -3888,16 +3919,22 @@ fn study_voice_label_free_dia_refs(evidence: &[EvidenceItem]) -> Vec<String> {
             .collect::<Vec<_>>();
         for chunk in &chunks {
             let study_voice = relation_text_has_study_voice(chunk);
-            let passive = relation_text_has_word(chunk, "were") || relation_text_has_word(chunk, "was");
+            let passive =
+                relation_text_has_word(chunk, "were") || relation_text_has_word(chunk, "was");
             if !study_voice && !passive {
                 continue;
             }
             if labeling_chemistry_re().is_match(chunk) {
                 return Vec::new();
             }
-            let names_dia = ["dia-pasef", "diapasef", "data-independent acquisition", "data independent acquisition"]
-                .iter()
-                .any(|t| chunk.contains(t))
+            let names_dia = [
+                "dia-pasef",
+                "diapasef",
+                "data-independent acquisition",
+                "data independent acquisition",
+            ]
+            .iter()
+            .any(|t| chunk.contains(t))
                 || relation_text_has_word(chunk, "dia");
             if (study_voice && names_dia) || methods_dia.is_match(chunk) {
                 refs.insert(item.id.clone());
@@ -4537,7 +4574,9 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
             .is_match(&hay)
         || hay.contains("pgh_")
         || hay.contains("pgy")
-        || Regex::new(r"\dngh_\d+ngy").expect("static ng mix regex").is_match(&hay)
+        || Regex::new(r"\dngh_\d+ngy")
+            .expect("static ng mix regex")
+            .is_match(&hay)
         || hay.contains("evo96")
         || hay.contains("armadillo")
     {
@@ -10617,7 +10656,9 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_non_cell_material_identifiers(headers, rows));
     issues.extend(apply_late_row_isolation(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
-    issues.extend(apply_single_source_biological_replicate(headers, rows, evidence));
+    issues.extend(apply_single_source_biological_replicate(
+        headers, rows, evidence,
+    ));
     issues
 }
 
@@ -10631,15 +10672,29 @@ fn project_digest_standard_line(evidence: &DatasetEvidence) -> Option<(String, S
     )
     .expect("static digest standard regex");
     let mut lines = BTreeMap::<String, String>::new();
-    for item in evidence.evidence.iter().filter(|i| i.source_kind == "pride_project") {
+    for item in evidence
+        .evidence
+        .iter()
+        .filter(|i| i.source_kind == "pride_project")
+    {
         for cap in re.captures_iter(&item.text) {
             let line = cap[1].to_string();
-            if ["protein", "peptide", "lyophilized", "commercial", "pierce", "the", "a"]
-                .contains(&line.to_ascii_lowercase().as_str())
+            if [
+                "protein",
+                "peptide",
+                "lyophilized",
+                "commercial",
+                "pierce",
+                "the",
+                "a",
+            ]
+            .contains(&line.to_ascii_lowercase().as_str())
             {
                 continue;
             }
-            lines.entry(line.to_ascii_lowercase()).or_insert_with(|| item.id.clone());
+            lines
+                .entry(line.to_ascii_lowercase())
+                .or_insert_with(|| item.id.clone());
         }
     }
     if lines.len() != 1 {
@@ -10675,8 +10730,11 @@ fn apply_digest_standard_material_rows(
     let Some((line, reference)) = project_digest_standard_line(evidence) else {
         return Vec::new();
     };
-    let token = Regex::new(&format!(r"(?i)(?:^|[_\-.\s]){}(?:[_\-.\s]|$)", regex::escape(&line)))
-        .expect("digest line token regex");
+    let token = Regex::new(&format!(
+        r"(?i)(?:^|[_\-.\s]){}(?:[_\-.\s]|$)",
+        regex::escape(&line)
+    ))
+    .expect("digest line token regex");
     let not_applicable = [
         Some(cell_idx),
         header_first_index(headers, "characteristics[cells per well]"),
@@ -10744,7 +10802,10 @@ fn apply_late_row_isolation(
         let v = v.trim();
         v.is_empty() || v.eq_ignore_ascii_case("not available")
     };
-    if !rows.iter().any(|row| row.get(iso_idx).is_some_and(|v| unresolved(v))) {
+    if !rows
+        .iter()
+        .any(|row| row.get(iso_idx).is_some_and(|v| unresolved(v)))
+    {
         return Vec::new();
     }
     let dataset_value = infer_isolation_method_scaffold(&evidence.evidence).or_else(|| {
@@ -10771,7 +10832,9 @@ fn apply_late_row_isolation(
             code: "non_single_cell_isolation_not_applicable".into(),
             row: 0,
             column: SC_ISOLATION_METHOD.into(),
-            message: format!("set isolation to 'not applicable' on {controls} non-single-cell row(s)"),
+            message: format!(
+                "set isolation to 'not applicable' on {controls} non-single-cell row(s)"
+            ),
         });
     }
     if let (true, Some((value, refs))) = (cells > 0, &dataset_value) {
@@ -10823,6 +10886,50 @@ fn archive_dataset_taxon(archive: &str, evidence_text: &str) -> Option<String> {
     (taxa.len() == 1).then(|| taxa.into_iter().next().unwrap().to_string())
 }
 
+/// Taxon of the one cell line the text names for its single cells ("Single
+/// HeLa cells as well as 40 cells were isolated", "single cell, 40 cell and
+/// 250pg bulk HeLa lysates"). Every such phrase must name the same line, and
+/// the line must resolve to a taxon through the row-identity vocabulary; the
+/// caller applies it only to single-cell rows and still requires the taxon
+/// to be declared.
+fn single_cell_line_taxon(evidence_text: &str) -> Option<String> {
+    let patterns = [
+        r"\bsingle\s+([a-z][a-z0-9-]{2,})\s+cells?\b",
+        r"\bsingle[- ]cells?\b[^.;\t\n]{0,60}?\b([a-z][a-z0-9-]{2,})\s+(?:cells|lysates?)\b",
+    ];
+    let mut lines = BTreeSet::new();
+    for pattern in patterns {
+        let re = Regex::new(pattern).expect("static single cell line regex");
+        lines.extend(
+            re.captures_iter(evidence_text)
+                .map(|c| c[1].to_string())
+                .filter(|l| {
+                    !matches!(
+                        l.as_str(),
+                        "cell"
+                            | "living"
+                            | "live"
+                            | "isolated"
+                            | "sorted"
+                            | "individual"
+                            | "intact"
+                            | "mammalian"
+                            | "human"
+                            | "mouse"
+                            | "bulk"
+                            | "the"
+                            | "of"
+                            | "and"
+                    )
+                }),
+        );
+    }
+    if lines.len() != 1 {
+        return None;
+    }
+    row_scoped_organism_from_identity(lines.iter().next()?, "").filter(|t| t != "not applicable")
+}
+
 /// Fill an unresolved row organism from the row's own identity (data file,
 /// source name, containing archive) only when that taxon is also one of the
 /// organisms the depositor declared for the project: two independent sources
@@ -10842,7 +10949,10 @@ fn apply_declared_taxon_row_identity(
             || v.eq_ignore_ascii_case("not available")
             || v.split([',', ';']).filter(|t| !t.trim().is_empty()).count() > 1
     };
-    if !rows.iter().any(|row| row.get(org_idx).is_some_and(|v| unresolved(v))) {
+    if !rows
+        .iter()
+        .any(|row| row.get(org_idx).is_some_and(|v| unresolved(v)))
+    {
         return Vec::new();
     }
     let declared = evidence_project_values(evidence, "organisms")
@@ -10861,8 +10971,12 @@ fn apply_declared_taxon_row_identity(
         .join("\n");
     let file_idx = header_first_index(headers, "comment[data file]");
     let uri_idx = header_first_index(headers, "comment[file uri]");
+    let type_idx = header_first_index(headers, SC_SAMPLE_TYPE);
+    let single_cell_line_taxon = single_cell_line_taxon(&evidence_text);
     let cell = |row: &[String], idx: Option<usize>| {
-        idx.and_then(|j| row.get(j)).map(|v| v.trim().to_string()).unwrap_or_default()
+        idx.and_then(|j| row.get(j))
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default()
     };
     let mut applied: BTreeMap<String, usize> = BTreeMap::new();
     for row in rows.iter_mut() {
@@ -10886,6 +11000,12 @@ fn apply_declared_taxon_row_identity(
             }
             None => None,
         };
+        let taxon = taxon.or_else(|| {
+            let single = type_idx
+                .and_then(|j| row.get(j))
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("single cell"));
+            single.then(|| single_cell_line_taxon.clone()).flatten()
+        });
         let Some(taxon) = taxon else { continue };
         if taxon != "not applicable" && !declared.contains(&taxon.to_ascii_lowercase()) {
             continue;
@@ -10955,7 +11075,10 @@ fn apply_non_cell_material_identifiers(
         .expect("static digest regex");
     let mut applied = 0usize;
     for row in rows.iter_mut() {
-        let role = row.get(type_idx).map(|v| v.trim().to_ascii_lowercase()).unwrap_or_default();
+        let role = row
+            .get(type_idx)
+            .map(|v| v.trim().to_ascii_lowercase())
+            .unwrap_or_default();
         let control_role = matches!(
             role.as_str(),
             "quality control sample" | "control sample" | "bulk control" | "reference"
@@ -10971,7 +11094,9 @@ fn apply_non_cell_material_identifiers(
         }
         let mut changed = false;
         for j in std::iter::once(cell_idx).chain(cells_idx) {
-            if row.get(j).is_some_and(|v| v.trim().is_empty() || v.trim().eq_ignore_ascii_case("not available")) {
+            if row.get(j).is_some_and(|v| {
+                v.trim().is_empty() || v.trim().eq_ignore_ascii_case("not available")
+            }) {
                 row[j] = "not applicable".into();
                 changed = true;
             }
@@ -12886,7 +13011,9 @@ fn draft_rows_with_explicit_mappings(
             .collect::<BTreeSet<_>>();
         let open_format = |name: &str| {
             let low = name.to_ascii_lowercase();
-            [".mzml", ".mzxml", ".mgf"].iter().any(|ext| low.ends_with(ext))
+            [".mzml", ".mzxml", ".mgf"]
+                .iter()
+                .any(|ext| low.ends_with(ext))
         };
         let remainder = evidence
             .raw_files
@@ -12895,7 +13022,9 @@ fn draft_rows_with_explicit_mappings(
             // A converted twin of a mapped vendor file is the same acquisition.
             .filter(|f| {
                 !(open_format(&f.file_name)
-                    && mapped_stems.contains(&safe_identifier_from_file(f.file_name.trim()).to_ascii_lowercase()))
+                    && mapped_stems.contains(
+                        &safe_identifier_from_file(f.file_name.trim()).to_ascii_lowercase(),
+                    ))
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -13991,7 +14120,9 @@ fn validate_draft_with_policy(
         }
         if let Some(&j) = index.get(SC_CELL_IDENTIFIER) {
             let v = row[j].trim();
-            if !cell_id.is_match(v) && !(non_single_role && v.eq_ignore_ascii_case("not applicable")) {
+            if !cell_id.is_match(v)
+                && !(non_single_role && v.eq_ignore_ascii_case("not applicable"))
+            {
                 let missing_reserved = v.eq_ignore_ascii_case("not available");
                 let level = if non_single_role && missing_reserved {
                     "warning"
@@ -20668,9 +20799,24 @@ mod tests {
             "characteristics[cells per well]".to_string(),
         ];
         let mut rows = vec![
-            vec!["Pierce_88329_500pg_digest".into(), "quality control sample".into(), "".into(), "".into()],
-            vec!["cell_A1".into(), "single cell".into(), "".into(), "1".into()],
-            vec!["pool_ref".into(), "quality control sample".into(), "".into(), "".into()],
+            vec![
+                "Pierce_88329_500pg_digest".into(),
+                "quality control sample".into(),
+                "".into(),
+                "".into(),
+            ],
+            vec![
+                "cell_A1".into(),
+                "single cell".into(),
+                "".into(),
+                "1".into(),
+            ],
+            vec![
+                "pool_ref".into(),
+                "quality control sample".into(),
+                "".into(),
+                "".into(),
+            ],
         ];
         let issues = apply_non_cell_material_identifiers(&headers, &mut rows);
         assert_eq!(issues.len(), 1);
@@ -20700,9 +20846,14 @@ mod tests {
             id: "E0002".into(),
             source_kind: "manuscript_text".into(),
             source_label: "methods".into(),
-            text: "All samples were acquired in DDA mode. All library runs were measured in DIA mode.".into(),
+            text:
+                "All samples were acquired in DDA mode. All library runs were measured in DIA mode."
+                    .into(),
         }];
-        assert_eq!(row_scoped_acquisition_from_evidence("cell_01.d", &both), None);
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("cell_01.d", &both),
+            None
+        );
     }
 
     #[test]
@@ -23989,12 +24140,29 @@ mod v18_generalization_tests {
         .map(String::from)
         .to_vec();
         let row = |src: &str, role: &str, file: &str, uri: &str| {
-            vec![src.into(), "not available".into(), role.into(), "not available".into(), file.into(), uri.into()]
+            vec![
+                src.into(),
+                "not available".into(),
+                role.into(),
+                "not available".into(),
+                file.into(),
+                uri.into(),
+            ]
         };
         let mut rows = vec![
-            row("s1", "single cell", "Hela_SC_CellenONE_A1.d", "ftp://x/S1.zip"),
+            row(
+                "s1",
+                "single cell",
+                "Hela_SC_CellenONE_A1.d",
+                "ftp://x/S1.zip",
+            ),
             row("s2", "single cell", "MacPBS_1_lung_A2.d", "ftp://x/S6.zip"),
-            row("s3", "single cell", "Bluto_12500_B3.d", "ftp://x/Figure2_MouseLiverTitration.rar"),
+            row(
+                "s3",
+                "single cell",
+                "Bluto_12500_B3.d",
+                "ftp://x/Figure2_MouseLiverTitration.rar",
+            ),
             row("s4", "single cell", "LL_HYEA_250pg.raw", "ftp://x/HYE.zip"),
             row("s5", "bulk control", "x_K562_bulk.raw", "ftp://x/a.zip"),
         ];
@@ -24013,7 +24181,8 @@ mod v18_generalization_tests {
 
     #[test]
     fn blastomere_rows_resolve_only_with_xenopus_text_and_token() {
-        let text = "single blastomeres of xenopus laevis embryos: the d11 and d12 poles of the d1 cell.";
+        let text =
+            "single blastomeres of xenopus laevis embryos: the d11 and d12 poles of the d1 cell.";
         assert_eq!(
             blastomere_row_taxon("2022_8_18_BS04_E2D11_diaPASEF_rep1.d", text).as_deref(),
             Some("Xenopus laevis")
@@ -24028,9 +24197,28 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn single_cell_line_taxon_needs_one_named_line() {
+        let text = "improved results for wwa over classical dda when assessing single cell, 40 cell and 250pg bulk hela lysates. single cell\tcell";
+        assert_eq!(
+            single_cell_line_taxon(text).as_deref(),
+            Some("Homo sapiens")
+        );
+        assert_eq!(
+            single_cell_line_taxon("single hela cells as well as 40 cells were isolated")
+                .as_deref(),
+            Some("Homo sapiens")
+        );
+        assert!(single_cell_line_taxon("single hela cells and single raw264 cells").is_none());
+        assert!(single_cell_line_taxon("single cell proteomics of tissue").is_none());
+    }
+
+    #[test]
     fn archive_dataset_taxon_uses_single_species_database_statement() {
         let text = "searched with a human uniprot database downloaded in december 2024 for both hela standard and single-cell dataset; human, yeast, and e. coli uniprot protein databases were combined into a single search database for the hye dataset; and the mouse uniprot database downloaded in march 2026 was used for the raw264.7 dataset.";
-        assert_eq!(archive_dataset_taxon("RAW.zip", text).as_deref(), Some("Mus musculus"));
+        assert_eq!(
+            archive_dataset_taxon("RAW.zip", text).as_deref(),
+            Some("Mus musculus")
+        );
         assert!(archive_dataset_taxon("HYE.zip", text).is_none());
         assert!(archive_dataset_taxon("HelaSC.zip", text).is_none());
         assert!(archive_dataset_taxon("RA.zip", text).is_none());
@@ -24063,9 +24251,18 @@ mod v18_generalization_tests {
                 file.into(),
             ]
         };
-        let mut rows = vec![row("HeLa_100pgC_DDA_IO8_001.raw"), row("Jurkat_scTMT_Set01.raw")];
-        assert_eq!(apply_digest_standard_material_rows(&headers, &mut rows, &evidence).len(), 1);
-        assert_eq!(rows[0][..4], ["bulk control", "not applicable", "not applicable", "1"]);
+        let mut rows = vec![
+            row("HeLa_100pgC_DDA_IO8_001.raw"),
+            row("Jurkat_scTMT_Set01.raw"),
+        ];
+        assert_eq!(
+            apply_digest_standard_material_rows(&headers, &mut rows, &evidence).len(),
+            1
+        );
+        assert_eq!(
+            rows[0][..4],
+            ["bulk control", "not applicable", "not applicable", "1"]
+        );
         assert_eq!(rows[1][0], "not available");
 
         evidence.evidence.push(EvidenceItem {
@@ -24090,13 +24287,19 @@ mod v18_generalization_tests {
             ]
         });
         let dois = misattached_reference_dois(&project);
-        assert_eq!(dois.into_iter().collect::<Vec<_>>(), vec!["10.1007/s00425-025-04891-y".to_string()]);
+        assert_eq!(
+            dois.into_iter().collect::<Vec<_>>(),
+            vec!["10.1007/s00425-025-04891-y".to_string()]
+        );
         let set = misattached_reference_dois(&project);
         assert!(path_is_misattached_publication(
             Path::new("/a/PXD069039/PXD069039__pub1__doi_10.1007_s00425-025-04891-y.work/samples.evidence.txt"),
             &set
         ));
-        assert!(!path_is_misattached_publication(Path::new("/a/PXD069039/other.json"), &set));
+        assert!(!path_is_misattached_publication(
+            Path::new("/a/PXD069039/other.json"),
+            &set
+        ));
     }
 
     #[test]
@@ -24108,10 +24311,18 @@ mod v18_generalization_tests {
             source_label: "project:organisms[0].name".into(),
             text: "Xenopus laevis".into(),
         }];
-        let headers = ["source name", "characteristics[organism]", "comment[data file]"]
-            .map(String::from)
-            .to_vec();
-        let mut rows = vec![vec!["s".into(), "not available".into(), "HeLa_200pg.d".into()]];
+        let headers = [
+            "source name",
+            "characteristics[organism]",
+            "comment[data file]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut rows = vec![vec![
+            "s".into(),
+            "not available".into(),
+            "HeLa_200pg.d".into(),
+        ]];
         assert!(apply_declared_taxon_row_identity(&headers, &mut rows, &evidence).is_empty());
         assert_eq!(rows[0][1], "not available");
     }
@@ -24125,13 +24336,29 @@ mod v18_generalization_tests {
             source_label: "project:organisms[0].name".into(),
             text: "Homo sapiens".into(),
         }];
-        let headers = ["source name", "characteristics[organism]", "comment[data file]"]
-            .map(String::from)
-            .to_vec();
+        let headers = [
+            "source name",
+            "characteristics[organism]",
+            "comment[data file]",
+        ]
+        .map(String::from)
+        .to_vec();
         let mut rows = vec![
-            vec!["a".into(), "not available".into(), "LL2106_Jan7_HYEA_250pg_rep1.raw".into()],
-            vec!["b".into(), "Homo sapiens, Saccharomyces cerevisiae".into(), "x_proteomix_200ng.raw".into()],
-            vec!["c".into(), "not available".into(), "LL2112_GateP2_S_SC_blo65_GH9_rep130.raw".into()],
+            vec![
+                "a".into(),
+                "not available".into(),
+                "LL2106_Jan7_HYEA_250pg_rep1.raw".into(),
+            ],
+            vec![
+                "b".into(),
+                "Homo sapiens, Saccharomyces cerevisiae".into(),
+                "x_proteomix_200ng.raw".into(),
+            ],
+            vec![
+                "c".into(),
+                "not available".into(),
+                "LL2112_GateP2_S_SC_blo65_GH9_rep130.raw".into(),
+            ],
             vec!["d".into(), "not available".into(), "H9_sc_01.raw".into()],
         ];
         apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
@@ -24944,7 +25171,10 @@ mod v18_generalization_tests {
         let (linked, _, _, _) = relation_scope_evidence(&[intro.clone(), methods.clone()]);
         assert!(linked.is_empty());
         // The study's own labeled DIA design blocks the inference.
-        let plex = ev("E3", "We labeled single cells with mTRAQ and acquired plexDIA.");
+        let plex = ev(
+            "E3",
+            "We labeled single cells with mTRAQ and acquired plexDIA.",
+        );
         assert!(study_voice_label_free_dia_refs(&[methods, plex]).is_empty());
         // Without study-voice DIA, third-person isobaric text still counts.
         let (linked, _, _, _) = relation_scope_evidence(&[intro.clone()]);
