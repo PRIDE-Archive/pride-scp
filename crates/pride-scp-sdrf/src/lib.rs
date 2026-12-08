@@ -10653,6 +10653,7 @@ fn apply_evidence_backed_biological_replicate(
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
     let mut issues = apply_digest_standard_material_rows(headers, rows, evidence);
+    issues.extend(apply_unexpanded_multiplex_rows(headers, rows));
     issues.extend(apply_non_cell_material_identifiers(headers, rows));
     issues.extend(apply_late_row_isolation(headers, rows, evidence));
     issues.extend(apply_bulk_extract_rows(headers, rows, evidence));
@@ -10661,6 +10662,65 @@ fn apply_evidence_backed_biological_replicate(
         headers, rows, evidence,
     ));
     issues
+}
+
+/// Run-level rows of an isobaric multiplex (label is a generic TMT/iTRAQ term
+/// with no reporter channel) whose channel layout no source resolves. Such a
+/// row describes the pooled multiplexed sample of the run, not one cell: it is
+/// marked "pooled" with no cell identifier or cells-per-well, and one
+/// biological replicate per run, instead of single-cell placeholders.
+fn apply_unexpanded_multiplex_rows(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+) -> Vec<ValidationIssue> {
+    let (Some(type_idx), Some(cell_idx), Some(label_idx)) = (
+        header_first_index(headers, SC_SAMPLE_TYPE),
+        header_first_index(headers, SC_CELL_IDENTIFIER),
+        header_first_index(headers, "comment[label]"),
+    ) else {
+        return Vec::new();
+    };
+    let cells_idx = header_first_index(headers, "characteristics[cells per well]");
+    let replicate_idx = header_first_index(headers, "characteristics[biological replicate]");
+    let channel = Regex::new(
+        r"(?i)(?:tmt|itraq)\w*?\s*-?\s*(?:1[1-3]\d[nc]?|11[3-9]|121)\b|\b1[1-3]\d[nc]?\b",
+    )
+    .expect("static reporter channel regex");
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        let label = row[label_idx].to_ascii_lowercase();
+        let generic_isobaric =
+            (label.contains("tmt") || label.contains("itraq")) && !channel.is_match(&label);
+        if !generic_isobaric
+            || !is_missing_cell_value(&row[type_idx])
+            || !is_missing_cell_value(&row[cell_idx])
+        {
+            continue;
+        }
+        row[type_idx] = "pooled".into();
+        row[cell_idx] = "not applicable".into();
+        if let Some(j) = cells_idx.filter(|&j| is_missing_cell_value(&row[j])) {
+            row[j] = "not applicable".into();
+        }
+        if let Some(j) = replicate_idx.filter(|&j| {
+            is_missing_cell_value(&row[j]) || row[j].trim().eq_ignore_ascii_case("not applicable")
+        }) {
+            row[j] = "1".into();
+        }
+        applied += 1;
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "unexpanded_multiplex_rows_pooled".into(),
+        row: 0,
+        column: SC_CELL_IDENTIFIER.into(),
+        message: format!(
+            "{applied} run-level isobaric row(s) without a resolvable channel layout describe the pooled multiplex of the run"
+        ),
+    }]
 }
 
 /// Cell line of the one commercial digest standard the PRIDE protocol names
@@ -24264,6 +24324,47 @@ mod v18_generalization_tests {
         assert!(blastomere_row_taxon("run_V11_1.d", text).is_none());
         assert!(blastomere_row_taxon("E2D11.d", "d11 cells").is_none());
         assert!(blastomere_row_taxon("HeLa_200pg.d", text).is_none());
+    }
+
+    #[test]
+    fn unexpanded_multiplex_rows_become_pooled_runs() {
+        let headers = [
+            SC_SAMPLE_TYPE,
+            SC_CELL_IDENTIFIER,
+            "characteristics[cells per well]",
+            "characteristics[biological replicate]",
+            "comment[label]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let row = |label: &str| {
+            [
+                "not available",
+                "not available",
+                "not available",
+                "not applicable",
+                label,
+            ]
+            .map(String::from)
+            .to_vec()
+        };
+        let mut rows = vec![
+            row("NT=TMT;AC=PRIDE:0000314"),
+            row("TMT127N"),
+            row("NT=TMTpro 128C;AC=MS:1002000"),
+            row("label free sample"),
+        ];
+        assert_eq!(
+            apply_unexpanded_multiplex_rows(&headers, &mut rows).len(),
+            1
+        );
+        assert_eq!(
+            rows[0][..4],
+            ["pooled", "not applicable", "not applicable", "1"]
+        );
+        for r in &rows[1..] {
+            assert_eq!(r[0], "not available");
+        }
     }
 
     #[test]
