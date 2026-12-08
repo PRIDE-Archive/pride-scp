@@ -1,91 +1,48 @@
 # Model roles
 
-PRIDE-SCP uses small local language models as bounded source interpreters. They
-are not discovery engines and they are not ground truth.
+PRIDE-SCP uses local language models through Ollama as bounded source
+interpreters. They do not discover datasets and they are not ground truth.
 
-## Active model use
+## Publication extraction (Python stage 04)
 
-### Publication/repository extraction
+`python/stages/pride_scp_targeted_ollama.py` sends bounded evidence packets
+from the publication text to the model and gets structured factual proposals.
+The default model is `qwen2.5:3b`. Each accepted assertion that is not a
+reserved value must have source evidence or a deterministic derivation.
 
-Default model: `qwen2.5:3b` through local Ollama.
+## SDRF agent (`pride-scp sdrf-agent`)
 
-The model receives a bounded evidence packet and returns structured factual
-proposals. Every accepted non-reserved assertion must be supported by valid
-source evidence or deterministic derivation.
+The production runs use `qwen3.6:27b-t0`, a temperature-0 variant of
+`qwen3.6:27b` (see `scripts/slurm/sdrf_agent.sbatch`). The CLI default is
+`qwen2.5:3b`. Use `--model` to select the model.
 
-### SDRF reconstruction/enrichment
-
-The SDRF lane uses the same principle:
-
-1. Rust classifies repository files and infers a study-design scaffold.
-2. Rust extracts field-relevant evidence windows.
-3. Ollama proposes only unresolved metadata.
-4. Rust repairs provenance/semantic errors.
-5. Rust constructs or enriches SDRF rows.
-
-The model never writes the final TSV.
-
-## Deterministic safeguards
-
-Examples include:
-
-- repository/file transport values cannot become biological metadata;
-- analysis software cannot become a mass-spectrometer or isolation method;
-- acquisition-method vocabulary is separated from separation/sample-prep
-  language;
-- existing resolved SDRF values are locked unless intentionally missing;
-- unsupported multiplex channel mappings remain unresolved;
-- blank or `uncertain` study-design hints are non-assertive;
-- exact-value provenance recovery is limited to field-relevant evidence.
-
-## Historical model lanes
-
-Earlier Phi/Gemma/MiniCheck experiments remain useful for historical error
-analysis but are not part of the maintained production decision path unless
-explicitly reintroduced and revalidated. Their run artifacts belong in local
-archives or development documentation rather than the repository front page.
-
-## General prompt boundary
-
-The user-facing request may be broad, for example `generate/correct/fill-in this SDRF for this PRIDE project`, but the runtime contract is narrower:
+The runtime contract is:
 
 ```text
 PRIDE project + candidate SDRF + content-addressed evidence
-    -> bounded model proposals/deltas
+    -> bounded model proposals and WorkspaceDelta mutations
     -> deterministic provenance and semantic adjudication
     -> Rust-owned SDRF construction or enrichment
-    -> validation and explicit abstention/review state
+    -> validation and explicit abstention or review state
 ```
 
-The model returns proposals or `WorkspaceDelta` mutations, never a replacement TSV. Missing evidence is a terminal abstention or human-review state, not permission to infer from filenames, neighboring rows, or project patterns.
+The model never writes the final TSV. Missing evidence gives an abstention or a
+human-review state. It does not give permission to infer values from file
+names, adjacent rows, or project patterns.
 
-## Release gate for a generic SDRF lane
+## Deterministic safeguards
 
-A lane is not released from the pilot until a frozen multi-accession suite shows:
-
-- zero wrong edits on tempting unsupported and ambiguous cases;
-- every accepted value has row-specific, field-specific evidence and provenance;
-- deterministic validation passes after application;
-- abstention leaves the candidate unchanged and is auditable;
-- reruns are reproducible from content-addressed inputs;
-- reports keep `SCIENCE_APPROVED=NO` and `SUBMISSION_ALLOWED=NO` unless a separate human workflow authorizes otherwise.
-
-PXD061287 is a smoke test, not sufficient generic evidence, because its condition is guessable from sample-ID prefixes.
-
-The executable multi-accession check is:
-
-```sh
-python3 tools/check_sdrf_agent_release_gate.py
-```
-
-It requires at least two generated accessions and rejects any case with a failed
-local validation, hard validation errors, unmeasured or nonzero unsupported edits,
-incomplete row linkage, duplicate join keys, unresolved blocking findings, or an
-exposed reference. A passing evaluation gate still reports
-`SCIENCE_APPROVED=false` and `SUBMISSION_ALLOWED=false`.
+- Repository and file transport values cannot become biological metadata.
+- Analysis software cannot become a mass spectrometer or an isolation method.
+- Acquisition-method vocabulary is kept apart from separation and
+  sample-preparation language.
+- Resolved values in an existing SDRF are locked unless they are missing.
+- Multiplex channel mappings without source support stay unresolved.
+- Blank or `uncertain` study-design hints do not assert values.
+- Exact-value provenance recovery uses only field-relevant evidence.
 
 ## Evaluation rule
 
-Frozen GT/reference annotations may score model outputs after a run. They may
-not be placed in prompts, used as accession allow-lists, or supplied as SDRF
-field evidence.
+Reference annotations can score model outputs after a run. Do not put them in
+prompts, use them as accession allow-lists, or supply them as SDRF field
+evidence.

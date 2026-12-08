@@ -32,19 +32,6 @@ data/snapshot/registry/
 
 Records preserve hosting repository, PXD aliases, and native accessions.
 
-## Native MassIVE
-
-```text
-data/snapshot/native/massive/
-  pages/
-  projects/MSV....json
-  accessions.txt
-  massive_accessions.tsv
-  massive_summary.json
-```
-
-Native identity is preserved even when a PXD alias exists.
-
 ## Discovery
 
 Typical discovery output:
@@ -96,24 +83,18 @@ data/sdrf_audit/
 Important audit dimensions include structural validity, relation mode, missing
 metadata, and repository-linkage status.
 
-## SDRF annotation/reconstruction
+## SDRF agent
 
 ```text
-data/sdrf_annotation/
-  evidence/PXD....evidence.json
-  proposals/PXD....ollama.raw.json
-  proposals/PXD....ollama.json
-  sdrf/PXD....sdrf.tsv
-  review/PXD....sdrf.review.tsv
-  audit/PXD....sdrf.audit.json
-  errors/
-  sdrf_annotation_results.tsv
-  sdrf_annotation_summary.json
+<output>/
+  sdrf/PXD....sdrf.tsv                    final SDRF
+  evidence/PXD....evidence.json           evidence bundle (input to sdrf-late-pass)
+  review/PXD....sdrf.review.tsv           per-field review table
+  audit/PXD....scientific_agent.json      agent turns, tool actions, validator cycles
+  workspaces/PXD.../                      agent working files
+  scientific_agent_results.tsv
+  scientific_agent_summary.json
 ```
-
-The completed accession audit JSON is the resumability boundary. If its
-version/spec/template identity matches the current generator, a later batch run
-may reuse that accession without repeating Ollama work.
 
 ## Reference/GT data
 

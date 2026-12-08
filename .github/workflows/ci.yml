@@ -21,7 +21,11 @@ jobs:
         run: cargo check --workspace
       - name: Rust tests
         run: cargo test --workspace
-      - name: Python helper syntax
-        run: python -m py_compile python/recall/*.py
+      - name: Python syntax
+        run: python -m py_compile python/stages/*.py scripts/*.py tools/*.py
+      - name: Python tests
+        run: python -m unittest discover -s tests
+      - name: Python self-test
+        run: python scripts/prepare_hpc_semantic_inputs.py --self-test >/dev/null
       - name: Shell syntax
-        run: for f in scripts/*.sh; do bash -n "$f"; done
+        run: for f in scripts/*.sh scripts/slurm/*.sbatch containers/*.sh; do bash -n "$f"; done

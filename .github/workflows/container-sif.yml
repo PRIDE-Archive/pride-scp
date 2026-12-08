@@ -136,11 +136,7 @@ jobs:
           apptainer exec "$SIF_BASE" python -c \
             'from pridepy.download.massive import MassiveProvider; assert MassiveProvider.matches("MSV000098940")'
           apptainer exec "$SIF_BASE" python \
-            /opt/pride-scp/scripts/download_massive_pridepy.py --help >/dev/null
-          apptainer exec "$SIF_BASE" python \
-            /opt/pride-scp/scripts/sdrf_scientific_guard.py --self-test
-          apptainer exec "$SIF_BASE" python \
-            /opt/pride-scp/scripts/sdrf_bigbio_readiness.py --self-test
+            /opt/pride-scp/scripts/prepare_hpc_semantic_inputs.py --self-test >/dev/null
           cat > "${SIF_BASE}.ghcr-source.txt" <<EOF
           git_sha=${SOURCE_SHA}
           docker_image=${DOCKER_IMAGE}

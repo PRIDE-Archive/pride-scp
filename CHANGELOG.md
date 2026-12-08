@@ -1,3 +1,11 @@
+# Changelog
+
+## 2026-12-08 repository cleanup
+
+- Scope the repository to discovery and the SDRF agent. Remove the MassIVE transfer crate, the retired CLI commands (`transfer`, `massive-native-snapshot`, `candidate-audit`, `compact-snapshot`, `recall-audit`, `sdrf-acquire-evidence`, `sdrf-annotate`) and code that only they used.
+- Remove run bundles, handoff notes, continuation prompts, versioned design notes, one-off repair scripts and the Python recall/curation/catalogue lanes.
+- Remove site-specific cluster paths. Add `scripts/slurm/sdrf_agent.sbatch` (all paths from environment variables) and `docs/sdrf_agent.md`.
+- CI now compiles and tests the kept Python stages, scripts and tools.
 
 ## 2026-09-21 transfer v0.5 MassIVE connection pacing and backoff
 

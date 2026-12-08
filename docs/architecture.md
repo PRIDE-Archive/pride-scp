@@ -1,6 +1,6 @@
 # Architecture
 
-PRIDE-SCP is a source-grounded catalogue and annotation system for public
+PRIDE-SCP is a source-grounded discovery and SDRF annotation system for public
 mass-spectrometry single-cell proteomics datasets. The implementation separates
 high-volume deterministic repository work from bounded semantic interpretation.
 
@@ -33,11 +33,6 @@ responses, and retrieval errors.
 native accessions, and hosting-repository provenance. This layer is identity
 plumbing; it does not decide SCP inclusion.
 
-### Native MassIVE catalogue
-
-`pride-scp massive-native-snapshot` enumerates native MassIVE `MSV...` projects
-so datasets without PXD aliases can still enter discovery.
-
 ## Discovery
 
 `pride-scp discover` scans normalized repository/project evidence using
@@ -48,21 +43,16 @@ Source scopes keep production and research tasks explicit:
 
 - `pride-primary` — primary PRIDE production catalogue lane;
 - `registry-supplement` — PXD aliases not represented by primary PRIDE;
-- `native-massive` — native MassIVE records;
 - `all` — union for cross-repository research/audit workflows.
 
-`candidate-audit` groups retained evidence into review profiles without deleting
-candidates. `export-python` writes stable TSV/JSONL contracts for downstream
+`export-python` writes stable TSV/JSONL contracts for downstream
 Python stages.
 
 ## Publication and semantic layer
 
-Python stages resolve publication content and build bounded source packets.
-Qwen-based extractors operate on those packets. Curation policy is deterministic
-and uses evidence identifiers rather than accepting free-form model claims.
-
-The semantic layer may route a candidate to include/review/exclude according to
-its evidence contract, but it must not use frozen GT labels as runtime truth.
+Python stages (`python/stages/01..04`) fetch publication records, download
+PDFs, resolve full text and optionally run per-publication model annotations.
+Their manifest and annotation files are inputs to the SDRF agent.
 
 ## SDRF architecture
 
@@ -95,30 +85,24 @@ usable. Header-only API responses are recorded but not selected.
 Repository linkage is diagnostic and is not allowed to masquerade as SDRF
 schema validity.
 
-### Reconstruction and enrichment
+### Scientific agent
 
-`pride-scp sdrf-annotate` follows two paths:
+`pride-scp sdrf-agent` reconstructs the study design before it compiles rows:
 
 ```text
-usable resolved SDRF
-    -> preserve rows
-    -> fill only evidence-supported gaps
-    -> deterministic validation
-
-no usable SDRF
-    -> repository/file classification
-    -> deterministic study-design scaffold
-    -> bounded manuscript/repository evidence
-    -> Ollama structured proposal
-    -> provenance/semantic repair
-    -> deterministic SDRF construction
+repository files + publications + depositor tables + archive listings
+    -> evidence bundle with stable evidence IDs
+    -> agent turns (Ollama) that propose design facts with evidence IDs
+    -> deterministic checks of every proposal against the evidence
+    -> deterministic row compilation and late row passes
+    -> external parse_sdrf validation, with bounded repair cycles
 ```
 
-One-cell-per-file designs can use deterministic filename-derived cell IDs when
-that relation is source-supported. Multiplexed designs remain incomplete until
-channel-to-sample mappings are supported; the generator does not invent TMT
-channel assignments. Generic archive containers remain explicit mapping
-blockers until archive contents are resolved.
+A usable resolved SDRF is preserved and only evidence-supported gaps are filled.
+The generator does not invent TMT channel assignments or cell identities.
+Library fractions, bulk and digest controls, and multi-cell wells are separated
+from single cells by deterministic late passes (`sdrf-late-pass` reruns them).
+See [`sdrf_agent.md`](sdrf_agent.md).
 
 ## Trust boundaries
 

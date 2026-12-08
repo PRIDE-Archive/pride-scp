@@ -16,7 +16,7 @@ on:
       - 'crates/**'
       - 'python/**'
       - 'scripts/**'
-      - 'resources/**'
+      - 'tools/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -103,11 +103,7 @@ jobs:
           docker run --rm --entrypoint python "$IMAGE" -c \
             'from pridepy.download.massive import MassiveProvider; assert MassiveProvider.matches("MSV000098940")'
           docker run --rm --entrypoint python "$IMAGE" \
-            /opt/pride-scp/scripts/download_massive_pridepy.py --help >/dev/null
-          docker run --rm --entrypoint python "$IMAGE" \
-            /opt/pride-scp/scripts/sdrf_scientific_guard.py --self-test
-          docker run --rm --entrypoint python "$IMAGE" \
-            /opt/pride-scp/scripts/sdrf_bigbio_readiness.py --self-test
+            /opt/pride-scp/scripts/prepare_hpc_semantic_inputs.py --self-test >/dev/null
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'

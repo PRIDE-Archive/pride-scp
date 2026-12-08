@@ -1,24 +1,16 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use pride_scp_core::format_duration;
-use pride_scp_discovery::{
-    candidate_audit, discover, export_python, recall_audit, CandidateAuditOptions, DiscoverOptions,
-    ExportPythonOptions, RecallAuditOptions,
-};
+use pride_scp_discovery::{discover, export_python, DiscoverOptions, ExportPythonOptions};
 use pride_scp_index::{
-    compact_snapshot, massive_native_snapshot, registry_snapshot, snapshot, CompactSnapshotOptions,
-    MassiveNativeSnapshotOptions, RegistrySnapshotOptions, SnapshotOptions,
-    DEFAULT_MASSIVE_PAGE_SIZE, DEFAULT_MASSIVE_QUERY_DATASETS_API, DEFAULT_PRIDE_API,
+    registry_snapshot, snapshot, RegistrySnapshotOptions, SnapshotOptions, DEFAULT_PRIDE_API,
     DEFAULT_PROJECT_PAGE_SIZE, DEFAULT_PROTEOMECENTRAL_PROXI_API, DEFAULT_REGISTRY_PAGE_SIZE,
 };
 use pride_scp_sdrf::{
-    acquire_sdrf_evidence, annotate_sdrf, audit_sdrf_sources, discover_sdrf_designs,
-    rerun_sdrf_late_passes, resolve_sdrf_sources, run_scientific_sdrf_agent,
-    SdrfAcquireEvidenceOptions, SdrfAnnotateOptions, SdrfAuditOptions, SdrfDesignDiscoveryOptions,
-    SdrfResolveOptions, SdrfScientificAgentOptions, DEFAULT_OLLAMA_URL as DEFAULT_SDRF_OLLAMA_URL,
-    DEFAULT_PRIDE_V2_API as DEFAULT_SDRF_PRIDE_V2_API,
+    audit_sdrf_sources, discover_sdrf_designs, rerun_sdrf_late_passes, resolve_sdrf_sources,
+    run_scientific_sdrf_agent, SdrfAuditOptions, SdrfDesignDiscoveryOptions, SdrfResolveOptions,
+    SdrfScientificAgentOptions, DEFAULT_OLLAMA_URL as DEFAULT_SDRF_OLLAMA_URL,
 };
-use pride_scp_transfer::{transfer, SlurmOptions, TransferOptions};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -44,122 +36,6 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Plan or transfer files from HTTP(S), FTP(S), or a list of dataset roots.
-    /// Supports byte-accurate dry runs, resumable direct downloads, and size-balanced Slurm shards.
-    Transfer {
-        /// Single HTTP(S)/FTP(S) file or directory URL. Use --source-list for multiple dataset roots.
-        #[arg(long, conflicts_with = "source_list")]
-        source: Option<String>,
-        /// Text file containing one HTTP(S)/FTP(S) source or MassIVE dataset root per line.
-        /// Blank lines and lines beginning with '#' are ignored. Alias: --dataset-list.
-        #[arg(long, visible_alias = "dataset-list", conflicts_with = "source")]
-        source_list: Option<PathBuf>,
-        /// Local destination root. The source directory hierarchy is preserved below this path.
-        #[arg(long)]
-        destination: PathBuf,
-        /// Concurrent direct-download workers. Ignored for Slurm execution.
-        #[arg(long, default_value_t = 4)]
-        jobs: usize,
-        /// Concurrent HEAD/range probes used to calculate remote sizes.
-        #[arg(long, default_value_t = 16)]
-        metadata_jobs: usize,
-        /// Timeout for directory-listing and size-probe requests. Large file bodies are not subject to this timeout.
-        #[arg(long, default_value_t = 120)]
-        metadata_timeout: u64,
-        /// Number of retries after the initial HTTP attempt.
-        #[arg(long, default_value_t = 4)]
-        retries: usize,
-        #[arg(long, default_value = "PRIDE-SCP-transfer/0.1.12")]
-        user_agent: String,
-        /// Maximum recursive directory depth below the source root. Omit for unlimited recursion.
-        #[arg(long)]
-        max_depth: Option<usize>,
-        /// Keep only relative file paths matching at least one regex. Repeat as needed.
-        #[arg(long = "include-regex")]
-        include_regex: Vec<String>,
-        /// Exclude relative file/directory paths matching any regex. Repeat as needed.
-        #[arg(long = "exclude-regex")]
-        exclude_regex: Vec<String>,
-        /// Limit the selected file set after filtering. Zero means unlimited.
-        #[arg(long, default_value_t = 0)]
-        limit: usize,
-        /// Report discovered files and transfer size without downloading or creating Slurm scripts.
-        #[arg(long, conflicts_with_all = ["generate_slurm", "submit_slurm"])]
-        dry_run: bool,
-        /// Do not resume partially present files; replace them from byte zero.
-        #[arg(long)]
-        no_resume: bool,
-        /// Replace local files that are larger than their remote counterpart.
-        #[arg(long)]
-        force: bool,
-        /// Optional JSON (extension `.json`) or TSV transfer manifest.
-        #[arg(long)]
-        manifest_out: Option<PathBuf>,
-        /// Generate size-balanced Slurm transfer scripts but do not submit them.
-        #[arg(long, conflicts_with = "submit_slurm")]
-        generate_slurm: bool,
-        /// Generate and submit size-balanced Slurm transfer jobs with `sbatch`.
-        #[arg(long, conflicts_with = "generate_slurm")]
-        submit_slurm: bool,
-        /// Maximum number of independent Slurm transfer shards.
-        #[arg(long, default_value_t = 8)]
-        slurm_jobs: usize,
-        /// Directory for generated Slurm scripts, logs, and the transfer manifest.
-        #[arg(long)]
-        slurm_script_dir: Option<PathBuf>,
-        #[arg(long, default_value = "pride-scp-transfer")]
-        slurm_job_name: String,
-        #[arg(long, default_value = "12:00:00")]
-        slurm_time: String,
-        #[arg(long, default_value = "4G")]
-        slurm_mem: String,
-        #[arg(long, default_value_t = 1)]
-        slurm_cpus_per_task: usize,
-        #[arg(long)]
-        slurm_partition: Option<String>,
-        #[arg(long)]
-        slurm_account: Option<String>,
-        #[arg(long)]
-        slurm_qos: Option<String>,
-        #[arg(long)]
-        slurm_constraint: Option<String>,
-        /// Extra argument passed directly to every `sbatch` invocation. Repeat as needed.
-        #[arg(long = "sbatch-arg", allow_hyphen_values = true)]
-        sbatch_args: Vec<String>,
-        /// sbatch executable used for --submit-slurm. Useful when Slurm is exposed at a non-default path.
-        #[arg(long, default_value = "sbatch")]
-        sbatch_binary: String,
-        /// Curl executable used for FTP(S) discovery/direct downloads and generated Slurm workers.
-        #[arg(long, default_value = "curl")]
-        curl_binary: String,
-        /// FTP TLS policy: auto, required, or off. Auto requires explicit TLS for MassIVE.
-        #[arg(long, default_value = "auto", value_parser = ["auto", "required", "off"])]
-        ftp_tls: String,
-        /// Disable FTP(S) TLS certificate verification. Use only as an explicit compatibility workaround.
-        #[arg(long, conflicts_with = "ftp_ca_cert")]
-        ftp_insecure_tls: bool,
-        /// CA certificate bundle/file passed to curl for FTP(S) certificate verification.
-        #[arg(long, value_name = "PATH", conflicts_with = "ftp_insecure_tls")]
-        ftp_ca_cert: Option<PathBuf>,
-        /// Force IPv4 for FTP(S). MassIVE does this automatically.
-        #[arg(long)]
-        ftp_ipv4: bool,
-        /// Disable EPSV and use PASV for FTP(S). MassIVE does this automatically.
-        #[arg(long)]
-        ftp_disable_epsv: bool,
-        /// FTP directory-listing strategy. Auto prefers MLSD for MassIVE and falls back to LIST only for non-transient protocol/parse failures.
-        #[arg(long, default_value = "auto", value_parser = ["auto", "mlsd", "list"])]
-        ftp_listing: String,
-        /// Maximum concurrent FTP directory-listing sessions. Kept separate from --metadata-jobs to avoid overwhelming FTP servers.
-        #[arg(long, default_value_t = 1)]
-        ftp_listing_jobs: usize,
-        /// Minimum milliseconds between new FTP directory-listing connection attempts.
-        #[arg(long, default_value_t = 750)]
-        ftp_listing_interval_ms: u64,
-        /// Base seconds for exponential backoff after transient FTP listing failures (curl 7/28/56).
-        #[arg(long, default_value_t = 5)]
-        ftp_retry_backoff_seconds: u64,
-    },
     /// Snapshot PRIDE project metadata, file manifests, and SDRF where available.
     Snapshot {
         #[arg(long, default_value = "data/snapshot")]
@@ -235,37 +111,6 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
-    /// Snapshot the native public MassIVE dataset catalogue using MassIVE's own
-    /// QueryDatasets endpoint. This lane can discover MSV datasets that have no PXD alias.
-    MassiveNativeSnapshot {
-        /// Existing unified snapshot directory.
-        #[arg(long, default_value = "data/snapshot")]
-        snapshot: PathBuf,
-        #[arg(long, default_value = DEFAULT_MASSIVE_QUERY_DATASETS_API)]
-        query_endpoint: String,
-        /// JSON query sent to MassIVE QueryDatasets. `{}` requests the public table unfiltered.
-        #[arg(long, default_value = "{}")]
-        query_json: String,
-        #[arg(long, default_value_t = DEFAULT_MASSIVE_PAGE_SIZE)]
-        page_size: usize,
-        /// Per-request timeout, including response-body transfer.
-        #[arg(long, default_value_t = 120)]
-        timeout: u64,
-        /// Number of retries after the initial HTTP attempt.
-        #[arg(long, default_value_t = 4)]
-        retries: usize,
-        /// Safety page cap. Reaching it is an error because a partial native catalogue
-        /// is unsafe for recall benchmarking. Zero disables the user cap.
-        #[arg(long, default_value_t = 10_000)]
-        max_pages: usize,
-        /// Fail if this many populated pages add no new MSV accessions.
-        #[arg(long, default_value_t = 3)]
-        max_stagnant_pages: usize,
-        #[arg(long, default_value = "PRIDE-SCP-massive-native-index/0.2.0")]
-        user_agent: String,
-        #[arg(long)]
-        force: bool,
-    },
     /// Discover SCP candidates from the union of repository/file/SDRF signals.
     Discover {
         #[arg(long, default_value = "data/snapshot")]
@@ -288,46 +133,6 @@ enum Command {
             value_parser = ["all", "pride-primary", "registry-supplement", "native-massive"]
         )]
         source_scope: String,
-    },
-    /// Categorize high-recall discovery evidence into semantic-review profiles.
-    CandidateAudit {
-        #[arg(long, default_value = "data/discovery/candidates.jsonl")]
-        candidates: PathBuf,
-        #[arg(long, default_value = "config/discovery_terms.json")]
-        config: PathBuf,
-        #[arg(long, default_value = "data/candidate_audit")]
-        output: PathBuf,
-    },
-    /// Reclaim redundant snapshot cache after projects have been materialized.
-    CompactSnapshot {
-        #[arg(long, default_value = "data/snapshot")]
-        snapshot: PathBuf,
-        /// Remove every project-page cache. By default the newest page is retained.
-        #[arg(long)]
-        delete_all_project_pages: bool,
-        /// Optional accession list to retain when pruning file/SDRF evidence.
-        #[arg(long)]
-        retain_accessions_file: Option<PathBuf>,
-        /// Also remove file/SDRF payloads for accessions not in --retain-accessions-file.
-        #[arg(long)]
-        prune_noncandidate_evidence: bool,
-        /// Report what would be removed without deleting anything.
-        #[arg(long)]
-        dry_run: bool,
-    },
-    /// Measure candidate recall against a known-positive CSV benchmark.
-    RecallAudit {
-        #[arg(long, default_value = "data/discovery/candidates.tsv")]
-        candidates: PathBuf,
-        #[arg(long)]
-        known_positives: PathBuf,
-        /// Optional case-insensitive hosting_repository filter for benchmark CSVs.
-        /// This allows the frozen multi-repository GT master to be evaluated directly
-        /// without copying PRIDE rows into a production lookup list.
-        #[arg(long)]
-        repository_filter: Option<String>,
-        #[arg(long, default_value = "data/recall_audit")]
-        output: PathBuf,
     },
     /// Export a candidate accession list and manifest for the existing Python stages.
     ExportPython {
@@ -360,28 +165,6 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
-    /// Execute blocker-directed PRIDE evidence acquisition tasks from the SDRF harness.
-    /// Community-annotated SDRFs are recorded separately and are never promoted to depositor evidence.
-    SdrfAcquireEvidence {
-        /// `evidence_acquisition_plan.tsv` produced by the SDRF annotation harness.
-        #[arg(long)]
-        acquisition_plan: PathBuf,
-        /// Output directory for acquisition attempts, provenance manifest, and downloaded candidates.
-        #[arg(long, default_value = "data/sdrf_evidence_acquisition")]
-        output: PathBuf,
-        /// PRIDE Archive v2 API base used for project file inventories.
-        #[arg(long, default_value = DEFAULT_SDRF_PRIDE_V2_API)]
-        api_base: String,
-        /// Request timeout in seconds.
-        #[arg(long, default_value_t = 120)]
-        timeout: u64,
-        /// Maximum non-community SDRF candidates downloaded for one accession.
-        #[arg(long, default_value_t = 4)]
-        max_candidates_per_accession: usize,
-        /// Re-download already materialized provider artifacts.
-        #[arg(long)]
-        force: bool,
-    },
     /// Rerun the deterministic late row passes on a finished SDRF, using the
     /// evidence bundle written by the run that produced it. No model calls.
     SdrfLatePass {
@@ -395,8 +178,6 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Execute blocker-directed PRIDE evidence acquisition tasks from the SDRF harness.
-    /// Community-annotated SDRFs are recorded separately and are never promoted to depositor evidence.
     /// Deterministically audit already-resolved SDRFs without invoking Ollama.
     /// Reports validator errors/warnings and target fields that would still need enrichment.
     SdrfAudit {
@@ -411,77 +192,6 @@ enum Command {
         resolved_sdrf_dir: PathBuf,
         #[arg(long, default_value = "data/sdrf_audit")]
         output: PathBuf,
-    },
-    /// Generate provenance-tracked SDRF-Proteomics single-cell drafts from PRIDE
-    /// repository metadata, existing annotations, and manuscript-derived evidence.
-    SdrfAnnotate {
-        /// One or more PRIDE accessions to annotate. May be combined with --accessions-file.
-        #[arg(long = "accession")]
-        accessions: Vec<String>,
-        /// File containing PRIDE accessions (one per line; CSV/TSV first column also accepted).
-        #[arg(long)]
-        accessions_file: Option<PathBuf>,
-        /// Existing PRIDE snapshot containing projects/, files/, and sdrf/.
-        #[arg(long, default_value = "data/snapshot")]
-        snapshot: PathBuf,
-        /// Existing Stage04 annotation tree. Manuscript-derived semantic evidence is reused
-        /// when provenance files are available.
-        #[arg(long, default_value = "work/python/pride_scp_annotations/annotations")]
-        annotations_dir: PathBuf,
-        /// Publication-content manifest from the existing pipeline. Text/HTML/XML content
-        /// paths are read directly; PDFs continue to use upstream extraction/semantic evidence.
-        #[arg(
-            long,
-            default_value = "work/python/pride_candidate_publications_with_content.tsv"
-        )]
-        publication_manifest: PathBuf,
-        /// Additional extracted manuscript text/HTML/XML file(s). Repeat as needed.
-        #[arg(long = "manuscript-text")]
-        manuscript_text: Vec<PathBuf>,
-        /// Optional `resolved/` directory produced by `pride-scp sdrf-resolve`.
-        /// Usable files here take precedence over the PRIDE SDRF API cache.
-        #[arg(long)]
-        resolved_sdrf_dir: Option<PathBuf>,
-        /// Optional source-grounded explicit row-mapping manifest. Rows in this manifest
-        /// replace generic de-novo row construction only for matching accessions.
-        #[arg(long)]
-        explicit_row_mapping_manifest: Option<PathBuf>,
-        /// Optional prideQC JSON/JSONL raw-evidence packet file.
-        #[arg(long)]
-        prideqc_raw_evidence: Option<PathBuf>,
-        /// Allow the scientific agent to invoke prideQC for bounded RAW evidence.
-        #[arg(long)]
-        prideqc: bool,
-        /// Work directory for prideQC discovery, installation, downloads, and output.
-        #[arg(long)]
-        prideqc_work_dir: Option<PathBuf>,
-        /// Install prideQC into an isolated environment when it is not already available.
-        #[arg(long)]
-        prideqc_install_if_missing: bool,
-        /// Maximum repository RAW files selected for one prideQC action.
-        #[arg(long, default_value_t = 128)]
-        prideqc_max_files: usize,
-        #[arg(long, default_value = "data/sdrf_annotation")]
-        output: PathBuf,
-        #[arg(long, default_value = "qwen2.5:3b")]
-        model: String,
-        #[arg(long, default_value = DEFAULT_SDRF_OLLAMA_URL)]
-        ollama_url: String,
-        /// Ollama request timeout. Large manuscript evidence packets may require several minutes.
-        #[arg(long, default_value_t = 1200)]
-        timeout: u64,
-        /// Maximum evidence records passed to the model after provenance-aware extraction.
-        #[arg(long, default_value_t = 128)]
-        max_evidence_items: usize,
-        /// Maximum total evidence characters retained for one dataset.
-        #[arg(long, default_value_t = 60_000)]
-        max_evidence_chars: usize,
-        /// Maximum RAW filenames shown to Ollama. The complete inventory is still used
-        /// deterministically when the SDRF draft is serialized.
-        #[arg(long, default_value_t = 64)]
-        max_files_in_prompt: usize,
-        #[arg(long)]
-        force: bool,
     },
     /// Recover publications, follow code/data repository links, and extract author
     /// RAW x reporter-channel tables into a cache consumed by `sdrf-agent --design-discovery-dir`.
@@ -597,114 +307,6 @@ async fn main() -> Result<()> {
     let started = Instant::now();
 
     match command {
-        Command::Transfer {
-            source,
-            source_list,
-            destination,
-            jobs,
-            metadata_jobs,
-            metadata_timeout,
-            retries,
-            user_agent,
-            max_depth,
-            include_regex,
-            exclude_regex,
-            limit,
-            dry_run,
-            no_resume,
-            force,
-            manifest_out,
-            generate_slurm,
-            submit_slurm,
-            slurm_jobs,
-            slurm_script_dir,
-            slurm_job_name,
-            slurm_time,
-            slurm_mem,
-            slurm_cpus_per_task,
-            slurm_partition,
-            slurm_account,
-            slurm_qos,
-            slurm_constraint,
-            sbatch_args,
-            sbatch_binary,
-            curl_binary,
-            ftp_tls,
-            ftp_insecure_tls,
-            ftp_ca_cert,
-            ftp_ipv4,
-            ftp_disable_epsv,
-            ftp_listing,
-            ftp_listing_jobs,
-            ftp_listing_interval_ms,
-            ftp_retry_backoff_seconds,
-        } => {
-            let source_label = source
-                .as_deref()
-                .map(str::to_owned)
-                .or_else(|| {
-                    source_list
-                        .as_ref()
-                        .map(|path| format!("@{}", path.display()))
-                })
-                .unwrap_or_else(|| "<missing>".to_owned());
-            log::info!(
-                "command=transfer source={} destination={} dry_run={} generate_slurm={} submit_slurm={}",
-                source_label,
-                destination.display(),
-                dry_run,
-                generate_slurm,
-                submit_slurm
-            );
-            let slurm = (generate_slurm || submit_slurm).then(|| SlurmOptions {
-                submit: submit_slurm,
-                jobs: slurm_jobs,
-                script_dir: slurm_script_dir,
-                job_name: slurm_job_name,
-                time: slurm_time,
-                mem: slurm_mem,
-                cpus_per_task: slurm_cpus_per_task,
-                partition: slurm_partition,
-                account: slurm_account,
-                qos: slurm_qos,
-                constraint: slurm_constraint,
-                sbatch_args,
-                sbatch_binary,
-                curl_binary: curl_binary.clone(),
-            });
-            let summary = transfer(TransferOptions {
-                source,
-                source_list,
-                destination_dir: destination,
-                jobs,
-                metadata_jobs,
-                metadata_timeout_seconds: metadata_timeout,
-                retries,
-                user_agent,
-                max_depth,
-                include_regex,
-                exclude_regex,
-                limit,
-                resume: !no_resume,
-                force,
-                dry_run,
-                manifest_out,
-                curl_binary: curl_binary.clone(),
-                ftp_tls_mode: ftp_tls,
-                ftp_insecure_tls,
-                ftp_ca_cert,
-                ftp_force_ipv4: ftp_ipv4,
-                ftp_disable_epsv,
-                ftp_listing_mode: ftp_listing,
-                ftp_listing_jobs,
-                ftp_listing_interval_ms,
-                ftp_retry_backoff_seconds,
-                slurm,
-                progress,
-            })
-            .await?;
-            println!("{}", serde_json::to_string_pretty(&summary)?);
-        }
         Command::Snapshot {
             output,
             api_base,
@@ -771,38 +373,6 @@ async fn main() -> Result<()> {
             .await?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
-        Command::MassiveNativeSnapshot {
-            snapshot,
-            query_endpoint,
-            query_json,
-            page_size,
-            timeout,
-            retries,
-            max_pages,
-            max_stagnant_pages,
-            user_agent,
-            force,
-        } => {
-            log::info!(
-                "command=massive-native-snapshot snapshot={}",
-                snapshot.display()
-            );
-            let summary = massive_native_snapshot(MassiveNativeSnapshotOptions {
-                snapshot_dir: snapshot,
-                query_endpoint,
-                query_json,
-                timeout_seconds: timeout,
-                retries,
-                user_agent,
-                page_size,
-                max_pages,
-                max_stagnant_pages,
-                force,
-                progress,
-            })
-            .await?;
-            println!("{}", serde_json::to_string_pretty(&summary)?);
-        }
         Command::Discover {
             snapshot,
             output,
@@ -823,62 +393,6 @@ async fn main() -> Result<()> {
                 min_score,
                 expected_positive_count,
                 source_scope,
-                progress,
-            })?;
-            println!("{}", serde_json::to_string_pretty(&summary)?);
-        }
-        Command::CandidateAudit {
-            candidates,
-            config,
-            output,
-        } => {
-            log::info!(
-                "command=candidate-audit candidates={} output={}",
-                candidates.display(),
-                output.display()
-            );
-            let summary = candidate_audit(CandidateAuditOptions {
-                candidates_jsonl: candidates,
-                config_path: config,
-                output_dir: output,
-                progress,
-            })?;
-            println!("{}", serde_json::to_string_pretty(&summary)?);
-        }
-        Command::CompactSnapshot {
-            snapshot,
-            delete_all_project_pages,
-            retain_accessions_file,
-            prune_noncandidate_evidence,
-            dry_run,
-        } => {
-            log::info!("command=compact-snapshot snapshot={}", snapshot.display());
-            let summary = compact_snapshot(CompactSnapshotOptions {
-                snapshot_dir: snapshot,
-                keep_latest_project_page: !delete_all_project_pages,
-                retain_accessions_file,
-                prune_noncandidate_evidence,
-                dry_run,
-                progress,
-            })?;
-            println!("{}", serde_json::to_string_pretty(&summary)?);
-        }
-        Command::RecallAudit {
-            candidates,
-            known_positives,
-            repository_filter,
-            output,
-        } => {
-            log::info!(
-                "command=recall-audit candidates={} benchmark={}",
-                candidates.display(),
-                known_positives.display()
-            );
-            let summary = recall_audit(RecallAuditOptions {
-                candidates_tsv: candidates,
-                benchmark_csv: known_positives,
-                output_dir: output,
-                repository_filter,
                 progress,
             })?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
@@ -930,32 +444,6 @@ async fn main() -> Result<()> {
             .await?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
-        Command::SdrfAcquireEvidence {
-            acquisition_plan,
-            output,
-            api_base,
-            timeout,
-            max_candidates_per_accession,
-            force,
-        } => {
-            log::info!(
-                "command=sdrf-acquire-evidence plan={} output={} api={}",
-                acquisition_plan.display(),
-                output.display(),
-                api_base
-            );
-            let summary = acquire_sdrf_evidence(SdrfAcquireEvidenceOptions {
-                acquisition_plan,
-                output_dir: output,
-                api_base,
-                timeout_seconds: timeout,
-                max_candidates_per_accession,
-                force,
-                progress,
-            })
-            .await?;
-            println!("{}", serde_json::to_string_pretty(&summary)?);
-        }
         Command::SdrfLatePass {
             sdrf,
             evidence,
@@ -986,64 +474,6 @@ async fn main() -> Result<()> {
                 accessions_file,
                 progress,
             })?;
-            println!("{}", serde_json::to_string_pretty(&summary)?);
-        }
-        Command::SdrfAnnotate {
-            accessions,
-            accessions_file,
-            snapshot,
-            annotations_dir,
-            publication_manifest,
-            manuscript_text,
-            resolved_sdrf_dir,
-            explicit_row_mapping_manifest,
-            prideqc_raw_evidence,
-            prideqc,
-            prideqc_work_dir,
-            prideqc_install_if_missing,
-            prideqc_max_files,
-            output,
-            model,
-            ollama_url,
-            timeout,
-            max_evidence_items,
-            max_evidence_chars,
-            max_files_in_prompt,
-            force,
-        } => {
-            log::info!(
-                "command=sdrf-annotate snapshot={} output={} model={}",
-                snapshot.display(),
-                output.display(),
-                model
-            );
-            let summary = annotate_sdrf(SdrfAnnotateOptions {
-                snapshot_dir: snapshot,
-                annotations_dir,
-                publication_manifest: publication_manifest
-                    .is_file()
-                    .then_some(publication_manifest),
-                manuscript_text_paths: manuscript_text,
-                output_dir: output,
-                accessions,
-                accessions_file,
-                resolved_sdrf_dir,
-                explicit_row_mapping_manifest,
-                prideqc_raw_evidence,
-                prideqc_enabled: prideqc,
-                prideqc_work_dir,
-                prideqc_install_if_missing,
-                prideqc_max_files,
-                model,
-                ollama_url,
-                timeout_seconds: timeout,
-                max_evidence_items,
-                max_evidence_chars,
-                max_files_in_prompt,
-                force,
-                progress,
-            })
-            .await?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
         Command::SdrfDiscoverDesign {
