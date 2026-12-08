@@ -8489,6 +8489,17 @@ fn adjudicate_claim(evidence: &DatasetEvidence, claim: &ScientificClaim) -> Clai
                 ClaimAdjudication::Unresolved {
                     reason: "supported claim does not contain a concrete publishable value".into(),
                 }
+            } else if ontology_term_field_prose(
+                match claim.concept_type.as_str() {
+                    "cleavage_agent" => "cleavage_agent_details",
+                    other => other,
+                },
+                &value.to_ascii_lowercase(),
+            ) {
+                ClaimAdjudication::Unresolved {
+                    reason: "supported claim is explanatory prose, not a term for this field"
+                        .into(),
+                }
             } else {
                 ClaimAdjudication::SupportedConcept {
                     value,

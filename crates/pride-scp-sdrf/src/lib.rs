@@ -5357,8 +5357,40 @@ fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String,
             dda_refs,
         )),
         (true, false) => Some(("Data-independent acquisition".into(), dia_refs)),
+        (false, false) => protocol_dia_over_weak_dda(evidence),
         _ => None,
     }
+}
+
+/// DIA stated by the depositor's own PRIDE protocol wins over DDA hints that
+/// are not acquisition statements: the generic PRIDE experiment type
+/// "Shotgun proteomics" (which covers DIA too) and summary keyword lists of
+/// prior annotations. Any other DDA mention keeps the mode ambiguous.
+fn protocol_dia_over_weak_dda(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    let protocol = |item: &EvidenceItem| {
+        item.source_kind == "pride_project"
+            && (item
+                .source_label
+                .starts_with("project:sampleProcessingProtocol")
+                || item
+                    .source_label
+                    .starts_with("project:dataProcessingProtocol"))
+    };
+    let mut dia = Vec::new();
+    for item in evidence {
+        let hay = evidence_hay(item);
+        if acquisition_text_is_dda(&hay) {
+            let weak = item.source_kind == "existing_annotation"
+                || !acquisition_text_is_dda(&hay.replace("shotgun proteomics", " "));
+            if !weak {
+                return None;
+            }
+        }
+        if protocol(item) && acquisition_text_is_dia(&hay) {
+            dia.push(item.id.clone());
+        }
+    }
+    (!dia.is_empty()).then(|| ("Data-independent acquisition".into(), dia))
 }
 
 fn infer_deterministic_metadata_scaffold(
@@ -9560,6 +9592,39 @@ fn evidence_relevant_to_field(field: &str, item: &EvidenceItem) -> bool {
     terms.iter().any(|t| hay.contains(t))
 }
 
+/// An explanatory sentence ("The sample is a lyophilized HeLa digest,
+/// indicating ...", "HeLa (used as ...); sorted single cells (...)") is not a
+/// term of an ontology-backed column.
+fn ontology_term_field_prose(field: &str, lower: &str) -> bool {
+    if !matches!(
+        field,
+        "cell_type"
+            | "cleavage_agent_details"
+            | "organism_part"
+            | "disease"
+            | "organism"
+            | "cell_line"
+            | "sample_type"
+    ) || lower.starts_with("nt=")
+    {
+        return false;
+    }
+    let words = lower.split_whitespace().count();
+    let verb = [
+        " is ",
+        " are ",
+        " was ",
+        " were ",
+        "indicating",
+        " used as ",
+        "not explicitly",
+        " evidence",
+    ]
+    .iter()
+    .any(|x| format!(" {lower} ").contains(x));
+    words >= 14 || (words >= 6 && verb) || (lower.contains("(") && lower.contains(");"))
+}
+
 fn obviously_invalid_field_value(field: &str, value: &str) -> bool {
     let v = value.trim().to_ascii_lowercase();
     if v.is_empty() || proposal_value_is_reserved(field, value) {
@@ -9569,6 +9634,9 @@ fn obviously_invalid_field_value(field: &str, value: &str) -> bool {
         .iter()
         .any(|x| v == *x || v.starts_with("pxd"))
     {
+        return true;
+    }
+    if ontology_term_field_prose(field, &v) {
         return true;
     }
     let analysis_software = [
@@ -10659,6 +10727,7 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_bulk_extract_rows(headers, rows, evidence));
     issues.extend(apply_archive_tissue_identity(headers, rows, evidence));
     issues.extend(apply_tissue_region_rows(headers, rows, evidence));
+    issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
@@ -10982,6 +11051,40 @@ fn apply_late_row_isolation(
         });
     }
     issues
+}
+
+/// Rows still lacking an acquisition method take the one dataset-level mode
+/// the evidence supports unambiguously.
+fn apply_late_acquisition_method(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(j) = header_first_index(headers, "comment[proteomics data acquisition method]") else {
+        return Vec::new();
+    };
+    if !rows.iter().any(|row| is_missing_cell_value(&row[j])) {
+        return Vec::new();
+    }
+    let Some((value, refs)) = infer_acquisition_method_repair(&evidence.evidence) else {
+        return Vec::new();
+    };
+    let value = serialized_acquisition_value(&value);
+    let mut applied = 0usize;
+    for row in rows.iter_mut().filter(|row| is_missing_cell_value(&row[j])) {
+        row[j] = value.clone();
+        applied += 1;
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "late_acquisition_method_applied".into(),
+        row: 0,
+        column: headers[j].clone(),
+        message: format!(
+            "set acquisition '{value}' on {applied} row(s) from refs {}",
+            refs.join(", ")
+        ),
+    }]
 }
 
 const TISSUE_ORGANS: &str = "liver|tonsil|kidney|brain|heart|lung|spleen|colon|pancreas|skin|retina|testis|ovary|breast|prostate|placenta|stomach|thymus|cortex|hippocampus|cerebellum";
@@ -15155,8 +15258,26 @@ fn validate_incomplete_mapping_scaffold(
             ),
         )
     };
+    // Rows that all describe the pooled multiplex of their run (no per-cell
+    // identity claimed) are an honest run-level SDRF; the unresolved channel
+    // layout stays visible as a warning.
+    let all_pooled_runs = code == "sample_to_channel_mapping_unresolved"
+        && index.get(SC_SAMPLE_TYPE).is_some_and(|&t| {
+            rows.iter().all(|row| {
+                row.get(t)
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("pooled"))
+            })
+        })
+        && index.get(SC_CELL_IDENTIFIER).is_some_and(|&c| {
+            rows.iter().all(|row| {
+                row.get(c)
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("not applicable"))
+            })
+        });
     issues.push(ValidationIssue {
-        level: if evidence.study_design.repository_file_mode == "generic_archives_only" {
+        level: if evidence.study_design.repository_file_mode == "generic_archives_only"
+            || all_pooled_runs
+        {
             // A container-only repository inventory can still yield a structurally
             // valid SDRF skeleton. Keep the unresolved contents mapping visible,
             // but do not reject the schema-shaped output or fabricate acquisitions.
@@ -25563,6 +25684,62 @@ mod v18_generalization_tests {
                 .map(String::as_str),
             Some("1")
         );
+    }
+
+    #[test]
+    fn depositor_protocol_dia_beats_weak_dda_hints() {
+        let mut evidence = vec![
+            item(
+                "E1",
+                "pride_project",
+                "project:experimentTypes[0].name",
+                "Shotgun proteomics",
+            ),
+            item(
+                "E2",
+                "existing_annotation",
+                "annotation:x.json:acquisition_modes[1]",
+                "DDA",
+            ),
+            item(
+                "E3",
+                "pride_project",
+                "project:sampleProcessingProtocol:tail",
+                "For dia-PASEF analysis, we used a dia-PASEF method with 8 scans.",
+            ),
+        ];
+        assert_eq!(
+            infer_acquisition_method_repair(&evidence).unwrap().0,
+            "Data-independent acquisition"
+        );
+        evidence.push(item(
+            "E4",
+            "manuscript_text",
+            "methods",
+            "Library runs used data-dependent acquisition.",
+        ));
+        assert!(infer_acquisition_method_repair(&evidence).is_none());
+    }
+
+    #[test]
+    fn ontology_term_fields_reject_explanatory_prose() {
+        assert!(ontology_term_field_prose(
+            "cleavage_agent_details",
+            "the sample is a lyophilized hela protein digest standard, indicating proteolytic cleavage was performed"
+        ));
+        assert!(ontology_term_field_prose(
+            "cell_type",
+            "hela (used as a digest standard); sorted single cells (primary samples)"
+        ));
+        assert!(!ontology_term_field_prose("cell_type", "hela"));
+        assert!(!ontology_term_field_prose(
+            "cleavage_agent_details",
+            "trypsin with up to two missed cleavages"
+        ));
+        assert!(!ontology_term_field_prose(
+            "label",
+            "a b c d e f g h i j k l m n o"
+        ));
     }
 
     #[test]
