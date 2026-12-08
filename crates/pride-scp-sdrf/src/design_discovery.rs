@@ -652,7 +652,9 @@ pub(crate) fn text_channel_layout(text: &str) -> Result<TextChannelLayout, Strin
     let clause_split = Regex::new(r"[.;,]|\band\b|\bwhile\b|\bwhereas\b").expect("static clause regex");
     let (mut carrier, mut empty, mut reference) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for clause in clause_split.split(&low) {
-        let channels = channel_re
+        let role_word = Regex::new(r"carrier|booster|empty|blank|unused|reference").unwrap();
+        let role_at = role_word.find(clause).map(|m| m.start());
+        let mut located = channel_re
             .captures_iter(clause)
             .filter_map(|c| {
                 let token = format!(
@@ -660,10 +662,20 @@ pub(crate) fn text_channel_layout(text: &str) -> Result<TextChannelLayout, Strin
                     c.get(1).unwrap().as_str(),
                     c.get(2).map(|m| m.as_str()).unwrap_or("")
                 );
-                normalize_tmt_channel(&token)
+                normalize_tmt_channel(&token).map(|ch| (c.get(1).unwrap().start(), ch))
             })
-            .filter(|ch| kit.contains(&ch.as_str()))
+            .filter(|(_, ch)| kit.contains(&ch.as_str()))
             .collect::<Vec<_>>();
+        // With several channels in one clause, only the channel nearest the
+        // role word carries that role ("... (127N, 128N, 129N) were excluded
+        // ... spillover from the carrier channel (126)").
+        if located.len() > 1 {
+            if let Some(at) = role_at {
+                let nearest = located.iter().map(|(p, _)| p.abs_diff(at)).min().unwrap();
+                located.retain(|(p, _)| p.abs_diff(at) == nearest);
+            }
+        }
+        let channels = located.into_iter().map(|(_, ch)| ch).collect::<Vec<_>>();
         if channels.is_empty() {
             continue;
         }
