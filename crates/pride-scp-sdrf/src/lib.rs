@@ -18,6 +18,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod design_discovery;
 mod scientific_agent;
+pub mod template_detection;
+pub mod templates;
 pub use design_discovery::{
     discover_sdrf_designs, SdrfDesignDiscoveryOptions, SdrfDesignDiscoverySummary,
 };
