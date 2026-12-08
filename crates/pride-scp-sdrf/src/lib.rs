@@ -10655,6 +10655,7 @@ fn apply_evidence_backed_biological_replicate(
     let mut issues = apply_digest_standard_material_rows(headers, rows, evidence);
     issues.extend(apply_non_cell_material_identifiers(headers, rows));
     issues.extend(apply_late_row_isolation(headers, rows, evidence));
+    issues.extend(apply_bulk_extract_rows(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
@@ -10774,6 +10775,75 @@ fn apply_digest_standard_material_rows(
         column: SC_SAMPLE_TYPE.into(),
         message: format!(
             "{applied} row(s) acquired from the {line} digest standard named in {reference} set to bulk control with non-cell identifiers"
+        ),
+    }]
+}
+
+/// Rows defaulted to "single cell" (one file per cell, cells per well 1,
+/// identifier = run name) in a dataset whose PRIDE protocol states that the
+/// LC-MS input was a microgram/milligram protein extract and that names no
+/// single-cell isolation method. Such runs measure extracts of many cells (for
+/// example a top-down study of oocyte/cumulus extracts alongside single-cell
+/// MALDI imaging that is not in the RAW files), so the single-cell defaults
+/// are replaced by pooled-material values.
+fn apply_bulk_extract_rows(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let (Some(type_idx), Some(iso_idx), Some(cell_idx), Some(file_idx)) = (
+        header_first_index(headers, SC_SAMPLE_TYPE),
+        header_first_index(headers, SC_ISOLATION_METHOD),
+        header_first_index(headers, SC_CELL_IDENTIFIER),
+        header_first_index(headers, "comment[data file]"),
+    ) else {
+        return Vec::new();
+    };
+    let cells_idx = header_first_index(headers, "characteristics[cells per well]");
+    let extract = Regex::new(
+        r"(?i)\b\d+(?:\s*[-–]\s*\d+)?\s*(?:µg|μg|ug|mg)\s+of\s+(?:total\s+)?protein\s+extracts?\b",
+    )
+    .expect("static protein extract regex");
+    let Some(reference) = evidence
+        .evidence
+        .iter()
+        .find(|i| i.source_kind == "pride_project" && extract.is_match(&i.text))
+        .map(|i| i.id.clone())
+    else {
+        return Vec::new();
+    };
+    if infer_isolation_method_scaffold(&evidence.evidence).is_some()
+        || infer_isolation_template_gap(&evidence.evidence).is_some()
+    {
+        return Vec::new();
+    }
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        let defaulted_single = row[type_idx].trim().eq_ignore_ascii_case("single cell")
+            && is_missing_cell_value(&row[iso_idx])
+            && cells_idx.map_or(true, |j| row[j].trim() == "1")
+            && safe_identifier_from_file(&row[file_idx]) == row[cell_idx].trim();
+        if !defaulted_single {
+            continue;
+        }
+        row[type_idx] = "pooled".into();
+        row[iso_idx] = "not applicable".into();
+        row[cell_idx] = "not applicable".into();
+        if let Some(j) = cells_idx {
+            row[j] = "not applicable".into();
+        }
+        applied += 1;
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "bulk_extract_rows".into(),
+        row: 0,
+        column: SC_SAMPLE_TYPE.into(),
+        message: format!(
+            "{applied} run(s) measure protein extracts ({reference}) with no single-cell isolation method; set to pooled material"
         ),
     }]
 }
@@ -24194,6 +24264,53 @@ mod v18_generalization_tests {
         assert!(blastomere_row_taxon("run_V11_1.d", text).is_none());
         assert!(blastomere_row_taxon("E2D11.d", "d11 cells").is_none());
         assert!(blastomere_row_taxon("HeLa_200pg.d", text).is_none());
+    }
+
+    #[test]
+    fn bulk_extract_rows_replace_defaulted_single_cell_values() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.evidence = vec![EvidenceItem {
+            id: "E1".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:sampleProcessingProtocol".into(),
+            text: "From granulosa cells and oocytes, proteins were extracted. Around 10-15 µg of protein extract were desalted using Zip Tip-C4.".into(),
+        }];
+        let headers = [
+            SC_SAMPLE_TYPE,
+            SC_ISOLATION_METHOD,
+            SC_CELL_IDENTIFIER,
+            "characteristics[cells per well]",
+            "comment[data file]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut rows = vec![
+            vec![
+                "single cell",
+                "not available",
+                "14-0209_TD_GC_ORBI1037",
+                "1",
+                "14-0209_TD_GC_ORBI1037.raw",
+            ],
+            vec!["single cell", "not available", "cell_7", "1", "x.raw"],
+        ]
+        .into_iter()
+        .map(|r| r.into_iter().map(String::from).collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+        assert_eq!(
+            apply_bulk_extract_rows(&headers, &mut rows, &evidence).len(),
+            1
+        );
+        assert_eq!(
+            rows[0][..4],
+            [
+                "pooled",
+                "not applicable",
+                "not applicable",
+                "not applicable"
+            ]
+        );
+        assert_eq!(rows[1][0], "single cell");
     }
 
     #[test]
