@@ -147,6 +147,7 @@ CHECKS = {
 # Round-1 review fixes (Timo Sachsenberg, 2026-12). A key ending in "+" appends.
 import os
 CURATION_URL = "https://github.com/PRIDE-Archive/pride-scp/blob/" + os.environ.get("PRIDE_SCP_SHA", "master") + "/PRIDE_SCP_MERGED_V206/curation"
+LATE_PASS_ONLY = {"PXD015175", "PXD045500"}
 _r1 = json.load(open(Path(__file__).with_name("review_round1.json")))
 for _k, _v in _r1["notes"].items():
     if _k.endswith("+"):
@@ -267,6 +268,8 @@ for acc in sorted(prov):
     if (BUNDLE / "curation" / f"{acc}.py").exists():
         url = f"{CURATION_URL}/{acc}.py"
         lines.append(f"After review, `pride-scp sdrf-late-pass` and the dataset script [`{acc}.py`]({url}) changed this file. Each rule in the script cites its source.")
+    elif acc in LATE_PASS_ONLY:
+        lines.append("After review, `pride-scp sdrf-late-pass` changed this file. This pass makes rows with more than one cell per well `pooled`.")
     lines.append("")
     lines.append("## Validation")
     lines.append("")
@@ -290,7 +293,10 @@ for acc in sorted(prov):
         for c in checks:
             lines.append(f"- [ ] {c}")
         lines.append("")
-    lines.append("This is a draft PR. A person must review the annotation before the merge.")
+    if os.environ.get("PR_READY"):
+        lines.append("A person must review the annotation before the merge.")
+    else:
+        lines.append("This is a draft PR. A person must review the annotation before the merge.")
     body = "\n".join(lines).rstrip() + "\n"
     (OUT / f"{acc}.md").write_text(body)
     branch = f"pride-scp/{acc}-single-cell-v206"
