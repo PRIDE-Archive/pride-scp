@@ -575,6 +575,270 @@ pub(crate) fn carrier_channels_from_text(text: &str) -> BTreeSet<String> {
 // Cached discovery outputs
 // ---------------------------------------------------------------------------
 
+/// Canonical reporter channels of a TMT kit, in reagent order.
+fn tmt_kit_channels(plex: u32, pro: bool) -> Option<Vec<&'static str>> {
+    const TMT10: [&str; 10] = [
+        "126", "127N", "127C", "128N", "128C", "129N", "129C", "130N", "130C", "131",
+    ];
+    const PRO18: [&str; 18] = [
+        "126", "127N", "127C", "128N", "128C", "129N", "129C", "130N", "130C", "131N",
+        "131C", "132N", "132C", "133N", "133C", "134N", "134C", "135N",
+    ];
+    match (plex, pro) {
+        (6, false) => Some(vec!["126", "127", "128", "129", "130", "131"]),
+        (10, false) => Some(TMT10.to_vec()),
+        (11, false) => {
+            let mut v = TMT10.to_vec();
+            v[9] = "131N";
+            v.push("131C");
+            Some(v)
+        }
+        (16, _) => Some(PRO18[..16].to_vec()),
+        (18, _) => Some(PRO18.to_vec()),
+        _ => None,
+    }
+}
+
+fn number_word(token: &str) -> Option<usize> {
+    let words = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+        "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+    ];
+    token
+        .parse()
+        .ok()
+        .or_else(|| words.iter().position(|w| w.eq_ignore_ascii_case(token)))
+}
+
+/// Reporter-channel layout stated in source text: kit size, carrier, empty
+/// and reference channels, and the number of single cells per set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TextChannelLayout {
+    pub plex: u32,
+    pub pro: bool,
+    pub carrier: Vec<String>,
+    pub empty: Vec<String>,
+    pub reference: Vec<String>,
+    pub cells_per_set: usize,
+    pub single_cell_channels: Vec<String>,
+}
+
+/// Parse an explicit per-set channel layout from text. Fails closed (None)
+/// unless the kit size is unambiguous, the carrier channel is named, and an
+/// explicit cells-per-set count equals the channels left after removing the
+/// named carrier, empty and reference channels.
+pub(crate) fn text_channel_layout(text: &str) -> Result<TextChannelLayout, String> {
+    let low = text.to_ascii_lowercase();
+    let plex_re = Regex::new(
+        r"tmt(?:pro)?\s*-?\s*(\d{1,2})\s*-?\s*plex|(\d{1,2})\s*-?\s*plex[\s-]*(?:tandem mass tag|tmt)",
+    )
+    .expect("static plex regex");
+    let plexes = plex_re
+        .captures_iter(&low)
+        .filter_map(|c| c.get(1).or_else(|| c.get(2)))
+        .filter_map(|m| m.as_str().parse::<u32>().ok())
+        .collect::<BTreeSet<_>>();
+    if plexes.len() != 1 {
+        return Err(format!("kit size not unique in text: {plexes:?}"));
+    }
+    let plex = *plexes.iter().next().unwrap();
+    let pro = low.contains("tmtpro") || low.contains("tmt pro");
+    let kit = tmt_kit_channels(plex, pro).ok_or_else(|| format!("unsupported kit {plex}-plex"))?;
+
+    // Roles are read per clause so "130N was left empty and 131 was used for
+    // booster cells" assigns each channel to its own role.
+    let channel_re = Regex::new(r"(?:\btmt(?:pro)?[\s_-]*|\btags?\s*|\bchannels?\s*|\()?\b(1[23]\d)\s?([nc])?\b")
+        .expect("static channel regex");
+    let clause_split = Regex::new(r"[.;,]|\band\b|\bwhile\b|\bwhereas\b").expect("static clause regex");
+    let (mut carrier, mut empty, mut reference) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for clause in clause_split.split(&low) {
+        let channels = channel_re
+            .captures_iter(clause)
+            .filter_map(|c| {
+                let token = format!(
+                    "{}{}",
+                    c.get(1).unwrap().as_str(),
+                    c.get(2).map(|m| m.as_str()).unwrap_or("")
+                );
+                normalize_tmt_channel(&token)
+            })
+            .filter(|ch| kit.contains(&ch.as_str()))
+            .collect::<Vec<_>>();
+        if channels.is_empty() {
+            continue;
+        }
+        let is_carrier = clause.contains("carrier") || clause.contains("booster");
+        let is_empty = Regex::new(r"\b(?:left empty|empty|blank|unused|not used)\b")
+            .unwrap()
+            .is_match(clause);
+        let is_reference = clause.contains("reference channel") || clause.contains("used as reference");
+        match (is_carrier, is_empty, is_reference) {
+            (true, false, false) => carrier.extend(channels),
+            (false, true, false) => empty.extend(channels),
+            (false, false, true) => reference.extend(channels),
+            _ => {}
+        }
+    }
+    if carrier.len() != 1 {
+        return Err(format!("carrier channel not unique in text: {carrier:?}"));
+    }
+    if carrier.iter().any(|c| empty.contains(c) || reference.contains(c))
+        || empty.iter().any(|c| reference.contains(c))
+    {
+        return Err("a channel is named for more than one role".into());
+    }
+
+    // Explicit cells-per-set statement, e.g. "each TMT contains 8 different
+    // cells labelled with different reporter channels".
+    let count_re = Regex::new(
+        r"\b(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)\s+(?:different\s+|individual\s+|distinct\s+)?(?:single[\s-]+)?(?:cells|cardiomyocytes|neurons|oocytes|blastomeres)\b",
+    )
+    .expect("static count regex");
+    let set_context = Regex::new(r"\b(?:tmts?|batch|batches|set|sets|plex|channels?|multiplex\w*)\b")
+        .expect("static set context regex");
+    let mut counts = BTreeSet::new();
+    for sentence in low.split(['.', ';', '\n']) {
+        let has_each = sentence.contains("each") || sentence.contains("per ");
+        if !has_each || !set_context.is_match(sentence) {
+            continue;
+        }
+        for c in count_re.captures_iter(sentence) {
+            if let Some(n) = number_word(c.get(1).unwrap().as_str()) {
+                counts.insert(n);
+            }
+        }
+    }
+    let expected = kit.len() - carrier.len() - empty.len() - reference.len();
+    if !counts.contains(&expected) {
+        return Err(format!(
+            "no explicit cells-per-set statement equal to {expected} (found {counts:?})"
+        ));
+    }
+    let single_cell_channels = kit
+        .iter()
+        .map(|c| c.to_string())
+        .filter(|c| !carrier.contains(c) && !empty.contains(c) && !reference.contains(c))
+        .collect::<Vec<_>>();
+    Ok(TextChannelLayout {
+        plex,
+        pro,
+        carrier: carrier.into_iter().collect(),
+        empty: empty.into_iter().collect(),
+        reference: reference.into_iter().collect(),
+        cells_per_set: expected,
+        single_cell_channels,
+    })
+}
+
+/// Derive single-cell channel rows for every acquisition from an explicit
+/// text channel layout. Each RAW is one multiplexed set; cell identifiers are
+/// RAW stem + reporter channel. Applied only to TMT-multiplexed designs and
+/// only when no RAW file looks like a non-set acquisition.
+pub(crate) fn derive_text_layout_manifest(
+    accession: &str,
+    evidence: &DatasetEvidence,
+    extra_text: &str,
+    out_path: &Path,
+) -> Result<DerivedMapping> {
+    let mut result = DerivedMapping::default();
+    if evidence.study_design.relation_mode_hint != "multiplexed_cells_per_data_file" {
+        result.note = "not a multiplexed design".into();
+        return Ok(result);
+    }
+    let mut text = evidence
+        .evidence
+        .iter()
+        .map(|item| item.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    text.push('\n');
+    text.push_str(extra_text);
+    let layout = match text_channel_layout(&text) {
+        Ok(layout) => layout,
+        Err(reason) => {
+            result.note = format!("no text channel layout: {reason}");
+            return Ok(result);
+        }
+    };
+    let non_set = Regex::new(r"(?i)blank|wash|librar|\bqc\b|_qc|standard|bulk|test|calib")
+        .expect("static non-set regex");
+    let raws = evidence
+        .raw_files
+        .iter()
+        .filter(|f| {
+            let low = f.file_name.to_ascii_lowercase();
+            low.ends_with(".raw") || low.ends_with(".d") || low.ends_with(".mzml")
+        })
+        .collect::<Vec<_>>();
+    if raws.is_empty() || raws.iter().any(|f| non_set.is_match(&f.file_name)) {
+        result.note = "text channel layout found but some acquisitions are not multiplexed sets".into();
+        return Ok(result);
+    }
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut writer = csv::WriterBuilder::new().delimiter(b'\t').from_path(out_path)?;
+    writer.write_record([
+        "accession", "raw_file", "source_name", "cell_identifier", "organism_part", "disease",
+        "treatment", "biological_replicate", "technical_replicate", "fraction_identifier",
+        "sample_type", "cells_per_well", "label", "carrier_channel", "reference_channel",
+        "design_source", "design_ref", "mapping_key", "mapping_confidence",
+    ])?;
+    let carrier = format!("TMT{}", layout.carrier[0]);
+    let reference = layout
+        .reference
+        .first()
+        .map(|c| format!("TMT{c}"))
+        .unwrap_or_else(|| "not applicable".into());
+    let design_ref = format!(
+        "{}-plex; carrier {}; empty {:?}; {} cells per set",
+        layout.plex, carrier, layout.empty, layout.cells_per_set
+    );
+    for raw in &raws {
+        let base = data_file_basename(&raw.file_name);
+        let stem = base.rsplit_once('.').map(|(s, _)| s).unwrap_or(&base);
+        let safe = stem
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') { c } else { '_' })
+            .collect::<String>();
+        for ch in &layout.single_cell_channels {
+            let cell = format!("{safe}_{ch}");
+            writer.write_record([
+                accession,
+                raw.file_name.as_str(),
+                cell.as_str(),
+                cell.as_str(),
+                "",
+                "",
+                "",
+                "1",
+                "1",
+                "",
+                "single cell",
+                "1",
+                &format!("TMT{ch}"),
+                carrier.as_str(),
+                reference.as_str(),
+                "text_channel_layout",
+                design_ref.as_str(),
+                "exact_raw_name_channel",
+                "high",
+            ])?;
+            result.cell_rows += 1;
+        }
+    }
+    writer.flush()?;
+    result.manifest_path = Some(out_path.to_path_buf());
+    result.mapped_raw_files = raws.len();
+    result.carrier_channel = carrier;
+    result.note = format!(
+        "derived {} single-cell channel rows for {} acquisitions from the text channel layout ({design_ref})",
+        result.cell_rows,
+        raws.len()
+    );
+    Ok(result)
+}
+
 pub(crate) fn accession_dir(root: &Path, accession: &str) -> PathBuf {
     root.join(accession)
 }
@@ -746,9 +1010,9 @@ pub(crate) fn derive_mapping_manifest(
             "",
             "",
             "",
-            // Biological replication is not stated by a channel table; the
-            // compile-time evidence repair fills it only from explicit evidence.
-            "not available",
+            // Same convention as generated one-cell-per-row drafts: each
+            // single cell is replicate 1 of itself.
+            "1",
             "1",
             "",
             "single cell",
@@ -1351,6 +1615,32 @@ mod tests {
     }
 
     #[test]
+    fn text_channel_layout_requires_kit_roles_and_matching_cell_count() {
+        let text = "Samples were labelled with 1 ul of 85 mM 10 plex-Tandem Mass Tag (TMT) isobaric label reagents. \
+            Tag 130 N was left empty and tag 131 was used for booster cells containing a lysate correspondent to 200 cardiomyocytes. \
+            This TMT batch effect reflects the compilation of cells in different groups of TMTs, where each of them contains 8 different cells labelled with different reporter channels.";
+        let layout = text_channel_layout(text).expect("layout");
+        assert_eq!(layout.plex, 10);
+        assert_eq!(layout.carrier, vec!["131".to_string()]);
+        assert_eq!(layout.empty, vec!["130N".to_string()]);
+        assert_eq!(
+            layout.single_cell_channels,
+            ["126", "127N", "127C", "128N", "128C", "129N", "129C", "130C"]
+                .map(String::from)
+                .to_vec()
+        );
+        // Count disagrees with the kit arithmetic: fail closed.
+        let wrong = text.replace("8 different cells", "7 different cells");
+        assert!(text_channel_layout(&wrong).is_err());
+        // No channel named for the carrier: fail closed.
+        let vague = "Four non-tagged cells, four tagged cells, and 200 carrier cells were labeled with respective 10-plex TMT labels as indicated. Each TMT set contained 8 single cells.";
+        assert!(text_channel_layout(vague).is_err());
+        // Two kit sizes named: fail closed.
+        let mixed = format!("{text} A TMTpro 16plex kit was used for bulk samples.");
+        assert!(text_channel_layout(&mixed).is_err());
+    }
+
+    #[test]
     fn carrier_channel_from_protocol_text() {
         let text = "the 500-cell carrier plate wells were labeled with 13 mM of TMTPro-126 reagent in each well";
         assert_eq!(
@@ -1469,5 +1759,22 @@ mod tests {
         let b = "Real-Time Search-Assisted Acquisition on a Tribrid Mass Spectrometer Improves Coverage in Multiplexed Single-Cell Proteomics.";
         assert!(title_overlap(a, b) > 0.95);
         assert!(title_overlap(a, "Phosphoproteomics of breast cancer") < 0.2);
+    }
+}
+
+#[cfg(test)]
+mod layout_probe {
+    /// Manual probe: LAYOUT_PROBE_DIR=<dir of *.evidence.json> cargo test layout_probe -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn probe_text_layouts() {
+        let Ok(dir) = std::env::var("LAYOUT_PROBE_DIR") else { return };
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let ev: crate::DatasetEvidence =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let text = ev.evidence.iter().map(|i| i.text.as_str()).collect::<Vec<_>>().join("\n");
+            println!("{} {:?}", ev.accession, super::text_channel_layout(&text));
+        }
     }
 }

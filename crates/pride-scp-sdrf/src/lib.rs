@@ -4730,8 +4730,16 @@ fn isolation_method_in_study_voice_sentence(hay: &str, method: &str) -> bool {
         "microfluidics" => &["microfluid"],
         _ => return true,
     };
-    hay.split(|c| matches!(c, '.' | ';' | '\n'))
-        .any(|s| relation_text_has_study_voice(s) && needles.iter().any(|n| s.contains(n)))
+    // Passive methods voice ("Single cells were isolated ... using X") speaks
+    // for the study as much as "we isolated".
+    let methods_voice = Regex::new(
+        r"\bcells? (?:were|was) (?:isolated|sorted|dispensed|picked|deposited|aliquoted|transferred|collected|dissected)\b",
+    )
+    .expect("static isolation methods-voice regex");
+    hay.split(|c| matches!(c, '.' | ';' | '\n')).any(|s| {
+        (relation_text_has_study_voice(s) || methods_voice.is_match(s))
+            && needles.iter().any(|n| s.contains(n))
+    })
 }
 
 fn accession_scoped_isolation_hint(item: &EvidenceItem, hay: &str) -> Option<&'static str> {
@@ -4884,6 +4892,18 @@ fn infer_isolation_method_scaffold(evidence: &[EvidenceItem]) -> Option<(String,
         if hay.contains("microfluid") && !hay.contains("droplet microfluid") {
             observed.push(("microfluidics", 10));
         }
+        if (hay.contains("tecan uno") || hay.contains("uno single cell dispenser"))
+            && (hay.contains("single cell") || hay.contains("single-cell"))
+            && hay.contains("dispens")
+        {
+            // Source-faithful dispenser outside the preferred vocabulary.
+            observed.push(("Tecan Uno single-cell dispenser", 25));
+        }
+        // The proteoCHIP is the CellenONE platform's own chip, not a competing
+        // isolation method.
+        if observed.iter().any(|(v, _)| *v == "cellenONE") {
+            observed.retain(|(v, _)| *v != "cellenion proteoCHIP");
+        }
 
         for (value, method_score) in observed.iter().copied() {
             // A manuscript window that names several competing isolation
@@ -4942,6 +4962,10 @@ fn infer_isolation_template_gap(evidence: &[EvidenceItem]) -> Option<TemplateCom
             &["cellenion", "proteochip"] as &[&str],
         ),
         ("tDISCO", &["tdisco"] as &[&str]),
+        (
+            "Tecan Uno single-cell dispenser",
+            &["tecan uno", "uno single cell dispenser"] as &[&str],
+        ),
         ("evDISCO", &["evdisco"] as &[&str]),
         (
             "capillary-based micromanipulation",
@@ -10473,8 +10497,179 @@ fn apply_evidence_backed_biological_replicate(
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
     let mut issues = apply_non_cell_material_identifiers(headers, rows);
+    issues.extend(apply_late_row_isolation(headers, rows, evidence));
+    issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(headers, rows, evidence));
     issues
+}
+
+/// Fill unresolved single-cell isolation values at row level.
+/// Rows with an explicit non-single-cell role (bulk/QC/carrier/reference)
+/// get "not applicable". Single-cell rows get the dataset isolation method
+/// when the evidence supports exactly one method (the scaffold inference
+/// fails closed on competing methods); a source-faithful method outside the
+/// template's preferred vocabulary is kept verbatim, since the validator
+/// treats vocabulary misses as warnings but "not available" as an error.
+fn apply_late_row_isolation(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(iso_idx) = header_first_index(headers, SC_ISOLATION_METHOD) else {
+        return Vec::new();
+    };
+    let index = headers
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (h.as_str(), i))
+        .collect::<HashMap<_, _>>();
+    let unresolved = |v: &str| {
+        let v = v.trim();
+        v.is_empty() || v.eq_ignore_ascii_case("not available")
+    };
+    if !rows.iter().any(|row| row.get(iso_idx).is_some_and(|v| unresolved(v))) {
+        return Vec::new();
+    }
+    let dataset_value = infer_isolation_method_scaffold(&evidence.evidence).or_else(|| {
+        infer_isolation_template_gap(&evidence.evidence)
+            .map(|gap| (gap.observed_value, gap.evidence_refs))
+    });
+    let (mut controls, mut cells) = (0usize, 0usize);
+    for row in rows.iter_mut() {
+        if !row.get(iso_idx).is_some_and(|v| unresolved(v)) {
+            continue;
+        }
+        if row_explicit_non_single_cell_role(&index, row) {
+            row[iso_idx] = "not applicable".into();
+            controls += 1;
+        } else if let Some((value, _)) = &dataset_value {
+            row[iso_idx] = value.clone();
+            cells += 1;
+        }
+    }
+    let mut issues = Vec::new();
+    if controls > 0 {
+        issues.push(ValidationIssue {
+            level: "warning".into(),
+            code: "non_single_cell_isolation_not_applicable".into(),
+            row: 0,
+            column: SC_ISOLATION_METHOD.into(),
+            message: format!("set isolation to 'not applicable' on {controls} non-single-cell row(s)"),
+        });
+    }
+    if let (true, Some((value, refs))) = (cells > 0, &dataset_value) {
+        issues.push(ValidationIssue {
+            level: "warning".into(),
+            code: "dataset_isolation_method_applied_to_rows".into(),
+            row: 0,
+            column: SC_ISOLATION_METHOD.into(),
+            message: format!(
+                "set isolation '{value}' on {cells} unresolved single-cell row(s) from refs {}",
+                refs.join(", ")
+            ),
+        });
+    }
+    issues
+}
+
+/// Fill an unresolved row organism from the row's own identity (data file,
+/// source name, containing archive) only when that taxon is also one of the
+/// organisms the depositor declared for the project: two independent sources
+/// must agree. Mixed-proteome rows and rows without an identity stay open.
+fn apply_declared_taxon_row_identity(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(org_idx) = header_first_index(headers, "characteristics[organism]") else {
+        return Vec::new();
+    };
+    let unresolved = |v: &str| {
+        let v = v.trim();
+        v.is_empty() || v.eq_ignore_ascii_case("not available")
+    };
+    if !rows.iter().any(|row| row.get(org_idx).is_some_and(|v| unresolved(v))) {
+        return Vec::new();
+    }
+    let declared = evidence_project_values(evidence, "organisms")
+        .into_iter()
+        .map(|v| normalize_project_organism(v).to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    let source_idx = header_first_index(headers, "source name");
+    let evidence_text = evidence
+        .evidence
+        .iter()
+        .map(|item| item.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let file_idx = header_first_index(headers, "comment[data file]");
+    let uri_idx = header_first_index(headers, "comment[file uri]");
+    let cell = |row: &[String], idx: Option<usize>| {
+        idx.and_then(|j| row.get(j)).map(|v| v.trim().to_string()).unwrap_or_default()
+    };
+    let mut applied: BTreeMap<String, usize> = BTreeMap::new();
+    for row in rows.iter_mut() {
+        if !row.get(org_idx).is_some_and(|v| unresolved(v)) {
+            continue;
+        }
+        let source = cell(row, source_idx);
+        let file = cell(row, file_idx);
+        let archive = data_file_basename(&cell(row, uri_idx));
+        let from_row = row_scoped_organism_from_identity(&source, &file)
+            .or_else(|| blastomere_row_taxon(&file, &evidence_text));
+        let taxon = match from_row.as_deref() {
+            // Mixed proteomes and blanks are not a single taxon.
+            Some("not applicable") => continue,
+            Some(t) => Some(t.to_string()),
+            None if !archive.is_empty() && !archive.eq_ignore_ascii_case(&file) => {
+                row_scoped_organism_from_identity(&archive, "")
+                    .filter(|t| t != "not applicable")
+            }
+            None => None,
+        };
+        let Some(taxon) = taxon else { continue };
+        if !declared.contains(&taxon.to_ascii_lowercase()) {
+            continue;
+        }
+        row[org_idx] = taxon.clone();
+        *applied.entry(taxon).or_default() += 1;
+    }
+    if applied.is_empty() {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "row_identity_organism_matches_declared_taxon".into(),
+        row: 0,
+        column: "characteristics[organism]".into(),
+        message: format!(
+            "set organism from row identity agreeing with the PRIDE-declared organisms: {}",
+            applied
+                .iter()
+                .map(|(t, n)| format!("{t}={n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }]
+}
+
+/// Xenopus blastomere nomenclature (D1 -> D11/D12, V11/V12, "poles") in a
+/// run name, where the source text names Xenopus laevis and that same
+/// blastomere. The caller still requires Xenopus to be a declared taxon.
+fn blastomere_row_taxon(file: &str, evidence_text: &str) -> Option<String> {
+    if !evidence_text.contains("xenopus laevis") {
+        return None;
+    }
+    let re = Regex::new(r"(?i)(?:^|[_\-\s]|e\d{1,2})([dv]1[12])(?:pole)?(?:[_\-.\s]|$)")
+        .expect("static blastomere regex");
+    let token = re.captures(file)?.get(1)?.as_str().to_ascii_lowercase();
+    let mentioned = Regex::new(&format!(r"\b{token}\b"))
+        .expect("blastomere token regex")
+        .is_match(evidence_text);
+    mentioned.then(|| "Xenopus laevis".to_string())
 }
 
 /// Control rows made from a commercial digest or protein standard contain no
@@ -23479,6 +23674,85 @@ mod v18_generalization_tests {
             annotation_sources: vec![],
             prideqc_runtime: None,
         }
+    }
+
+    #[test]
+    fn late_rows_get_isolation_and_declared_taxon_identity() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        let ev = |id: &str, kind: &str, label: &str, text: &str| EvidenceItem {
+            id: id.into(),
+            source_kind: kind.into(),
+            source_label: label.into(),
+            text: text.into(),
+        };
+        evidence.evidence = vec![
+            ev("E1", "manuscript_text", "methods", "Cell Sorting and Sample Preparation. Single cells were isolated and aliquoted using a CellenONE instrument and proteoCHIP EVO 96 nanowell plates (Cellenion)."),
+            ev("E2", "pride_project", "project:organisms[0].name", "Homo sapiens (human)"),
+            ev("E3", "pride_project", "project:organisms[1].name", "Mus musculus (mouse)"),
+        ];
+        let headers = [
+            "source name",
+            "characteristics[organism]",
+            SC_SAMPLE_TYPE,
+            SC_ISOLATION_METHOD,
+            "comment[data file]",
+            "comment[file uri]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let row = |src: &str, role: &str, file: &str, uri: &str| {
+            vec![src.into(), "not available".into(), role.into(), "not available".into(), file.into(), uri.into()]
+        };
+        let mut rows = vec![
+            row("s1", "single cell", "Hela_SC_CellenONE_A1.d", "ftp://x/S1.zip"),
+            row("s2", "single cell", "MacPBS_1_lung_A2.d", "ftp://x/S6.zip"),
+            row("s3", "single cell", "Bluto_12500_B3.d", "ftp://x/Figure2_MouseLiverTitration.rar"),
+            row("s4", "single cell", "LL_HYEA_250pg.raw", "ftp://x/HYE.zip"),
+            row("s5", "bulk control", "x_K562_bulk.raw", "ftp://x/a.zip"),
+        ];
+        apply_evidence_backed_biological_replicate(&headers, &mut rows, &evidence);
+        let org = |i: usize| rows[i][1].as_str();
+        assert_eq!(org(0), "Homo sapiens");
+        assert_eq!(org(1), "Mus musculus");
+        assert_eq!(org(2), "Mus musculus");
+        assert_eq!(org(3), "not available");
+        // K562 is human, which is declared, so it resolves too.
+        assert_eq!(org(4), "Homo sapiens");
+        assert_eq!(rows[0][3], "cellenONE");
+        assert_eq!(rows[4][3], "not applicable");
+    }
+
+    #[test]
+    fn blastomere_rows_resolve_only_with_xenopus_text_and_token() {
+        let text = "single blastomeres of xenopus laevis embryos: the d11 and d12 poles of the d1 cell.";
+        assert_eq!(
+            blastomere_row_taxon("2022_8_18_BS04_E2D11_diaPASEF_rep1.d", text).as_deref(),
+            Some("Xenopus laevis")
+        );
+        assert_eq!(
+            blastomere_row_taxon("2022_7_ 23_BS03_E1D12pole_diaPASEF_rep2.d", text).as_deref(),
+            Some("Xenopus laevis")
+        );
+        assert!(blastomere_row_taxon("run_V11_1.d", text).is_none());
+        assert!(blastomere_row_taxon("E2D11.d", "d11 cells").is_none());
+        assert!(blastomere_row_taxon("HeLa_200pg.d", text).is_none());
+    }
+
+    #[test]
+    fn declared_taxon_identity_ignores_undeclared_taxa() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.evidence = vec![EvidenceItem {
+            id: "E1".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:organisms[0].name".into(),
+            text: "Xenopus laevis".into(),
+        }];
+        let headers = ["source name", "characteristics[organism]", "comment[data file]"]
+            .map(String::from)
+            .to_vec();
+        let mut rows = vec![vec!["s".into(), "not available".into(), "HeLa_200pg.d".into()]];
+        assert!(apply_declared_taxon_row_identity(&headers, &mut rows, &evidence).is_empty());
+        assert_eq!(rows[0][1], "not available");
     }
 
     #[test]

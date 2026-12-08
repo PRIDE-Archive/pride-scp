@@ -113,7 +113,7 @@ fn load_agent_inputs(
         }
     }
     let Some(dir) = opts.design_discovery_dir.as_deref() else {
-        return Ok((evidence, Vec::new()));
+        return Ok(with_text_channel_layout(opts, accession, evidence, None));
     };
     let out = opts
         .output_dir
@@ -123,13 +123,51 @@ fn load_agent_inputs(
         crate::design_discovery::derive_mapping_manifest(dir, accession, &evidence, &out)?;
     log::info!("{accession} design discovery: {}", derived.note);
     let Some(path) = derived.manifest_path else {
-        return Ok((evidence, Vec::new()));
+        return Ok(with_text_channel_layout(opts, accession, evidence, Some(dir)));
     };
     match load_explicit_row_mappings(&path, accession, &evidence.raw_files) {
         Ok(mappings) => Ok((evidence, mappings)),
         Err(err) => {
             log::warn!("{accession} discovered row mapping rejected by strict loader: {err:#}");
             Ok((evidence, Vec::new()))
+        }
+    }
+}
+
+/// Per-channel rows from a channel layout the publication states in text
+/// (kit, carrier/empty channels and cells per set). Fails closed to no rows.
+fn with_text_channel_layout(
+    opts: &SdrfScientificAgentOptions,
+    accession: &str,
+    evidence: DatasetEvidence,
+    discovery_dir: Option<&Path>,
+) -> (DatasetEvidence, Vec<ExplicitRowMapping>) {
+    let extra = discovery_dir
+        .and_then(|dir| crate::design_discovery::discovered_fulltext(dir, accession))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    let out = opts
+        .output_dir
+        .join("design_mapping")
+        .join(format!("{accession}.text_layout_mapping.tsv"));
+    let derived = match crate::design_discovery::derive_text_layout_manifest(
+        accession, &evidence, &extra, &out,
+    ) {
+        Ok(derived) => derived,
+        Err(err) => {
+            log::warn!("{accession} text channel layout failed: {err:#}");
+            return (evidence, Vec::new());
+        }
+    };
+    log::info!("{accession} text channel layout: {}", derived.note);
+    let Some(path) = derived.manifest_path else {
+        return (evidence, Vec::new());
+    };
+    match load_explicit_row_mappings(&path, accession, &evidence.raw_files) {
+        Ok(mappings) => (evidence, mappings),
+        Err(err) => {
+            log::warn!("{accession} text-layout row mapping rejected by strict loader: {err:#}");
+            (evidence, Vec::new())
         }
     }
 }
