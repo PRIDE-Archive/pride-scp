@@ -11041,7 +11041,9 @@ fn run_name_tokens(file_name: &str) -> Vec<String> {
     let name = file_name.trim();
     let lower = name.to_ascii_lowercase();
     let mut stem = name;
-    for ext in [".d.zip", ".raw", ".wiff2", ".wiff", ".mzml", ".mzxml", ".d", ".zip"] {
+    for ext in [
+        ".d.zip", ".raw", ".wiff2", ".wiff", ".mzml", ".mzxml", ".d", ".zip",
+    ] {
         if lower.ends_with(ext) {
             stem = &name[..name.len() - ext.len()];
             break;
@@ -11107,7 +11109,8 @@ fn apply_library_fraction_rows(
         .map(|i| i.id.clone());
     let source_idx = header_first_index(headers, "source name");
     let fraction_idx = header_first_index(headers, "comment[fraction identifier]");
-    let acquisition_idx = header_first_index(headers, "comment[proteomics data acquisition method]");
+    let acquisition_idx =
+        header_first_index(headers, "comment[proteomics data acquisition method]");
     let cleared = [
         header_first_index(headers, SC_CELL_IDENTIFIER),
         header_first_index(headers, SC_CELLS_PER_WELL),
@@ -11115,7 +11118,10 @@ fn apply_library_fraction_rows(
     ];
     let (mut applied, mut dda) = (0usize, 0usize);
     for row in rows.iter_mut() {
-        if !row.get(type_idx).is_some_and(|v| row_role_is_defaulted_cell(v)) {
+        if !row
+            .get(type_idx)
+            .is_some_and(|v| row_role_is_defaulted_cell(v))
+        {
             continue;
         }
         let tokens = run_name_tokens(&row[file_idx]);
@@ -11140,10 +11146,18 @@ fn apply_library_fraction_rows(
             while head.first().is_some_and(|t| date.is_match(t)) {
                 head.remove(0);
             }
-            if head.last().is_some_and(|t| t.parse::<u32>().ok() == Some(number)) {
+            if head
+                .last()
+                .is_some_and(|t| t.parse::<u32>().ok() == Some(number))
+            {
                 head.pop();
             }
-            head.extend(tokens[frac_pos + 1..].iter().filter(|t| replicate.is_match(t)).cloned());
+            head.extend(
+                tokens[frac_pos + 1..]
+                    .iter()
+                    .filter(|t| replicate.is_match(t))
+                    .cloned(),
+            );
             row[j] = head.join("_");
         }
         let named_dda = tokens.iter().any(|t| t.eq_ignore_ascii_case("dda"));
@@ -11181,7 +11195,8 @@ fn apply_bulk_named_rows(headers: &[String], rows: &mut [Vec<String>]) -> Vec<Va
     };
     let uri_idx = header_first_index(headers, "comment[file uri]");
     let split = Regex::new(r"[_\-.\s]+").expect("name split");
-    let single = Regex::new(r"(?i)^(?:single|singlecell|singcell|sc|scp|cell|cells)$").expect("single token");
+    let single = Regex::new(r"(?i)^(?:single|singlecell|singcell|sc|scp|cell|cells)$")
+        .expect("single token");
     let cleared = [
         header_first_index(headers, SC_CELL_IDENTIFIER),
         header_first_index(headers, SC_CELLS_PER_WELL),
@@ -11189,14 +11204,16 @@ fn apply_bulk_named_rows(headers: &[String], rows: &mut [Vec<String>]) -> Vec<Va
     ];
     let mut applied = 0usize;
     for row in rows.iter_mut() {
-        if !row.get(type_idx).is_some_and(|v| row_role_is_defaulted_cell(v)) {
+        if !row
+            .get(type_idx)
+            .is_some_and(|v| row_role_is_defaulted_cell(v))
+        {
             continue;
         }
         let is_bulk = |name: &str| split.split(name).any(|t| t.eq_ignore_ascii_case("bulk"));
         let run_bulk = run_name_tokens(&row[file_idx]).iter().any(|t| is_bulk(t));
-        let archive_bulk = row_archive_name(row, uri_idx, file_idx).is_some_and(|a| {
-            is_bulk(&a) && !split.split(&a).any(|t| single.is_match(t))
-        });
+        let archive_bulk = row_archive_name(row, uri_idx, file_idx)
+            .is_some_and(|a| is_bulk(&a) && !split.split(&a).any(|t| single.is_match(t)));
         if !(run_bulk || archive_bulk) {
             continue;
         }
@@ -11255,7 +11272,10 @@ fn apply_digest_amount_rows(headers: &[String], rows: &mut [Vec<String>]) -> Vec
     ];
     let mut applied = 0usize;
     for row in rows.iter_mut() {
-        if !row.get(type_idx).is_some_and(|v| row_role_is_defaulted_cell(v)) {
+        if !row
+            .get(type_idx)
+            .is_some_and(|v| row_role_is_defaulted_cell(v))
+        {
             continue;
         }
         let mut names = vec![row[file_idx].clone()];
@@ -11263,7 +11283,9 @@ fn apply_digest_amount_rows(headers: &[String], rows: &mut [Vec<String>]) -> Vec
         let species = names.iter().find_map(|name| {
             split.split(name).find_map(|t| {
                 token.captures(t).and_then(|c| {
-                    c.get(1).or_else(|| c.get(2)).and_then(|m| digest_line_species(m.as_str()))
+                    c.get(1)
+                        .or_else(|| c.get(2))
+                        .and_then(|m| digest_line_species(m.as_str()))
                 })
             })
         });
@@ -11305,7 +11327,11 @@ fn apply_multicell_rows(headers: &[String], rows: &mut [Vec<String>]) -> Vec<Val
             .get(cells_idx)
             .and_then(|v| v.trim().parse::<u64>().ok())
             .is_some_and(|n| n > 1);
-        if !many || !row.get(type_idx).is_some_and(|v| row_role_is_defaulted_cell(v)) {
+        if !many
+            || !row
+                .get(type_idx)
+                .is_some_and(|v| row_role_is_defaulted_cell(v))
+        {
             continue;
         }
         row[type_idx] = "pooled".into();
@@ -26084,10 +26110,42 @@ mod v18_generalization_tests {
                 "comment[proteomics data acquisition method]",
             ],
             &[
-                &["a", "single cell", "a", "1", "Database_HELA_1_2_Fraction2_R1.raw", "1", "DIA"],
-                &["b", "single cell", "b", "1", "20160823_QEp3_HuSec_LibTM_F10.raw", "1", "DIA"],
-                &["c", "single cell", "c", "1", "20220310_P8_DDA_Lib_Fr10_S2-B2_1_4871.d", "1", "DIA"],
-                &["d", "single cell", "d", "1", "Fiber_F10_S2-B2.d", "1", "DIA"],
+                &[
+                    "a",
+                    "single cell",
+                    "a",
+                    "1",
+                    "Database_HELA_1_2_Fraction2_R1.raw",
+                    "1",
+                    "DIA",
+                ],
+                &[
+                    "b",
+                    "single cell",
+                    "b",
+                    "1",
+                    "20160823_QEp3_HuSec_LibTM_F10.raw",
+                    "1",
+                    "DIA",
+                ],
+                &[
+                    "c",
+                    "single cell",
+                    "c",
+                    "1",
+                    "20220310_P8_DDA_Lib_Fr10_S2-B2_1_4871.d",
+                    "1",
+                    "DIA",
+                ],
+                &[
+                    "d",
+                    "single cell",
+                    "d",
+                    "1",
+                    "Fiber_F10_S2-B2.d",
+                    "1",
+                    "DIA",
+                ],
                 &["e", "bulk control", "x", "1", "Lib_F2.raw", "1", "DIA"],
             ],
         );
@@ -26096,7 +26154,15 @@ mod v18_generalization_tests {
         let dda = "NT=data-dependent acquisition;AC=PRIDE:0000627";
         assert_eq!(
             rows[0],
-            ["Database_HELA_1_R1", "pooled", "not applicable", "not applicable", "Database_HELA_1_2_Fraction2_R1.raw", "2", dda]
+            [
+                "Database_HELA_1_R1",
+                "pooled",
+                "not applicable",
+                "not applicable",
+                "Database_HELA_1_2_Fraction2_R1.raw",
+                "2",
+                dda
+            ]
         );
         assert_eq!(rows[1][0], "QEp3_HuSec_LibTM");
         assert_eq!(rows[1][5], "10");
@@ -26120,22 +26186,79 @@ mod v18_generalization_tests {
                 "comment[file uri]",
             ],
             &[
-                &["single cell", "c1", "1", "Homo sapiens", "fiber", "x_control_1.d", "ftp://x/raw_bulk_muscle_disease.zip"],
-                &["single cell", "c2", "1", "Mus musculus", "neuron", "m1_singcell10.d", "ftp://x/single_cell_tissue_bulk_raw.rar"],
-                &["single cell", "c3", "1", "Xenopus laevis", "blastomere", "BS01_HeLa200pg_rep1.d", "ftp://x/method_200pgHeLa.7z"],
-                &["single cell", "c4", "1", "Homo sapiens", "HeLa", "Hela_P1_SC_DIA250pg.raw", "ftp://x/HelaSC.zip"],
-                &["single cell", "c5", "40", "Homo sapiens", "HeLa", "run_40cells.raw", "ftp://x/run_40cells.raw"],
-                &["bulk control", "not applicable", "200", "Homo sapiens", "HeLa", "run.raw", "ftp://x/run.raw"],
+                &[
+                    "single cell",
+                    "c1",
+                    "1",
+                    "Homo sapiens",
+                    "fiber",
+                    "x_control_1.d",
+                    "ftp://x/raw_bulk_muscle_disease.zip",
+                ],
+                &[
+                    "single cell",
+                    "c2",
+                    "1",
+                    "Mus musculus",
+                    "neuron",
+                    "m1_singcell10.d",
+                    "ftp://x/single_cell_tissue_bulk_raw.rar",
+                ],
+                &[
+                    "single cell",
+                    "c3",
+                    "1",
+                    "Xenopus laevis",
+                    "blastomere",
+                    "BS01_HeLa200pg_rep1.d",
+                    "ftp://x/method_200pgHeLa.7z",
+                ],
+                &[
+                    "single cell",
+                    "c4",
+                    "1",
+                    "Homo sapiens",
+                    "HeLa",
+                    "Hela_P1_SC_DIA250pg.raw",
+                    "ftp://x/HelaSC.zip",
+                ],
+                &[
+                    "single cell",
+                    "c5",
+                    "40",
+                    "Homo sapiens",
+                    "HeLa",
+                    "run_40cells.raw",
+                    "ftp://x/run_40cells.raw",
+                ],
+                &[
+                    "bulk control",
+                    "not applicable",
+                    "200",
+                    "Homo sapiens",
+                    "HeLa",
+                    "run.raw",
+                    "ftp://x/run.raw",
+                ],
             ],
         );
         assert_eq!(apply_bulk_named_rows(&headers, &mut rows).len(), 1);
         assert_eq!(apply_digest_amount_rows(&headers, &mut rows).len(), 1);
         assert_eq!(apply_multicell_rows(&headers, &mut rows).len(), 1);
-        assert_eq!(rows[0][..3], ["bulk control", "not applicable", "not applicable"]);
+        assert_eq!(
+            rows[0][..3],
+            ["bulk control", "not applicable", "not applicable"]
+        );
         assert_eq!(rows[1][0], "single cell");
         assert_eq!(
             rows[2][..5],
-            ["bulk control", "not applicable", "not applicable", "Homo sapiens", "not applicable"]
+            [
+                "bulk control",
+                "not applicable",
+                "not applicable",
+                "Homo sapiens",
+                "not applicable"
+            ]
         );
         // "DIA250pg" is a method name without a cell line.
         assert_eq!(rows[3][0], "single cell");
