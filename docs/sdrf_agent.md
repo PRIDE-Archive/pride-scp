@@ -18,6 +18,7 @@ accessions.txt
    |  tools/fetch_depositor_sources.py              PRIDE tables, supplements, abstracts (optional)
    |  tools/raw_header_instruments.py               instrument of each RAW file (optional)
    |  tools/extract_depositor_row_metadata.py       depositor row tables (optional)
+   |  tools/fetch_search_parameters.py              MaxQuant search modifications (optional)
    |  pride-scp sdrf-resolve                        existing curated/submitted SDRFs
    |  pride-scp sdrf-discover-design                author RAW x channel tables
    v
@@ -35,7 +36,7 @@ pride-scp sdrf-agent  ->  <output>/sdrf/<PXD>.sdrf.tsv + evidence/ + review/ + a
 |---|---|---|
 | `--snapshot DIR` | `pride-scp snapshot` | `projects/<PXD>.json`, `files/<PXD>.json`, `sdrf/` |
 | `--publication-manifest TSV` | `python/stages/01..03` | one row per publication with local text/PDF paths |
-| `--annotations-dir DIR` | stage 04, `list_all_archives.sh`, `fetch_depositor_sources.py`, `raw_header_instruments.py`, `extract_depositor_row_metadata.py` | `<PXD>/` with annotation JSON, `*.archive_members.tsv`, `*.row_metadata.tsv`, `*.abstract.evidence.txt` |
+| `--annotations-dir DIR` | stage 04, `list_all_archives.sh`, `fetch_depositor_sources.py`, `raw_header_instruments.py`, `extract_depositor_row_metadata.py`, `fetch_search_parameters.py` | `<PXD>/` with annotation JSON, `*.archive_members.tsv`, `*.row_metadata.tsv`, `*.abstract.evidence.txt` |
 | `--resolved-sdrf-dir DIR` | `pride-scp sdrf-resolve` | `resolved/<PXD>.sdrf.tsv` |
 | `--design-discovery-dir DIR` | `pride-scp sdrf-discover-design` | author design tables per accession |
 | `--explicit-row-mapping-manifest TSV` | curator | optional explicit RAW to sample mappings |
@@ -68,6 +69,8 @@ scripts/list_all_archives.sh accessions.txt data/snapshot work/annotations
 python3 tools/fetch_depositor_sources.py --snapshot data/snapshot \
   --accessions-file accessions.txt --annotations-dir work/annotations
 python3 tools/raw_header_instruments.py --snapshot data/snapshot \
+  --accessions-file accessions.txt --annotations-dir work/annotations
+python3 tools/fetch_search_parameters.py --snapshot data/snapshot \
   --accessions-file accessions.txt --annotations-dir work/annotations
 $B sdrf-resolve --accessions-file accessions.txt --snapshot data/snapshot --output work/sdrf_sources
 $B sdrf-discover-design --accessions-file accessions.txt --snapshot data/snapshot --output work/design
@@ -115,6 +118,20 @@ sdrf-annotated-datasets. Sources:
   acetyl, phospho, deamidation and pyro-Glu from Gln or Glu (precision 0.89
   even and 0.88 odd against manually curated sets). TMT, SILAC and other
   labels are not taken from the text (precision below 0.75).
+- MaxQuant search settings (`tools/fetch_search_parameters.py`): the fixed
+  and variable modifications of each data file, from `mqpar.xml` (the
+  parameter group of the file) or `summary.txt`, also inside project ZIP
+  archives (HTTP range reads). These have priority over the protocol text.
+  A modification name without a Unimod term, conflicting sets, or an empty
+  fixed modification column in `summary.txt` give no value. SILAC and
+  isobaric labels are not included. The Unimod names come from
+  `crates/pride-scp-sdrf/templates/unimod.json` (written by
+  `scripts/vendor_unimod.py`). Rows with the same set as the manually curated
+  row (labels left out): 0.59 even (384 projects) and 0.51 odd (413
+  projects), against 0.46 and 0.35 for the protocol text rule on the same
+  rows. Most differences are modifications of the search that the curated
+  file does not list, for example protein N-terminal acetyl (recall 0.96,
+  precision 0.81 even and 0.77 odd).
 - File names: fraction, biological replicate and technical replicate tokens.
   In a fractionated project, a numbered file series gives the fraction number
   and one source name for each series. A cell line in the file name is used

@@ -2529,6 +2529,7 @@ const DEPOSITOR_ROW_FIELDS: &[&str] = &[
     "cellosaurus_accession",
     "fraction_identifier",
     "search_cleavage_agent",
+    "search_modifications",
 ];
 
 /// A depositor series row names its first acquisition in full and only the
