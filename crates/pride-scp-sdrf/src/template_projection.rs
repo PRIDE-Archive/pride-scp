@@ -1111,6 +1111,19 @@ pub(crate) fn project_to_templates(
         ));
     }
     drop_contradicted_dia_template(&mut ordered, &mut out_rows, &mut issues);
+    if ctx.mode == TEMPLATE_MODE_AUTO {
+        drop_unfilled_experiment_templates(&mut ordered, &mut out_rows, &mut issues);
+    }
+    let declared = out_rows
+        .first()
+        .map(|r| declared_templates(&ordered, r))
+        .unwrap_or_default();
+    clear_pattern_mismatches(
+        &ordered,
+        &mut out_rows,
+        &reg.columns_for(&declared),
+        &mut issues,
+    );
     // The single-cell generator labels multiplexed datasets label free when it
     // has no channel map. Flag the conflict instead of keeping a wrong label.
     let multiplexed = facts.quantification_methods.iter().any(|q| {
@@ -1173,6 +1186,114 @@ fn drop_contradicted_dia_template(
             "dia-acquisition template not declared: rows also have acquisition method {other:?}"
         ),
     ));
+}
+
+/// A detected experiment template (for example `cell-lines`) needs values in
+/// its own required columns. When no row has a value in such a column, no
+/// source supports the template, and the declaration is removed. A detection
+/// from a word in the project text ("HeLa" in a list of standards) is not
+/// sufficient.
+fn drop_unfilled_experiment_templates(
+    headers: &mut Vec<String>,
+    rows: &mut [Vec<String>],
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let reg = registry();
+    let Some(first) = rows.first() else { return };
+    let declarations: Vec<(usize, String)> = headers
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.as_str() == "comment[sdrf template]")
+        .filter_map(|(j, _)| {
+            declared_templates(&headers[j..=j], &first[j..=j])
+                .pop()
+                .map(|t| (j, t))
+        })
+        .collect();
+    let mut remove = Vec::new();
+    for (j, name) in declarations {
+        let Some(t) = reg.get(&name) else { continue };
+        if t.layer.as_deref() != Some("experiment") {
+            continue;
+        }
+        let unfilled: Vec<&str> = t
+            .columns
+            .iter()
+            .filter(|c| c.is_required() && c.forbids_not_available())
+            .filter(|c| {
+                let cols: Vec<usize> = headers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, h)| **h == c.name)
+                    .map(|(k, _)| k)
+                    .collect();
+                rows.iter().all(|r| cols.iter().all(|&k| is_missing(&r[k])))
+            })
+            .map(|c| c.name.as_str())
+            .collect();
+        if !unfilled.is_empty() {
+            issues.push(issue(
+                "comment[sdrf template]",
+                "template_unfilled_declaration_removed",
+                format!(
+                    "{name} template not declared: no row has a value in its required column {unfilled:?}"
+                ),
+            ));
+            remove.push(j);
+        }
+    }
+    for j in remove.into_iter().rev() {
+        headers.remove(j);
+        for r in rows.iter_mut() {
+            r.remove(j);
+        }
+    }
+}
+
+/// A value that does not match a value pattern of its column (for example a
+/// sentence in `characteristics[individual]`, which takes an identifier) is
+/// not a value of that column. When the column accepts `not available`, the
+/// cell becomes `not available`; otherwise the value stays and the validator
+/// reports it.
+fn clear_pattern_mismatches(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    columns: &[crate::templates::TemplateColumn],
+    issues: &mut Vec<ValidationIssue>,
+) {
+    for column in columns {
+        // sdrf-pipelines rejects `not available` when the template omits the
+        // flag, so only an explicit `allow_not_available: true` permits it.
+        if column.patterns().is_empty() || column.allow_not_available != Some(true) {
+            continue;
+        }
+        let patterns: Vec<Regex> = column.patterns().iter().filter_map(|p| p.regex()).collect();
+        let mut cleared = BTreeSet::new();
+        for (j, _) in headers
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| **h == column.name)
+        {
+            for r in rows.iter_mut() {
+                let value = r[j].trim();
+                if is_missing(value) || patterns.iter().all(|p| p.is_match(value)) {
+                    continue;
+                }
+                cleared.insert(value.to_string());
+                r[j] = "not available".into();
+            }
+        }
+        if !cleared.is_empty() {
+            issues.push(issue(
+                &column.name,
+                "template_value_pattern_mismatch_cleared",
+                format!(
+                    "{} values {cleared:?} do not match the template value pattern; set to not available",
+                    column.name
+                ),
+            ));
+        }
+    }
 }
 
 /// Templates that an SDRF file declares in its `comment[sdrf template]`
@@ -1454,6 +1575,112 @@ mod tests {
         assert_eq!(
             found["a.raw"].0[1],
             "NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable"
+        );
+    }
+
+    #[test]
+    fn pattern_mismatches_become_not_available() {
+        let reg = registry();
+        let columns = reg.columns_for(&["ms-proteomics".into(), "human".into()]);
+        let headers: Vec<String> = ["characteristics[individual]", "characteristics[age]"]
+            .map(String::from)
+            .to_vec();
+        let mut rows = vec![
+            vec!["Human patients with breast cancer".into(), "45Y".into()],
+            vec!["patient_001".into(), "about 45".into()],
+            vec!["not available".into(), "not available".into()],
+        ];
+        let mut issues = Vec::new();
+        clear_pattern_mismatches(&headers, &mut rows, &columns, &mut issues);
+        assert_eq!(rows[0], vec!["not available", "45Y"]);
+        assert_eq!(rows[1], vec!["patient_001", "not available"]);
+        assert_eq!(issues.len(), 2);
+    }
+
+    #[test]
+    fn child_validators_replace_parent_patterns() {
+        let reg = registry();
+        let collision = |selected: &[&str]| {
+            let selected: Vec<String> = selected.iter().map(|s| s.to_string()).collect();
+            reg.columns_for(&selected)
+                .into_iter()
+                .find(|c| c.name == "comment[collision energy]")
+                .expect("collision energy column")
+        };
+        let headers = vec!["comment[collision energy]".to_string()];
+        let stepped = || vec![vec!["stepped 20/30/40 NCE".to_string()]];
+        // crosslinking extends ms-proteomics and accepts stepped energies.
+        let mut rows = stepped();
+        clear_pattern_mismatches(
+            &headers,
+            &mut rows,
+            &[collision(&["crosslinking", "human"])],
+            &mut Vec::new(),
+        );
+        assert_eq!(rows[0][0], "stepped 20/30/40 NCE");
+        // Declared side by side, the ms-proteomics pattern applies too.
+        let mut rows = stepped();
+        clear_pattern_mismatches(
+            &headers,
+            &mut rows,
+            &[collision(&["ms-proteomics", "crosslinking"])],
+            &mut Vec::new(),
+        );
+        assert_eq!(rows[0][0], "not available");
+    }
+
+    #[test]
+    fn no_clearing_without_explicit_not_available() {
+        // metaproteomics omits allow_not_available for the project name;
+        // sdrf-pipelines then rejects `not available`, so the value stays.
+        let columns = registry().columns_for(&["metaproteomics".into()]);
+        let headers = vec!["characteristics[project name]".to_string()];
+        let mut rows = vec![vec!["Study One".to_string()], vec!["Study_One".to_string()]];
+        clear_pattern_mismatches(&headers, &mut rows, &columns, &mut Vec::new());
+        assert_eq!(rows, vec![vec!["Study One"], vec!["Study_One"]]);
+    }
+
+    #[test]
+    fn vendored_value_patterns_compile() {
+        for (name, t) in &registry().templates {
+            for c in &t.columns {
+                for p in c.patterns() {
+                    assert!(p.regex().is_some(), "{name} {} {}", c.name, p.pattern);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unfilled_experiment_template_is_not_declared() {
+        let headers = || -> Vec<String> {
+            [
+                "characteristics[cell line]",
+                "comment[sdrf template]",
+                "comment[sdrf template]",
+            ]
+            .map(String::from)
+            .to_vec()
+        };
+        let row = |cell: &str| -> Vec<String> {
+            vec![
+                cell.into(),
+                "NT=human;VV=v1.1.0".into(),
+                "NT=cell-lines;VV=v1.1.0".into(),
+            ]
+        };
+        let mut issues = Vec::new();
+        let (mut h, mut rows) = (headers(), vec![row("not available"), row("not available")]);
+        drop_unfilled_experiment_templates(&mut h, &mut rows, &mut issues);
+        assert_eq!(declared_templates(&h, &rows[0]), vec!["human"]);
+        assert_eq!(issues[0].code, "template_unfilled_declaration_removed");
+        // One row with a cell line: the template stays, and the validator
+        // reports the other rows.
+        let (mut h, mut rows) = (headers(), vec![row("HeLa"), row("not available")]);
+        drop_unfilled_experiment_templates(&mut h, &mut rows, &mut issues);
+        assert_eq!(
+            declared_templates(&h, &rows[0]),
+            vec!["human", "cell-lines"]
         );
     }
 

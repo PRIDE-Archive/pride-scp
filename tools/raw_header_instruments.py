@@ -76,8 +76,19 @@ def header_instrument(
     The PSI-MS term with the same name as a PRIDE instrument of the project
     has priority when two terms have the same key.
     """
-    keys = {model_key(m.group(1)) for line in text.splitlines() if (m := MODEL_ENTRY.match(line.strip()))}
+    keys = {
+        key
+        for line in text.splitlines()
+        if (m := MODEL_ENTRY.match(line.strip())) and (key := model_key(m.group(1))) in models
+    }
     declared = {n.lower() for n in instruments}
+    if not keys:
+        # Newer headers (Orbitrap Exploris) have no method entries in the
+        # first kilobytes, but a line with the instrument name. Such a line
+        # counts only when it is the name of an instrument that PRIDE lists
+        # for the project.
+        declared_keys = {model_key(n) for n in instruments}
+        keys = {model_key(line) for line in text.splitlines()} & declared_keys
     found = set()
     for key in keys:
         terms = models.get(key, [])
@@ -125,6 +136,11 @@ def instruments_for(accession: str, snapshot: Path, root: Path, header_bytes: in
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(one, files))
+    # Parallel reads can fail when the server limits connections. Read the
+    # failed files again, one at a time.
+    for i, (_, _, status) in enumerate(results):
+        if status.startswith("error"):
+            results[i] = one(files[i])
     rows = [
         {
             "accession": accession, "data_file": name, "field": "instrument", "value": value,

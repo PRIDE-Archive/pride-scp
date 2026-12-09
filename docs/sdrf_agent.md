@@ -162,11 +162,15 @@ sdrf-annotated-datasets. Sources:
   line rule.
 - RAW file headers (`tools/raw_header_instruments.py`), for projects with two
   or more PRIDE instruments: the instrument model of each Thermo RAW file, read
-  from the method entries in the first 64 kB of the file (HTTP range read). The
+  from the method entries in the first 64 kB of the file (HTTP range read).
+  Newer headers (Orbitrap Exploris) have no method entries there; then a header
+  line that is the name of a PRIDE instrument of the project gives the model.
+  Failed reads are read again, one at a time. The
   model must be one PSI-MS instrument term
   (`crates/pride-scp-sdrf/templates/ms_instruments.json`, written by
-  `scripts/vendor_ms_instruments.py`). Agreement with curated SDRFs: 0.73 even,
-  0.62 odd. Many disagreements are curated values that cannot be the model of
+  `scripts/vendor_ms_instruments.py`). Agreement with curated SDRFs (sample of
+  six files in each of 120 projects): 0.74 even, 0.73 odd; 0.96 of the files
+  get a model. Many disagreements are curated values that cannot be the model of
   the file: a generic term ("mass spectrometer"), a family name ("LTQ
   Orbitrap" when the header says "LTQ Orbitrap Velos"), or an instrument that
   does not write RAW files (timsTOF, TripleTOF).
@@ -178,7 +182,13 @@ sdrf-annotated-datasets. Sources:
   replicates; fraction identifier `1` when the protocol does not name
   fractionation.
 
-Cells without a source stay `not available`. TMT, iTRAQ and SILAC designs
+Cells without a source stay `not available`. A value that does not match a
+value pattern of its template column (the `pattern` and `identifier`
+validators, vendored as `value_patterns`) becomes `not available` when the
+column accepts it; for example a sentence in `characteristics[individual]`,
+which takes an identifier. In `auto` mode, a detected experiment template
+(for example `cell-lines`) is not declared when no row has a value in one of
+its required columns. TMT, iTRAQ and SILAC designs
 get one row for each channel only when the sources give the plex size. Other
 multiplexed designs give the error `template_multiplex_label_unresolved`,
 because the channel rows need a curator. When the rows have DDA and DIA runs,
