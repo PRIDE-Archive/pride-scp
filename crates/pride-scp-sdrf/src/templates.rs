@@ -27,9 +27,10 @@ pub struct TemplateColumn {
     #[serde(default)]
     pub default: Option<serde_json::Value>,
     /// Error-level value patterns of the validator (`pattern` and
-    /// `identifier` validators). A value must match each of them.
+    /// `identifier` validators). A value must match each of them. `None`:
+    /// the column defines no validators (it keeps those of the parent).
     #[serde(default)]
-    pub value_patterns: Vec<ValuePattern>,
+    pub value_patterns: Option<Vec<ValuePattern>>,
 }
 
 /// A value pattern in the form of the sdrf-pipelines `pattern` validator: a
@@ -63,6 +64,10 @@ impl TemplateColumn {
     /// The validator rejects `not available` in this column.
     pub fn forbids_not_available(&self) -> bool {
         self.allow_not_available == Some(false)
+    }
+    /// The value patterns (none when the column has no pattern validators).
+    pub fn patterns(&self) -> &[ValuePattern] {
+        self.value_patterns.as_deref().unwrap_or(&[])
     }
 }
 
@@ -135,36 +140,55 @@ impl TemplateRegistry {
     /// Union of the columns of every selected template and its parents, in
     /// chain order. A column that appears more than once keeps the strongest
     /// requirement.
+    ///
+    /// Value patterns follow the sdrf-pipelines registry: in the chain of one
+    /// template, a child column with validators replaces the patterns of the
+    /// parent column. Templates that are declared side by side keep the
+    /// patterns of each.
     pub fn columns_for(&self, selected: &[String]) -> Vec<TemplateColumn> {
-        let mut out: Vec<TemplateColumn> = Vec::new();
         let rank = |c: &TemplateColumn| match c.requirement.as_deref() {
             Some("required") => 2,
             Some("recommended") => 1,
             _ => 0,
         };
-        let mut seen_templates = BTreeSet::new();
+        let merge_flags = |existing: &mut TemplateColumn, column: &TemplateColumn| {
+            if rank(column) > rank(existing) {
+                existing.requirement = column.requirement.clone();
+            }
+            if column.allow_not_available == Some(false) {
+                existing.allow_not_available = Some(false);
+            }
+        };
+        let mut out: Vec<TemplateColumn> = Vec::new();
         for name in selected {
+            let mut own: Vec<TemplateColumn> = Vec::new();
             for t in self.chain(name) {
-                if !seen_templates.insert(t.clone()) {
-                    continue;
-                }
                 for column in &self.templates[&t].columns {
-                    match out.iter_mut().find(|c| c.name == column.name) {
+                    match own.iter_mut().find(|c| c.name == column.name) {
                         Some(existing) => {
-                            if rank(column) > rank(existing) {
-                                existing.requirement = column.requirement.clone();
-                            }
-                            if column.allow_not_available == Some(false) {
-                                existing.allow_not_available = Some(false);
-                            }
-                            for p in &column.value_patterns {
-                                if !existing.value_patterns.contains(p) {
-                                    existing.value_patterns.push(p.clone());
-                                }
+                            merge_flags(existing, column);
+                            if column.value_patterns.is_some() {
+                                existing.value_patterns = column.value_patterns.clone();
                             }
                         }
-                        None => out.push(column.clone()),
+                        None => own.push(column.clone()),
                     }
+                }
+            }
+            for column in own {
+                match out.iter_mut().find(|c| c.name == column.name) {
+                    Some(existing) => {
+                        merge_flags(existing, &column);
+                        for p in column.patterns() {
+                            if !existing.patterns().contains(p) {
+                                existing
+                                    .value_patterns
+                                    .get_or_insert_with(Vec::new)
+                                    .push(p.clone());
+                            }
+                        }
+                    }
+                    None => out.push(column),
                 }
             }
         }

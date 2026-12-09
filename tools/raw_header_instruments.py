@@ -138,9 +138,9 @@ def instruments_for(accession: str, snapshot: Path, root: Path, header_bytes: in
         results = list(pool.map(one, files))
     # Parallel reads can fail when the server limits connections. Read the
     # failed files again, one at a time.
-    failed = [item for item, (_, _, status) in zip(files, results) if status.startswith("error")]
-    retried = {name: (name, value, status) for name, value, status in map(one, failed)}
-    results = [retried.get(r[0], r) for r in results]
+    for i, (_, _, status) in enumerate(results):
+        if status.startswith("error"):
+            results[i] = one(files[i])
     rows = [
         {
             "accession": accession, "data_file": name, "field": "instrument", "value": value,

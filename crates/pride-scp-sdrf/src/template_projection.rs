@@ -1262,14 +1262,12 @@ fn clear_pattern_mismatches(
     issues: &mut Vec<ValidationIssue>,
 ) {
     for column in columns {
-        if column.value_patterns.is_empty() || column.forbids_not_available() {
+        // sdrf-pipelines rejects `not available` when the template omits the
+        // flag, so only an explicit `allow_not_available: true` permits it.
+        if column.patterns().is_empty() || column.allow_not_available != Some(true) {
             continue;
         }
-        let patterns: Vec<Regex> = column
-            .value_patterns
-            .iter()
-            .filter_map(|p| p.regex())
-            .collect();
+        let patterns: Vec<Regex> = column.patterns().iter().filter_map(|p| p.regex()).collect();
         let mut cleared = BTreeSet::new();
         for (j, _) in headers
             .iter()
@@ -1600,10 +1598,53 @@ mod tests {
     }
 
     #[test]
+    fn child_validators_replace_parent_patterns() {
+        let reg = registry();
+        let collision = |selected: &[&str]| {
+            let selected: Vec<String> = selected.iter().map(|s| s.to_string()).collect();
+            reg.columns_for(&selected)
+                .into_iter()
+                .find(|c| c.name == "comment[collision energy]")
+                .expect("collision energy column")
+        };
+        let headers = vec!["comment[collision energy]".to_string()];
+        let stepped = || vec![vec!["stepped 20/30/40 NCE".to_string()]];
+        // crosslinking extends ms-proteomics and accepts stepped energies.
+        let mut rows = stepped();
+        clear_pattern_mismatches(
+            &headers,
+            &mut rows,
+            &[collision(&["crosslinking", "human"])],
+            &mut Vec::new(),
+        );
+        assert_eq!(rows[0][0], "stepped 20/30/40 NCE");
+        // Declared side by side, the ms-proteomics pattern applies too.
+        let mut rows = stepped();
+        clear_pattern_mismatches(
+            &headers,
+            &mut rows,
+            &[collision(&["ms-proteomics", "crosslinking"])],
+            &mut Vec::new(),
+        );
+        assert_eq!(rows[0][0], "not available");
+    }
+
+    #[test]
+    fn no_clearing_without_explicit_not_available() {
+        // metaproteomics omits allow_not_available for the project name;
+        // sdrf-pipelines then rejects `not available`, so the value stays.
+        let columns = registry().columns_for(&["metaproteomics".into()]);
+        let headers = vec!["characteristics[project name]".to_string()];
+        let mut rows = vec![vec!["Study One".to_string()], vec!["Study_One".to_string()]];
+        clear_pattern_mismatches(&headers, &mut rows, &columns, &mut Vec::new());
+        assert_eq!(rows, vec![vec!["Study One"], vec!["Study_One"]]);
+    }
+
+    #[test]
     fn vendored_value_patterns_compile() {
         for (name, t) in &registry().templates {
             for c in &t.columns {
-                for p in &c.value_patterns {
+                for p in c.patterns() {
                     assert!(p.regex().is_some(), "{name} {} {}", c.name, p.pattern);
                 }
             }

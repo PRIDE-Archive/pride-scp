@@ -5,7 +5,8 @@ Usage: scripts/vendor_sdrf_templates.py --source PATH_TO_SDRF_TEMPLATES_CHECKOUT
 The latest version of each template (from templates.yaml) is kept with the
 fields that pride-scp needs: layer, parent, exclusions and the column list.
 A column keeps its error-level value patterns (`pattern` and `identifier`
-validators) as `value_patterns`.
+validators) as `value_patterns`. The list is empty when the column has only
+other validators, because these replace the validators of the parent template.
 """
 import argparse
 import json
@@ -39,9 +40,10 @@ def value_patterns(column):
 
 def column_entry(column):
     entry = {k: column[k] for k in COLUMN_KEYS if k in column}
-    patterns = value_patterns(column)
-    if patterns:
-        entry["value_patterns"] = patterns
+    # A column with validators replaces the validators of the parent template
+    # (sdrf-pipelines registry), so an empty list is kept too.
+    if "validators" in column:
+        entry["value_patterns"] = value_patterns(column)
     return entry
 
 
