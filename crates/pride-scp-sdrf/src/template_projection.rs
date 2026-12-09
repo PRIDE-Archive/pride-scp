@@ -924,6 +924,23 @@ pub(crate) fn project_to_templates(
                         set(c.name.clone(), cell_line_source.clone());
                     }
                 }
+                // Donor facts of the row's cell line (Cellosaurus SX, AG and
+                // Cell type entries). Only rows whose cell line is resolved.
+                "characteristics[sex]" if is_missing(&existing) => {
+                    if let Some(v) = cell_line.and_then(|c| c.sex.clone()) {
+                        set(v, format!("{cell_line_source}: donor sex"));
+                    }
+                }
+                "characteristics[age]" if is_missing(&existing) => {
+                    if let Some(v) = cell_line.and_then(|c| c.age.clone()) {
+                        set(v, format!("{cell_line_source}: donor age"));
+                    }
+                }
+                "characteristics[cell type]" if is_missing(&existing) => {
+                    if let Some(v) = cell_line.and_then(|c| c.cell_type.clone()) {
+                        set(v, format!("{cell_line_source}: cell type"));
+                    }
+                }
                 "comment[dissociation method]" if is_missing(&existing) => {
                     if let Some((v, s)) = &dissociation {
                         set(v.clone(), s.clone());
