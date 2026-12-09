@@ -3743,8 +3743,20 @@ fn apply_depositor_row_values(
                     .get(&item.field)
                     .map(|v| serialized_field_value(header, v))
                     .is_some_and(|v| v.eq_ignore_ascii_case(&current));
+                // A list of several instruments ("Q Exactive HF-X, Orbitrap
+                // Exploris 480, and Q Exactive HF") is the project list, not
+                // a value of this row; the row value is one of its items.
+                let row_name = value
+                    .strip_prefix("NT=")
+                    .and_then(|v| v.split(';').next())
+                    .unwrap_or(&value)
+                    .to_ascii_lowercase();
+                let names_row_value_in_list = item.field == "instrument"
+                    && (current.contains(',') || current.contains(" and "))
+                    && current.to_ascii_lowercase().contains(&row_name);
                 if is_missing_cell_value(&current)
                     || project_level
+                    || names_row_value_in_list
                     || current.eq_ignore_ascii_case(&value)
                 {
                     if !current.eq_ignore_ascii_case(&value) {
@@ -4018,7 +4030,15 @@ fn canonical_depositor_value(
                 _ => None,
             }
         }
-        "instrument" => project_declared_instrument(&evidence.evidence, v),
+        "instrument" => {
+            // A PSI-MS term from the RAW file header
+            // (`tools/raw_header_instruments.py`), else a PRIDE instrument name.
+            if Regex::new(r"^NT=[^;]+;AC=MS:\d+$").unwrap().is_match(v) {
+                Some(v.to_string())
+            } else {
+                project_declared_instrument(&evidence.evidence, v)
+            }
+        }
         _ => None,
     }
 }
@@ -4076,14 +4096,24 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
     {
         return Some("not applicable".into());
     }
+    // First named taxon. Template mode treats names of two taxa as mixed
+    // samples (`template_projection::mixed_sample_name`).
+    organism_identity_taxa(&hay)
+        .first()
+        .map(|taxon| (*taxon).to_string())
+}
+
+/// Taxa that a row name names, in check order.
+pub(crate) fn organism_identity_taxa(hay: &str) -> Vec<&'static str> {
+    let mut taxa = Vec::new();
     if hay.contains("xenopus") || hay.contains("xla") {
-        return Some("Xenopus laevis".into());
+        taxa.push("Xenopus laevis");
     }
     if hay.contains("bacillus") || hay.contains("bsubtilis") || hay.contains("b subtilis") {
-        return Some("Bacillus subtilis".into());
+        taxa.push("Bacillus subtilis");
     }
     if hay.contains("escherichia") || hay.contains("e_coli") || hay.contains("ecoli") {
-        return Some("Escherichia coli".into());
+        taxa.push("Escherichia coli");
     }
     if hay.contains("ht22")
         || hay.contains("mouse")
@@ -4094,7 +4124,7 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
         || hay.contains("raw_264")
         || hay.contains("raw264")
     {
-        return Some("Mus musculus".into());
+        taxa.push("Mus musculus");
     }
     if hay.contains("hela")
         || hay.contains("human")
@@ -4111,16 +4141,16 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
         || hay.contains("sc_te")
         || hay.contains("100x_te")
     {
-        return Some("Homo sapiens".into());
+        taxa.push("Homo sapiens");
     }
     if hay.contains("saccharomyces")
         || hay.contains("s_cerevisiae")
         || hay.contains("scerevisiae")
         || hay.contains("yeast")
     {
-        return Some("Saccharomyces cerevisiae".into());
+        taxa.push("Saccharomyces cerevisiae");
     }
-    None
+    taxa
 }
 
 fn row_scoped_organism_from_evidence(

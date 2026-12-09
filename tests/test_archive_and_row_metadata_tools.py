@@ -21,6 +21,32 @@ def load(name: str):
 
 ARCHIVE = load("list_archive_members")
 ROWS = load("extract_depositor_row_metadata")
+RAW_HEADER = load("raw_header_instruments")
+
+
+class RawHeaderInstrumentTest(unittest.TestCase):
+    @staticmethod
+    def header(*strings: str) -> bytes:
+        return b"\x01\xa1" + "\x00".join(("Finnigan",) + strings).encode("utf-16le")
+
+    def test_method_entry_names_the_exact_model(self):
+        text = RAW_HEADER.header_text(self.header("Thermo EASY-nLC", "LTQ Orbitrap XL MS"))
+        self.assertEqual(
+            RAW_HEADER.header_instrument(text, ["LTQ Orbitrap", "Q Exactive"], RAW_HEADER.MODEL_TERMS),
+            "NT=LTQ Orbitrap XL;AC=MS:1000556",
+        )
+        text = RAW_HEADER.header_text(self.header("Q Exactive HF - Orbitrap MS"))
+        self.assertEqual(
+            RAW_HEADER.header_instrument(text, ["Q Exactive"], RAW_HEADER.MODEL_TERMS),
+            "NT=Q Exactive HF;AC=MS:1002523",
+        )
+
+    def test_no_or_two_models_and_other_vendors_give_nothing(self):
+        two = RAW_HEADER.header_text(self.header("Orbitrap Elite MS", "Q Exactive - Orbitrap MS"))
+        self.assertIsNone(RAW_HEADER.header_instrument(two, [], RAW_HEADER.MODEL_TERMS))
+        none = RAW_HEADER.header_text(self.header("Full MS"))
+        self.assertIsNone(RAW_HEADER.header_instrument(none, [], RAW_HEADER.MODEL_TERMS))
+        self.assertEqual(RAW_HEADER.header_text("Q Exactive MS".encode("utf-16le")), "")
 
 
 class _RangeHandler(http.server.BaseHTTPRequestHandler):

@@ -393,6 +393,19 @@ fn dissociation(facts: &ProjectFacts) -> Option<(String, String)> {
     None
 }
 
+/// True when a data file name names a mixed sample: two taxa
+/// (`Hela60_Ecoli10`), or a mixed-proteome ratio tag (`HYE124`) and no single
+/// taxon (`HYE124_..._Ecoli_...` is the E. coli run of a HYE study).
+fn mixed_sample_name(file: &str) -> bool {
+    let hay = file.to_ascii_lowercase();
+    let taxa = crate::organism_identity_taxa(&hay);
+    taxa.len() >= 2
+        || (taxa.is_empty()
+            && Regex::new(r"(?:^|[_\-\s])hye\d+[ab]?(?:[_\-.\s]|$)")
+                .unwrap()
+                .is_match(&hay))
+}
+
 fn fraction_number(file: &str) -> Option<String> {
     let re = Regex::new(r"(?i)(?:^|[_\-. ])(?:f|fr|frac|fraction)[_\-]?0*(\d{1,3})(?:[_\-. ]|$)")
         .unwrap();
@@ -857,6 +870,16 @@ pub(crate) fn project_to_templates(
                     value = declarations.get(template_k).cloned().unwrap_or_default();
                     template_k += 1;
                 }
+                "characteristics[organism]"
+                    if facts.organisms.len() >= 2 && mixed_sample_name(&data_file) =>
+                {
+                    if existing != "not applicable" {
+                        set(
+                            "not applicable".into(),
+                            "data file name names a mixed sample (two taxa, or a HYE ratio tag) in a project with several PRIDE organisms".into(),
+                        );
+                    }
+                }
                 "characteristics[organism]" if is_missing(&existing) => {
                     if let Some(v) = &organism {
                         set(v.clone(), "project.organisms".into());
@@ -1084,6 +1107,14 @@ pub(crate) fn declared_templates(headers: &[String], first_row: &[String]) -> Ve
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mixed_sample_names() {
+        assert!(mixed_sample_name("run_Hela200_Ecoli20_frac03.raw"));
+        assert!(mixed_sample_name("HYE110_run_007.wiff"));
+        assert!(!mixed_sample_name("HYE110_DDA_Yeast_run_004.wiff"));
+        assert!(!mixed_sample_name("Ecoli_run_01.raw"));
+    }
 
     #[test]
     fn facts_and_modifications_from_project() {

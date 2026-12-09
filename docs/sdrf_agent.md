@@ -16,6 +16,7 @@ accessions.txt
    |  python/stages/04 (optional)                   per-publication model annotations
    |  scripts/list_all_archives.sh                  ZIP/RAR/7z member listings
    |  tools/fetch_depositor_sources.py              PRIDE tables, supplements, abstracts (optional)
+   |  tools/raw_header_instruments.py               instrument of each RAW file (optional)
    |  tools/extract_depositor_row_metadata.py       depositor row tables (optional)
    |  pride-scp sdrf-resolve                        existing curated/submitted SDRFs
    |  pride-scp sdrf-discover-design                author RAW x channel tables
@@ -33,7 +34,7 @@ pride-scp sdrf-agent  ->  <output>/sdrf/<PXD>.sdrf.tsv + evidence/ + review/ + a
 |---|---|---|
 | `--snapshot DIR` | `pride-scp snapshot` | `projects/<PXD>.json`, `files/<PXD>.json`, `sdrf/` |
 | `--publication-manifest TSV` | `python/stages/01..03` | one row per publication with local text/PDF paths |
-| `--annotations-dir DIR` | stage 04, `list_all_archives.sh`, `fetch_depositor_sources.py`, `extract_depositor_row_metadata.py` | `<PXD>/` with annotation JSON, `*.archive_members.tsv`, `*.row_metadata.tsv`, `*.abstract.evidence.txt` |
+| `--annotations-dir DIR` | stage 04, `list_all_archives.sh`, `fetch_depositor_sources.py`, `raw_header_instruments.py`, `extract_depositor_row_metadata.py` | `<PXD>/` with annotation JSON, `*.archive_members.tsv`, `*.row_metadata.tsv`, `*.abstract.evidence.txt` |
 | `--resolved-sdrf-dir DIR` | `pride-scp sdrf-resolve` | `resolved/<PXD>.sdrf.tsv` |
 | `--design-discovery-dir DIR` | `pride-scp sdrf-discover-design` | author design tables per accession |
 | `--explicit-row-mapping-manifest TSV` | curator | optional explicit RAW to sample mappings |
@@ -64,6 +65,8 @@ python3 python/stages/04_run_pride_scp_annotations.py work/publication_manifest.
 scripts/list_all_archives.sh accessions.txt data/snapshot work/annotations
 # Optional. Run after the archive listings, so that tables can name archive members.
 python3 tools/fetch_depositor_sources.py --snapshot data/snapshot \
+  --accessions-file accessions.txt --annotations-dir work/annotations
+python3 tools/raw_header_instruments.py --snapshot data/snapshot \
   --accessions-file accessions.txt --annotations-dir work/annotations
 $B sdrf-resolve --accessions-file accessions.txt --snapshot data/snapshot --output work/sdrf_sources
 $B sdrf-discover-design --accessions-file accessions.txt --snapshot data/snapshot --output work/design
@@ -128,6 +131,20 @@ sdrf-annotated-datasets. Sources:
   agent 9/9, odd accessions).
 - Publication abstracts (Europe PMC): added to the project text for the cell
   line rule.
+- RAW file headers (`tools/raw_header_instruments.py`), for projects with two
+  or more PRIDE instruments: the instrument model of each Thermo RAW file, read
+  from the method entries in the first 64 kB of the file (HTTP range read). The
+  model must be one PSI-MS instrument term
+  (`crates/pride-scp-sdrf/templates/ms_instruments.json`, written by
+  `scripts/vendor_ms_instruments.py`). Agreement with curated SDRFs: 0.73 even,
+  0.62 odd. Many disagreements are curated values that cannot be the model of
+  the file: a generic term ("mass spectrometer"), a family name ("LTQ
+  Orbitrap" when the header says "LTQ Orbitrap Velos"), or an instrument that
+  does not write RAW files (timsTOF, TripleTOF).
+- File names that name two taxa (`Hela60_Ecoli10`), or a mixed-proteome tag
+  (`HYE124`) and no single taxon, give the organism `not applicable` when PRIDE
+  lists two or more organisms: the sample has no single organism. Curated
+  SDRFs instead use one species, or one row for each species.
 - Template conventions: biological replicate `1` when no source numbers the
   replicates; fraction identifier `1` when the protocol does not name
   fractionation.
