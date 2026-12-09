@@ -7,8 +7,11 @@
 //!
 //! - PRIDE project metadata: organism, identified PTMs, instrument (only one
 //!   in the project), quantification method.
-//! - Protocol text: modification parameters, mass tolerances, dissociation
-//!   and acquisition method.
+//! - Search engine settings that the depositor uploaded (MaxQuant
+//!   `mqpar.xml` and `summary.txt`, read by `tools/fetch_search_parameters.py`):
+//!   modification parameters of each data file.
+//! - Protocol text: modification parameters (for data files without search
+//!   engine settings), mass tolerances, dissociation and acquisition method.
 //! - Repository file names: fraction, biological and technical replicate
 //!   numbers, and the cell line when the project text names the same cell
 //!   line (see `template_cell_lines`).
@@ -348,6 +351,32 @@ fn dataset_modifications(facts: &ProjectFacts) -> (Vec<Modification>, Vec<String
     }
     mods.sort_by_key(|m| (!m.fixed, m.name));
     (mods, sources)
+}
+
+/// Modification parameters of each data file (lowercase) from the search
+/// engine settings that the depositor uploaded: the `search_modifications`
+/// row values of `tools/fetch_search_parameters.py`, one SDRF term per
+/// modification, joined with ` | `. A value with a term that is not in SDRF
+/// key=value form is not used.
+///
+/// On the manually curated SDRFs of sdrf-annotated-datasets, the set of a
+/// data file agrees with the curated set (Unimod name and fixed/variable,
+/// labels left out) more often than the protocol text rule; see the
+/// pull request that added this source for the numbers.
+fn search_modifications(
+    row_values: &[crate::DepositorRowValue],
+) -> HashMap<String, (Vec<String>, String)> {
+    row_values
+        .iter()
+        .filter(|v| v.field == "search_modifications")
+        .filter_map(|v| {
+            let terms: Vec<String> = v.value.split(" | ").map(|t| t.trim().to_string()).collect();
+            terms
+                .iter()
+                .all(|t| t.starts_with("NT=") && t.contains(";AC=UNIMOD:") && t.contains(";MT="))
+                .then(|| (v.data_file.to_ascii_lowercase(), (terms, v.source.clone())))
+        })
+        .collect()
 }
 
 /// A tolerance value (`10 ppm`, `0.02 Da`) named once in the text, after the
@@ -717,6 +746,7 @@ pub(crate) fn project_to_templates(
         };
     let columns = reg.columns_for(&ctx.templates);
     let (mods, mod_sources) = dataset_modifications(facts);
+    let search_mods = search_modifications(&evidence.metadata_scaffold.row_values);
 
     // Column set: required and recommended template columns, plus optional
     // template columns that the generator already filled for some row.
@@ -745,7 +775,12 @@ pub(crate) fn project_to_templates(
     }
     let mut ordered = order_headers(&names);
     // Repeated columns: one modification column per modification.
-    let mod_count = mods.len().max(1);
+    let mod_count = search_mods
+        .values()
+        .map(|(terms, _)| terms.len())
+        .chain([mods.len(), 1])
+        .max()
+        .unwrap_or(1);
     if let Some(p) = ordered
         .iter()
         .position(|h| h == "comment[modification parameters]")
@@ -882,12 +917,22 @@ pub(crate) fn project_to_templates(
             };
             match name.as_str() {
                 "comment[modification parameters]" => {
-                    value = mods
-                        .get(mod_k)
-                        .map(Modification::serialize)
-                        .unwrap_or_else(|| "not available".into());
-                    if mod_k < mods.len() {
-                        filled.insert((name.clone(), mod_sources.join("; ")));
+                    if let Some((terms, source)) = search_mods.get(&data_file.to_ascii_lowercase())
+                    {
+                        value = terms
+                            .get(mod_k)
+                            .cloned()
+                            .unwrap_or_else(|| "not available".into());
+                        filled
+                            .insert((name.clone(), format!("search engine settings in {source}")));
+                    } else {
+                        value = mods
+                            .get(mod_k)
+                            .map(Modification::serialize)
+                            .unwrap_or_else(|| "not available".into());
+                        if mod_k < mods.len() {
+                            filled.insert((name.clone(), mod_sources.join("; ")));
+                        }
                     }
                     mod_k += 1;
                 }
@@ -1385,6 +1430,31 @@ mod tests {
         ]];
         drop_contradicted_dia_template(&mut headers2, &mut rows2, &mut issues);
         assert_eq!(headers2.len(), 3);
+    }
+
+    #[test]
+    fn search_modifications_need_sdrf_terms() {
+        let value = |file: &str, v: &str| crate::DepositorRowValue {
+            data_file: file.into(),
+            field: "search_modifications".into(),
+            value: v.into(),
+            source: "PXD1.search_params.row_metadata.tsv:search_mqpar.xml".into(),
+        };
+        let both = "NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed | NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable";
+        let found = search_modifications(&[
+            value("A.raw", both),
+            value("B.raw", "Oxidation (M)"),
+            crate::DepositorRowValue {
+                field: "search_cleavage_agent".into(),
+                ..value("C.raw", "NT=Trypsin;AC=MS:1001251")
+            },
+        ]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found["a.raw"].0.len(), 2);
+        assert_eq!(
+            found["a.raw"].0[1],
+            "NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable"
+        );
     }
 
     #[test]

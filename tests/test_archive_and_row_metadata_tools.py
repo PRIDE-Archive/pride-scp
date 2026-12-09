@@ -1,3 +1,4 @@
+import csv
 import http.server
 import importlib.util
 import io
@@ -22,6 +23,7 @@ def load(name: str):
 ARCHIVE = load("list_archive_members")
 ROWS = load("extract_depositor_row_metadata")
 RAW_HEADER = load("raw_header_instruments")
+SEARCH = load("fetch_search_parameters")
 
 
 class RawHeaderInstrumentTest(unittest.TestCase):
@@ -291,6 +293,91 @@ class DepositorRowMetadataTest(unittest.TestCase):
             self.assertEqual(ROWS.extract("PXD000001", [groups], known)[0], [])
             out, _ = ROWS.extract("PXD000001", [runs], known)
         self.assertEqual([(r["data_file"], r["value"]) for r in out], [("a.raw", "1"), ("b.raw", "2")])
+
+
+MQPAR = """<?xml version="1.0"?>
+<MaxQuantParams>
+  <filePaths><string>D:\\runs\\a.raw</string><string>D:\\runs\\b.raw</string></filePaths>
+  <paramGroupIndices><int>0</int><int>1</int></paramGroupIndices>
+  <fixedModifications><string>Carbamidomethyl (C)</string></fixedModifications>
+  <parameterGroups>
+    <parameterGroup>
+      <variableModifications><string>Oxidation (M)</string><string>Acetyl (Protein N-term)</string></variableModifications>
+      <labelMods><string>Arg10;Lys8</string></labelMods>
+    </parameterGroup>
+    <parameterGroup>
+      <variableModifications><string>Phospho (STY)</string><string>Unknown thing (X)</string></variableModifications>
+    </parameterGroup>
+  </parameterGroups>
+</MaxQuantParams>
+"""
+
+
+class SearchParametersTest(unittest.TestCase):
+    def test_maxquant_names_become_sdrf_terms(self):
+        unimod = SEARCH.unimod_table()
+        self.assertEqual(
+            SEARCH.sdrf_term("Acetyl (Protein N-term)", False, unimod),
+            "NT=Acetyl;AC=UNIMOD:1;PP=Protein N-term;MT=Variable",
+        )
+        self.assertEqual(SEARCH.sdrf_term("Phospho (STY)", False, unimod), "NT=Phospho;AC=UNIMOD:21;TA=S,T,Y;MT=Variable")
+        self.assertEqual(SEARCH.sdrf_term("Deamidation (NQ)", False, unimod), "NT=Deamidated;AC=UNIMOD:7;TA=N,Q;MT=Variable")
+        self.assertEqual(
+            SEARCH.sdrf_term("Gln->pyro-Glu", False, unimod),
+            "NT=Gln->pyro-Glu;AC=UNIMOD:28;TA=Q;PP=Any N-term;MT=Variable",
+        )
+        self.assertIsNone(SEARCH.sdrf_term("Unknown thing (X)", False, unimod))
+
+    def test_mqpar_groups_and_summary_rows(self):
+        unimod = SEARCH.unimod_table()
+        groups = SEARCH.parse_mqpar(MQPAR, unimod)
+        self.assertEqual(
+            groups["a"],
+            "NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed | NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable"
+            " | NT=Acetyl;AC=UNIMOD:1;PP=Protein N-term;MT=Variable",
+        )
+        # One name without a Unimod term: no value for the group (fail closed).
+        self.assertIsNone(groups["b"])
+        summary = (
+            "Raw file\tFixed modifications\tVariable modifications\tMS/MS\n"
+            "a\tCarbamidomethyl (C)\tOxidation (M)\t9\nTotal\t\t\t9\n"
+        )
+        self.assertEqual(
+            SEARCH.parse_summary(summary, unimod),
+            {"a": "NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed | NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable"},
+        )
+        # Older summary.txt without a fixed modification column is not used.
+        self.assertEqual(SEARCH.parse_summary("Raw file\tVariable modifications\na\tOxidation (M)\n", unimod), {})
+        # An empty fixed modification column does not show "no fixed modification".
+        empty = "Raw file\tFixed modifications\tVariable modifications\na\t\tOxidation (M)\n"
+        self.assertEqual(SEARCH.parse_summary(empty, unimod), {"a": None})
+
+    def test_parameter_files_inside_a_zip_are_read_by_range(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("combined/txt/summary.txt", "x" * 500)
+            zf.writestr("combined/txt/peptides.txt", "y" * 50)
+            zf.writestr("mqpar.xml", MQPAR)
+        payload = buf.getvalue()
+        url = ArchiveMemberListingTest.serve(self, payload)
+        members = SEARCH.zip_members(url, len(payload), 1 << 20)
+        self.assertEqual([m[0] for m in members], ["combined/txt/summary.txt", "mqpar.xml"])
+        name, method, csize, offset = members[1]
+        self.assertEqual(SEARCH.read_member(url, method, csize, offset).decode(), MQPAR)
+
+    def test_rows_only_for_inventory_files_with_one_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text('[{"fileName": "a.raw"}, {"fileName": "b.raw"}, {"fileName": "c.raw"}]')
+            sources = root / "PXD000001" / "sources"
+            sources.mkdir(parents=True)
+            (sources / "search_mqpar.xml").write_text(MQPAR)
+            SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            out = root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv"
+            rows = list(csv.DictReader(out.read_text().splitlines(), delimiter="\t"))
+        self.assertEqual([(r["data_file"], r["field"]) for r in rows], [("a.raw", "search_modifications")])
+        self.assertEqual(rows[0]["source_file"], "search_mqpar.xml")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,6246 @@
+{
+"source": "Unimod (https://www.unimod.org/obo/unimod.obo)",
+"unimod_date": "17:02:2026 11:36",
+"terms": [
+{
+"accession": "UNIMOD:1",
+"name": "Acetyl"
+},
+{
+"accession": "UNIMOD:2",
+"name": "Amidated"
+},
+{
+"accession": "UNIMOD:3",
+"name": "Biotin"
+},
+{
+"accession": "UNIMOD:4",
+"name": "Carbamidomethyl"
+},
+{
+"accession": "UNIMOD:5",
+"name": "Carbamyl"
+},
+{
+"accession": "UNIMOD:6",
+"name": "Carboxymethyl"
+},
+{
+"accession": "UNIMOD:7",
+"name": "Deamidated"
+},
+{
+"accession": "UNIMOD:8",
+"name": "ICAT-G"
+},
+{
+"accession": "UNIMOD:9",
+"name": "ICAT-G:2H(8)"
+},
+{
+"accession": "UNIMOD:10",
+"name": "Met->Hse"
+},
+{
+"accession": "UNIMOD:11",
+"name": "Met->Hsl"
+},
+{
+"accession": "UNIMOD:12",
+"name": "ICAT-D:2H(8)"
+},
+{
+"accession": "UNIMOD:13",
+"name": "ICAT-D"
+},
+{
+"accession": "UNIMOD:17",
+"name": "NIPCAM"
+},
+{
+"accession": "UNIMOD:20",
+"name": "PEO-Iodoacetyl-LC-Biotin"
+},
+{
+"accession": "UNIMOD:21",
+"name": "Phospho"
+},
+{
+"accession": "UNIMOD:23",
+"name": "Dehydrated"
+},
+{
+"accession": "UNIMOD:24",
+"name": "Propionamide"
+},
+{
+"accession": "UNIMOD:25",
+"name": "Pyridylacetyl"
+},
+{
+"accession": "UNIMOD:26",
+"name": "Pyro-carbamidomethyl"
+},
+{
+"accession": "UNIMOD:27",
+"name": "Glu->pyro-Glu"
+},
+{
+"accession": "UNIMOD:28",
+"name": "Gln->pyro-Glu"
+},
+{
+"accession": "UNIMOD:29",
+"name": "SMA"
+},
+{
+"accession": "UNIMOD:30",
+"name": "Cation:Na"
+},
+{
+"accession": "UNIMOD:31",
+"name": "Pyridylethyl"
+},
+{
+"accession": "UNIMOD:34",
+"name": "Methyl"
+},
+{
+"accession": "UNIMOD:35",
+"name": "Oxidation"
+},
+{
+"accession": "UNIMOD:36",
+"name": "Dimethyl"
+},
+{
+"accession": "UNIMOD:37",
+"name": "Trimethyl"
+},
+{
+"accession": "UNIMOD:39",
+"name": "Methylthio"
+},
+{
+"accession": "UNIMOD:40",
+"name": "Sulfo"
+},
+{
+"accession": "UNIMOD:41",
+"name": "Hex"
+},
+{
+"accession": "UNIMOD:42",
+"name": "Lipoyl"
+},
+{
+"accession": "UNIMOD:43",
+"name": "HexNAc"
+},
+{
+"accession": "UNIMOD:44",
+"name": "Farnesyl"
+},
+{
+"accession": "UNIMOD:45",
+"name": "Myristoyl"
+},
+{
+"accession": "UNIMOD:46",
+"name": "PyridoxalPhosphate"
+},
+{
+"accession": "UNIMOD:47",
+"name": "Palmitoyl"
+},
+{
+"accession": "UNIMOD:48",
+"name": "GeranylGeranyl"
+},
+{
+"accession": "UNIMOD:49",
+"name": "Phosphopantetheine"
+},
+{
+"accession": "UNIMOD:50",
+"name": "FAD"
+},
+{
+"accession": "UNIMOD:51",
+"name": "Tripalmitate"
+},
+{
+"accession": "UNIMOD:52",
+"name": "Guanidinyl"
+},
+{
+"accession": "UNIMOD:53",
+"name": "HNE"
+},
+{
+"accession": "UNIMOD:54",
+"name": "Glucuronyl"
+},
+{
+"accession": "UNIMOD:55",
+"name": "Glutathione"
+},
+{
+"accession": "UNIMOD:56",
+"name": "Acetyl:2H(3)"
+},
+{
+"accession": "UNIMOD:58",
+"name": "Propionyl"
+},
+{
+"accession": "UNIMOD:59",
+"name": "Propionyl:13C(3)"
+},
+{
+"accession": "UNIMOD:60",
+"name": "GIST-Quat"
+},
+{
+"accession": "UNIMOD:61",
+"name": "GIST-Quat:2H(3)"
+},
+{
+"accession": "UNIMOD:62",
+"name": "GIST-Quat:2H(6)"
+},
+{
+"accession": "UNIMOD:63",
+"name": "GIST-Quat:2H(9)"
+},
+{
+"accession": "UNIMOD:64",
+"name": "Succinyl"
+},
+{
+"accession": "UNIMOD:65",
+"name": "Succinyl:2H(4)"
+},
+{
+"accession": "UNIMOD:66",
+"name": "Succinyl:13C(4)"
+},
+{
+"accession": "UNIMOD:89",
+"name": "Iminobiotin"
+},
+{
+"accession": "UNIMOD:90",
+"name": "ESP"
+},
+{
+"accession": "UNIMOD:91",
+"name": "ESP:2H(10)"
+},
+{
+"accession": "UNIMOD:92",
+"name": "NHS-LC-Biotin"
+},
+{
+"accession": "UNIMOD:93",
+"name": "EDT-maleimide-PEO-biotin"
+},
+{
+"accession": "UNIMOD:94",
+"name": "IMID"
+},
+{
+"accession": "UNIMOD:95",
+"name": "IMID:2H(4)"
+},
+{
+"accession": "UNIMOD:97",
+"name": "Propionamide:2H(3)"
+},
+{
+"accession": "UNIMOD:105",
+"name": "ICAT-C"
+},
+{
+"accession": "UNIMOD:106",
+"name": "ICAT-C:13C(9)"
+},
+{
+"accession": "UNIMOD:107",
+"name": "FormylMet"
+},
+{
+"accession": "UNIMOD:108",
+"name": "Nethylmaleimide"
+},
+{
+"accession": "UNIMOD:112",
+"name": "OxLysBiotinRed"
+},
+{
+"accession": "UNIMOD:113",
+"name": "OxLysBiotin"
+},
+{
+"accession": "UNIMOD:114",
+"name": "OxProBiotinRed"
+},
+{
+"accession": "UNIMOD:115",
+"name": "OxProBiotin"
+},
+{
+"accession": "UNIMOD:116",
+"name": "OxArgBiotin"
+},
+{
+"accession": "UNIMOD:117",
+"name": "OxArgBiotinRed"
+},
+{
+"accession": "UNIMOD:118",
+"name": "EDT-iodoacetyl-PEO-biotin"
+},
+{
+"accession": "UNIMOD:119",
+"name": "IBTP"
+},
+{
+"accession": "UNIMOD:121",
+"name": "GG"
+},
+{
+"accession": "UNIMOD:122",
+"name": "Formyl"
+},
+{
+"accession": "UNIMOD:123",
+"name": "ICAT-H"
+},
+{
+"accession": "UNIMOD:124",
+"name": "ICAT-H:13C(6)"
+},
+{
+"accession": "UNIMOD:126",
+"name": "Xlink:DTSSP[88]"
+},
+{
+"accession": "UNIMOD:127",
+"name": "Fluoro"
+},
+{
+"accession": "UNIMOD:128",
+"name": "Fluorescein"
+},
+{
+"accession": "UNIMOD:129",
+"name": "Iodo"
+},
+{
+"accession": "UNIMOD:130",
+"name": "Diiodo"
+},
+{
+"accession": "UNIMOD:131",
+"name": "Triiodo"
+},
+{
+"accession": "UNIMOD:134",
+"name": "Myristoleyl"
+},
+{
+"accession": "UNIMOD:135",
+"name": "Myristoyl+Delta:H(-4)"
+},
+{
+"accession": "UNIMOD:136",
+"name": "Benzoyl"
+},
+{
+"accession": "UNIMOD:137",
+"name": "Hex(5)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:139",
+"name": "Dansyl"
+},
+{
+"accession": "UNIMOD:140",
+"name": "a-type-ion"
+},
+{
+"accession": "UNIMOD:141",
+"name": "Amidine"
+},
+{
+"accession": "UNIMOD:142",
+"name": "HexNAc(1)dHex(1)"
+},
+{
+"accession": "UNIMOD:143",
+"name": "HexNAc(2)"
+},
+{
+"accession": "UNIMOD:144",
+"name": "Hex(3)"
+},
+{
+"accession": "UNIMOD:145",
+"name": "HexNAc(1)dHex(2)"
+},
+{
+"accession": "UNIMOD:146",
+"name": "Hex(1)HexNAc(1)dHex(1)"
+},
+{
+"accession": "UNIMOD:147",
+"name": "HexNAc(2)dHex(1)"
+},
+{
+"accession": "UNIMOD:148",
+"name": "Hex(1)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:149",
+"name": "Hex(1)HexNAc(1)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:150",
+"name": "HexNAc(2)dHex(2)"
+},
+{
+"accession": "UNIMOD:151",
+"name": "Hex(1)HexNAc(2)Pent(1)"
+},
+{
+"accession": "UNIMOD:152",
+"name": "Hex(1)HexNAc(2)dHex(1)"
+},
+{
+"accession": "UNIMOD:153",
+"name": "Hex(2)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:154",
+"name": "Hex(3)HexNAc(1)Pent(1)"
+},
+{
+"accession": "UNIMOD:155",
+"name": "Hex(1)HexNAc(2)dHex(1)Pent(1)"
+},
+{
+"accession": "UNIMOD:156",
+"name": "Hex(1)HexNAc(2)dHex(2)"
+},
+{
+"accession": "UNIMOD:157",
+"name": "Hex(2)HexNAc(2)Pent(1)"
+},
+{
+"accession": "UNIMOD:158",
+"name": "Hex(2)HexNAc(2)dHex(1)"
+},
+{
+"accession": "UNIMOD:159",
+"name": "Hex(3)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:160",
+"name": "Hex(1)HexNAc(1)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:161",
+"name": "Hex(3)HexNAc(2)Phos(1)"
+},
+{
+"accession": "UNIMOD:162",
+"name": "Delta:S(-1)Se(1)"
+},
+{
+"accession": "UNIMOD:170",
+"name": "Delta:H(-1)N(-1)18O(1)"
+},
+{
+"accession": "UNIMOD:171",
+"name": "NBS:13C(6)"
+},
+{
+"accession": "UNIMOD:172",
+"name": "NBS"
+},
+{
+"accession": "UNIMOD:176",
+"name": "BHT"
+},
+{
+"accession": "UNIMOD:178",
+"name": "DAET"
+},
+{
+"accession": "UNIMOD:184",
+"name": "Label:13C(9)"
+},
+{
+"accession": "UNIMOD:185",
+"name": "Label:13C(9)+Phospho"
+},
+{
+"accession": "UNIMOD:186",
+"name": "HPG"
+},
+{
+"accession": "UNIMOD:187",
+"name": "2HPG"
+},
+{
+"accession": "UNIMOD:188",
+"name": "Label:13C(6)"
+},
+{
+"accession": "UNIMOD:193",
+"name": "Label:18O(2)"
+},
+{
+"accession": "UNIMOD:194",
+"name": "AccQTag"
+},
+{
+"accession": "UNIMOD:195",
+"name": "QAT"
+},
+{
+"accession": "UNIMOD:196",
+"name": "QAT:2H(3)"
+},
+{
+"accession": "UNIMOD:197",
+"name": "EQAT"
+},
+{
+"accession": "UNIMOD:198",
+"name": "EQAT:2H(5)"
+},
+{
+"accession": "UNIMOD:199",
+"name": "Dimethyl:2H(4)"
+},
+{
+"accession": "UNIMOD:200",
+"name": "Ethanedithiol"
+},
+{
+"accession": "UNIMOD:205",
+"name": "Delta:H(6)C(6)O(1)"
+},
+{
+"accession": "UNIMOD:206",
+"name": "Delta:H(4)C(3)O(1)"
+},
+{
+"accession": "UNIMOD:207",
+"name": "Delta:H(2)C(3)"
+},
+{
+"accession": "UNIMOD:208",
+"name": "Delta:H(4)C(6)"
+},
+{
+"accession": "UNIMOD:209",
+"name": "Delta:H(8)C(6)O(2)"
+},
+{
+"accession": "UNIMOD:211",
+"name": "NEIAA"
+},
+{
+"accession": "UNIMOD:212",
+"name": "NEIAA:2H(5)"
+},
+{
+"accession": "UNIMOD:213",
+"name": "ADP-Ribosyl"
+},
+{
+"accession": "UNIMOD:214",
+"name": "iTRAQ4plex"
+},
+{
+"accession": "UNIMOD:243",
+"name": "IGBP"
+},
+{
+"accession": "UNIMOD:253",
+"name": "Crotonaldehyde"
+},
+{
+"accession": "UNIMOD:254",
+"name": "Delta:H(2)C(2)"
+},
+{
+"accession": "UNIMOD:255",
+"name": "Delta:H(4)C(2)"
+},
+{
+"accession": "UNIMOD:256",
+"name": "Delta:H(4)C(3)"
+},
+{
+"accession": "UNIMOD:258",
+"name": "Label:18O(1)"
+},
+{
+"accession": "UNIMOD:259",
+"name": "Label:13C(6)15N(2)"
+},
+{
+"accession": "UNIMOD:260",
+"name": "Thiophospho"
+},
+{
+"accession": "UNIMOD:261",
+"name": "SPITC"
+},
+{
+"accession": "UNIMOD:262",
+"name": "Label:2H(3)"
+},
+{
+"accession": "UNIMOD:264",
+"name": "PET"
+},
+{
+"accession": "UNIMOD:267",
+"name": "Label:13C(6)15N(4)"
+},
+{
+"accession": "UNIMOD:268",
+"name": "Label:13C(5)15N(1)"
+},
+{
+"accession": "UNIMOD:269",
+"name": "Label:13C(9)15N(1)"
+},
+{
+"accession": "UNIMOD:270",
+"name": "Cytopiloyne"
+},
+{
+"accession": "UNIMOD:271",
+"name": "Cytopiloyne+water"
+},
+{
+"accession": "UNIMOD:272",
+"name": "CAF"
+},
+{
+"accession": "UNIMOD:275",
+"name": "Nitrosyl"
+},
+{
+"accession": "UNIMOD:276",
+"name": "AEBS"
+},
+{
+"accession": "UNIMOD:278",
+"name": "Ethanolyl"
+},
+{
+"accession": "UNIMOD:280",
+"name": "Ethyl"
+},
+{
+"accession": "UNIMOD:281",
+"name": "CoenzymeA"
+},
+{
+"accession": "UNIMOD:284",
+"name": "Methyl:2H(2)"
+},
+{
+"accession": "UNIMOD:285",
+"name": "SulfanilicAcid"
+},
+{
+"accession": "UNIMOD:286",
+"name": "SulfanilicAcid:13C(6)"
+},
+{
+"accession": "UNIMOD:288",
+"name": "Trp->Oxolactone"
+},
+{
+"accession": "UNIMOD:289",
+"name": "Biotin-PEO-Amine"
+},
+{
+"accession": "UNIMOD:290",
+"name": "Biotin-HPDP"
+},
+{
+"accession": "UNIMOD:291",
+"name": "Delta:Hg(1)"
+},
+{
+"accession": "UNIMOD:292",
+"name": "IodoU-AMP"
+},
+{
+"accession": "UNIMOD:293",
+"name": "CAMthiopropanoyl"
+},
+{
+"accession": "UNIMOD:294",
+"name": "IED-Biotin"
+},
+{
+"accession": "UNIMOD:295",
+"name": "dHex"
+},
+{
+"accession": "UNIMOD:298",
+"name": "Methyl:2H(3)"
+},
+{
+"accession": "UNIMOD:299",
+"name": "Carboxy"
+},
+{
+"accession": "UNIMOD:301",
+"name": "Bromobimane"
+},
+{
+"accession": "UNIMOD:302",
+"name": "Menadione"
+},
+{
+"accession": "UNIMOD:303",
+"name": "DeStreak"
+},
+{
+"accession": "UNIMOD:305",
+"name": "dHex(1)Hex(3)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:307",
+"name": "dHex(1)Hex(4)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:308",
+"name": "dHex(1)Hex(5)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:309",
+"name": "Hex(3)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:310",
+"name": "Hex(4)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:311",
+"name": "Hex(5)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:312",
+"name": "Cysteinyl"
+},
+{
+"accession": "UNIMOD:313",
+"name": "Lys-loss"
+},
+{
+"accession": "UNIMOD:314",
+"name": "Nmethylmaleimide"
+},
+{
+"accession": "UNIMOD:316",
+"name": "DimethylpyrroleAdduct"
+},
+{
+"accession": "UNIMOD:318",
+"name": "Delta:H(2)C(5)"
+},
+{
+"accession": "UNIMOD:319",
+"name": "Delta:H(2)C(3)O(1)"
+},
+{
+"accession": "UNIMOD:320",
+"name": "Nethylmaleimide+water"
+},
+{
+"accession": "UNIMOD:323",
+"name": "Xlink:B10621"
+},
+{
+"accession": "UNIMOD:324",
+"name": "Xlink:DTBP[87]"
+},
+{
+"accession": "UNIMOD:325",
+"name": "FP-Biotin"
+},
+{
+"accession": "UNIMOD:327",
+"name": "Delta:H(4)C(2)O(-1)S(1)"
+},
+{
+"accession": "UNIMOD:329",
+"name": "Methyl:2H(3)13C(1)"
+},
+{
+"accession": "UNIMOD:330",
+"name": "Dimethyl:2H(6)13C(2)"
+},
+{
+"accession": "UNIMOD:332",
+"name": "Thiophos-S-S-biotin"
+},
+{
+"accession": "UNIMOD:333",
+"name": "Can-FP-biotin"
+},
+{
+"accession": "UNIMOD:335",
+"name": "HNE+Delta:H(2)"
+},
+{
+"accession": "UNIMOD:337",
+"name": "Methylamine"
+},
+{
+"accession": "UNIMOD:340",
+"name": "Bromo"
+},
+{
+"accession": "UNIMOD:342",
+"name": "Amino"
+},
+{
+"accession": "UNIMOD:343",
+"name": "Argbiotinhydrazide"
+},
+{
+"accession": "UNIMOD:344",
+"name": "Arg->GluSA"
+},
+{
+"accession": "UNIMOD:345",
+"name": "Trioxidation"
+},
+{
+"accession": "UNIMOD:348",
+"name": "His->Asn"
+},
+{
+"accession": "UNIMOD:349",
+"name": "His->Asp"
+},
+{
+"accession": "UNIMOD:350",
+"name": "Trp->Hydroxykynurenin"
+},
+{
+"accession": "UNIMOD:351",
+"name": "Trp->Kynurenin"
+},
+{
+"accession": "UNIMOD:352",
+"name": "Lys->Allysine"
+},
+{
+"accession": "UNIMOD:353",
+"name": "Lysbiotinhydrazide"
+},
+{
+"accession": "UNIMOD:354",
+"name": "Nitro"
+},
+{
+"accession": "UNIMOD:357",
+"name": "probiotinhydrazide"
+},
+{
+"accession": "UNIMOD:359",
+"name": "Pro->pyro-Glu"
+},
+{
+"accession": "UNIMOD:360",
+"name": "Pro->Pyrrolidinone"
+},
+{
+"accession": "UNIMOD:361",
+"name": "Thrbiotinhydrazide"
+},
+{
+"accession": "UNIMOD:362",
+"name": "Diisopropylphosphate"
+},
+{
+"accession": "UNIMOD:363",
+"name": "Isopropylphospho"
+},
+{
+"accession": "UNIMOD:364",
+"name": "ICPL:13C(6)"
+},
+{
+"accession": "UNIMOD:365",
+"name": "ICPL"
+},
+{
+"accession": "UNIMOD:366",
+"name": "Deamidated:18O(1)"
+},
+{
+"accession": "UNIMOD:368",
+"name": "Cys->Dha"
+},
+{
+"accession": "UNIMOD:369",
+"name": "Pro->Pyrrolidone"
+},
+{
+"accession": "UNIMOD:371",
+"name": "HMVK"
+},
+{
+"accession": "UNIMOD:372",
+"name": "Arg->Orn"
+},
+{
+"accession": "UNIMOD:374",
+"name": "Dehydro"
+},
+{
+"accession": "UNIMOD:375",
+"name": "Diphthamide"
+},
+{
+"accession": "UNIMOD:376",
+"name": "Hydroxyfarnesyl"
+},
+{
+"accession": "UNIMOD:377",
+"name": "Diacylglycerol"
+},
+{
+"accession": "UNIMOD:378",
+"name": "Carboxyethyl"
+},
+{
+"accession": "UNIMOD:379",
+"name": "Hypusine"
+},
+{
+"accession": "UNIMOD:380",
+"name": "Retinylidene"
+},
+{
+"accession": "UNIMOD:381",
+"name": "Lys->AminoadipicAcid"
+},
+{
+"accession": "UNIMOD:382",
+"name": "Cys->PyruvicAcid"
+},
+{
+"accession": "UNIMOD:385",
+"name": "Ammonia-loss"
+},
+{
+"accession": "UNIMOD:387",
+"name": "Phycocyanobilin"
+},
+{
+"accession": "UNIMOD:388",
+"name": "Phycoerythrobilin"
+},
+{
+"accession": "UNIMOD:389",
+"name": "Phytochromobilin"
+},
+{
+"accession": "UNIMOD:390",
+"name": "Heme"
+},
+{
+"accession": "UNIMOD:391",
+"name": "Molybdopterin"
+},
+{
+"accession": "UNIMOD:392",
+"name": "Quinone"
+},
+{
+"accession": "UNIMOD:393",
+"name": "Glucosylgalactosyl"
+},
+{
+"accession": "UNIMOD:394",
+"name": "GPIanchor"
+},
+{
+"accession": "UNIMOD:395",
+"name": "PhosphoribosyldephosphoCoA"
+},
+{
+"accession": "UNIMOD:396",
+"name": "GlycerylPE"
+},
+{
+"accession": "UNIMOD:397",
+"name": "Triiodothyronine"
+},
+{
+"accession": "UNIMOD:398",
+"name": "Thyroxine"
+},
+{
+"accession": "UNIMOD:400",
+"name": "Tyr->Dha"
+},
+{
+"accession": "UNIMOD:401",
+"name": "Didehydro"
+},
+{
+"accession": "UNIMOD:402",
+"name": "Cys->Oxoalanine"
+},
+{
+"accession": "UNIMOD:403",
+"name": "Ser->LacticAcid"
+},
+{
+"accession": "UNIMOD:405",
+"name": "Phosphoadenosine"
+},
+{
+"accession": "UNIMOD:407",
+"name": "Hydroxycinnamyl"
+},
+{
+"accession": "UNIMOD:408",
+"name": "Glycosyl"
+},
+{
+"accession": "UNIMOD:409",
+"name": "FMNH"
+},
+{
+"accession": "UNIMOD:410",
+"name": "Archaeol"
+},
+{
+"accession": "UNIMOD:411",
+"name": "Phenylisocyanate"
+},
+{
+"accession": "UNIMOD:412",
+"name": "Phenylisocyanate:2H(5)"
+},
+{
+"accession": "UNIMOD:413",
+"name": "Phosphoguanosine"
+},
+{
+"accession": "UNIMOD:414",
+"name": "Hydroxymethyl"
+},
+{
+"accession": "UNIMOD:415",
+"name": "MolybdopterinGD+Delta:S(-1)Se(1)"
+},
+{
+"accession": "UNIMOD:416",
+"name": "Dipyrrolylmethanemethyl"
+},
+{
+"accession": "UNIMOD:417",
+"name": "PhosphoUridine"
+},
+{
+"accession": "UNIMOD:419",
+"name": "Glycerophospho"
+},
+{
+"accession": "UNIMOD:420",
+"name": "Carboxy->Thiocarboxy"
+},
+{
+"accession": "UNIMOD:421",
+"name": "Sulfide"
+},
+{
+"accession": "UNIMOD:422",
+"name": "PyruvicAcidIminyl"
+},
+{
+"accession": "UNIMOD:423",
+"name": "Delta:Se(1)"
+},
+{
+"accession": "UNIMOD:424",
+"name": "MolybdopterinGD"
+},
+{
+"accession": "UNIMOD:425",
+"name": "Dioxidation"
+},
+{
+"accession": "UNIMOD:426",
+"name": "Octanoyl"
+},
+{
+"accession": "UNIMOD:428",
+"name": "PhosphoHexNAc"
+},
+{
+"accession": "UNIMOD:429",
+"name": "PhosphoHex"
+},
+{
+"accession": "UNIMOD:431",
+"name": "Palmitoleyl"
+},
+{
+"accession": "UNIMOD:432",
+"name": "Cholesterol"
+},
+{
+"accession": "UNIMOD:433",
+"name": "Didehydroretinylidene"
+},
+{
+"accession": "UNIMOD:434",
+"name": "CHDH"
+},
+{
+"accession": "UNIMOD:435",
+"name": "Methylpyrroline"
+},
+{
+"accession": "UNIMOD:436",
+"name": "Hydroxyheme"
+},
+{
+"accession": "UNIMOD:437",
+"name": "MicrocinC7"
+},
+{
+"accession": "UNIMOD:438",
+"name": "Cyano"
+},
+{
+"accession": "UNIMOD:439",
+"name": "Diironsubcluster"
+},
+{
+"accession": "UNIMOD:440",
+"name": "Amidino"
+},
+{
+"accession": "UNIMOD:442",
+"name": "FMN"
+},
+{
+"accession": "UNIMOD:443",
+"name": "FMNC"
+},
+{
+"accession": "UNIMOD:444",
+"name": "CuSMo"
+},
+{
+"accession": "UNIMOD:445",
+"name": "Hydroxytrimethyl"
+},
+{
+"accession": "UNIMOD:447",
+"name": "Deoxy"
+},
+{
+"accession": "UNIMOD:448",
+"name": "Microcin"
+},
+{
+"accession": "UNIMOD:449",
+"name": "Decanoyl"
+},
+{
+"accession": "UNIMOD:450",
+"name": "Glu"
+},
+{
+"accession": "UNIMOD:451",
+"name": "GluGlu"
+},
+{
+"accession": "UNIMOD:452",
+"name": "GluGluGlu"
+},
+{
+"accession": "UNIMOD:453",
+"name": "GluGluGluGlu"
+},
+{
+"accession": "UNIMOD:454",
+"name": "HexN"
+},
+{
+"accession": "UNIMOD:455",
+"name": "Xlink:DMP[154]"
+},
+{
+"accession": "UNIMOD:457",
+"name": "NDA"
+},
+{
+"accession": "UNIMOD:464",
+"name": "SPITC:13C(6)"
+},
+{
+"accession": "UNIMOD:472",
+"name": "AEC-MAEC"
+},
+{
+"accession": "UNIMOD:476",
+"name": "TMAB"
+},
+{
+"accession": "UNIMOD:477",
+"name": "TMAB:2H(9)"
+},
+{
+"accession": "UNIMOD:478",
+"name": "FTC"
+},
+{
+"accession": "UNIMOD:481",
+"name": "Label:2H(4)"
+},
+{
+"accession": "UNIMOD:488",
+"name": "DHP"
+},
+{
+"accession": "UNIMOD:490",
+"name": "Hep"
+},
+{
+"accession": "UNIMOD:493",
+"name": "BADGE"
+},
+{
+"accession": "UNIMOD:494",
+"name": "CyDye-Cy3"
+},
+{
+"accession": "UNIMOD:495",
+"name": "CyDye-Cy5"
+},
+{
+"accession": "UNIMOD:498",
+"name": "BHTOH"
+},
+{
+"accession": "UNIMOD:499",
+"name": "IGBP:13C(2)"
+},
+{
+"accession": "UNIMOD:500",
+"name": "Nmethylmaleimide+water"
+},
+{
+"accession": "UNIMOD:501",
+"name": "PyMIC"
+},
+{
+"accession": "UNIMOD:503",
+"name": "LG-lactam-K"
+},
+{
+"accession": "UNIMOD:504",
+"name": "LG-Hlactam-K"
+},
+{
+"accession": "UNIMOD:505",
+"name": "LG-lactam-R"
+},
+{
+"accession": "UNIMOD:506",
+"name": "LG-Hlactam-R"
+},
+{
+"accession": "UNIMOD:510",
+"name": "Dimethyl:2H(4)13C(2)"
+},
+{
+"accession": "UNIMOD:512",
+"name": "Hex(2)"
+},
+{
+"accession": "UNIMOD:513",
+"name": "C8-QAT"
+},
+{
+"accession": "UNIMOD:514",
+"name": "PropylNAGthiazoline"
+},
+{
+"accession": "UNIMOD:515",
+"name": "FNEM"
+},
+{
+"accession": "UNIMOD:518",
+"name": "Diethyl"
+},
+{
+"accession": "UNIMOD:519",
+"name": "BisANS"
+},
+{
+"accession": "UNIMOD:520",
+"name": "Piperidine"
+},
+{
+"accession": "UNIMOD:522",
+"name": "Maleimide-PEO2-Biotin"
+},
+{
+"accession": "UNIMOD:523",
+"name": "Sulfo-NHS-LC-LC-Biotin"
+},
+{
+"accession": "UNIMOD:525",
+"name": "CLIP_TRAQ_2"
+},
+{
+"accession": "UNIMOD:526",
+"name": "Dethiomethyl"
+},
+{
+"accession": "UNIMOD:528",
+"name": "Methyl+Deamidated"
+},
+{
+"accession": "UNIMOD:529",
+"name": "Delta:H(5)C(2)"
+},
+{
+"accession": "UNIMOD:530",
+"name": "Cation:K"
+},
+{
+"accession": "UNIMOD:531",
+"name": "Cation:Cu[I]"
+},
+{
+"accession": "UNIMOD:532",
+"name": "iTRAQ4plex114"
+},
+{
+"accession": "UNIMOD:533",
+"name": "iTRAQ4plex115"
+},
+{
+"accession": "UNIMOD:534",
+"name": "Dibromo"
+},
+{
+"accession": "UNIMOD:535",
+"name": "LRGG"
+},
+{
+"accession": "UNIMOD:536",
+"name": "CLIP_TRAQ_3"
+},
+{
+"accession": "UNIMOD:537",
+"name": "CLIP_TRAQ_4"
+},
+{
+"accession": "UNIMOD:538",
+"name": "Biotin:Cayman-10141"
+},
+{
+"accession": "UNIMOD:539",
+"name": "Biotin:Cayman-10013"
+},
+{
+"accession": "UNIMOD:540",
+"name": "Ala->Ser"
+},
+{
+"accession": "UNIMOD:541",
+"name": "Ala->Thr"
+},
+{
+"accession": "UNIMOD:542",
+"name": "Ala->Asp"
+},
+{
+"accession": "UNIMOD:543",
+"name": "Ala->Pro"
+},
+{
+"accession": "UNIMOD:544",
+"name": "Ala->Gly"
+},
+{
+"accession": "UNIMOD:545",
+"name": "Ala->Glu"
+},
+{
+"accession": "UNIMOD:546",
+"name": "Ala->Val"
+},
+{
+"accession": "UNIMOD:547",
+"name": "Cys->Phe"
+},
+{
+"accession": "UNIMOD:548",
+"name": "Cys->Ser"
+},
+{
+"accession": "UNIMOD:549",
+"name": "Cys->Trp"
+},
+{
+"accession": "UNIMOD:550",
+"name": "Cys->Tyr"
+},
+{
+"accession": "UNIMOD:551",
+"name": "Cys->Arg"
+},
+{
+"accession": "UNIMOD:552",
+"name": "Cys->Gly"
+},
+{
+"accession": "UNIMOD:553",
+"name": "Asp->Ala"
+},
+{
+"accession": "UNIMOD:554",
+"name": "Asp->His"
+},
+{
+"accession": "UNIMOD:555",
+"name": "Asp->Asn"
+},
+{
+"accession": "UNIMOD:556",
+"name": "Asp->Gly"
+},
+{
+"accession": "UNIMOD:557",
+"name": "Asp->Tyr"
+},
+{
+"accession": "UNIMOD:558",
+"name": "Asp->Glu"
+},
+{
+"accession": "UNIMOD:559",
+"name": "Asp->Val"
+},
+{
+"accession": "UNIMOD:560",
+"name": "Glu->Ala"
+},
+{
+"accession": "UNIMOD:561",
+"name": "Glu->Gln"
+},
+{
+"accession": "UNIMOD:562",
+"name": "Glu->Asp"
+},
+{
+"accession": "UNIMOD:563",
+"name": "Glu->Lys"
+},
+{
+"accession": "UNIMOD:564",
+"name": "Glu->Gly"
+},
+{
+"accession": "UNIMOD:565",
+"name": "Glu->Val"
+},
+{
+"accession": "UNIMOD:566",
+"name": "Phe->Ser"
+},
+{
+"accession": "UNIMOD:567",
+"name": "Phe->Cys"
+},
+{
+"accession": "UNIMOD:568",
+"name": "Phe->Xle"
+},
+{
+"accession": "UNIMOD:569",
+"name": "Phe->Tyr"
+},
+{
+"accession": "UNIMOD:570",
+"name": "Phe->Val"
+},
+{
+"accession": "UNIMOD:571",
+"name": "Gly->Ala"
+},
+{
+"accession": "UNIMOD:572",
+"name": "Gly->Ser"
+},
+{
+"accession": "UNIMOD:573",
+"name": "Gly->Trp"
+},
+{
+"accession": "UNIMOD:574",
+"name": "Gly->Glu"
+},
+{
+"accession": "UNIMOD:575",
+"name": "Gly->Val"
+},
+{
+"accession": "UNIMOD:576",
+"name": "Gly->Asp"
+},
+{
+"accession": "UNIMOD:577",
+"name": "Gly->Cys"
+},
+{
+"accession": "UNIMOD:578",
+"name": "Gly->Arg"
+},
+{
+"accession": "UNIMOD:580",
+"name": "His->Pro"
+},
+{
+"accession": "UNIMOD:581",
+"name": "His->Tyr"
+},
+{
+"accession": "UNIMOD:582",
+"name": "His->Gln"
+},
+{
+"accession": "UNIMOD:584",
+"name": "His->Arg"
+},
+{
+"accession": "UNIMOD:585",
+"name": "His->Xle"
+},
+{
+"accession": "UNIMOD:588",
+"name": "Xle->Thr"
+},
+{
+"accession": "UNIMOD:589",
+"name": "Xle->Asn"
+},
+{
+"accession": "UNIMOD:590",
+"name": "Xle->Lys"
+},
+{
+"accession": "UNIMOD:594",
+"name": "Lys->Thr"
+},
+{
+"accession": "UNIMOD:595",
+"name": "Lys->Asn"
+},
+{
+"accession": "UNIMOD:596",
+"name": "Lys->Glu"
+},
+{
+"accession": "UNIMOD:597",
+"name": "Lys->Gln"
+},
+{
+"accession": "UNIMOD:598",
+"name": "Lys->Met"
+},
+{
+"accession": "UNIMOD:599",
+"name": "Lys->Arg"
+},
+{
+"accession": "UNIMOD:600",
+"name": "Lys->Xle"
+},
+{
+"accession": "UNIMOD:601",
+"name": "Xle->Ser"
+},
+{
+"accession": "UNIMOD:602",
+"name": "Xle->Phe"
+},
+{
+"accession": "UNIMOD:603",
+"name": "Xle->Trp"
+},
+{
+"accession": "UNIMOD:604",
+"name": "Xle->Pro"
+},
+{
+"accession": "UNIMOD:605",
+"name": "Xle->Val"
+},
+{
+"accession": "UNIMOD:606",
+"name": "Xle->His"
+},
+{
+"accession": "UNIMOD:607",
+"name": "Xle->Gln"
+},
+{
+"accession": "UNIMOD:608",
+"name": "Xle->Met"
+},
+{
+"accession": "UNIMOD:609",
+"name": "Xle->Arg"
+},
+{
+"accession": "UNIMOD:610",
+"name": "Met->Thr"
+},
+{
+"accession": "UNIMOD:611",
+"name": "Met->Arg"
+},
+{
+"accession": "UNIMOD:613",
+"name": "Met->Lys"
+},
+{
+"accession": "UNIMOD:614",
+"name": "Met->Xle"
+},
+{
+"accession": "UNIMOD:615",
+"name": "Met->Val"
+},
+{
+"accession": "UNIMOD:616",
+"name": "Asn->Ser"
+},
+{
+"accession": "UNIMOD:617",
+"name": "Asn->Thr"
+},
+{
+"accession": "UNIMOD:618",
+"name": "Asn->Lys"
+},
+{
+"accession": "UNIMOD:619",
+"name": "Asn->Tyr"
+},
+{
+"accession": "UNIMOD:620",
+"name": "Asn->His"
+},
+{
+"accession": "UNIMOD:621",
+"name": "Asn->Asp"
+},
+{
+"accession": "UNIMOD:622",
+"name": "Asn->Xle"
+},
+{
+"accession": "UNIMOD:623",
+"name": "Pro->Ser"
+},
+{
+"accession": "UNIMOD:624",
+"name": "Pro->Ala"
+},
+{
+"accession": "UNIMOD:625",
+"name": "Pro->His"
+},
+{
+"accession": "UNIMOD:626",
+"name": "Pro->Gln"
+},
+{
+"accession": "UNIMOD:627",
+"name": "Pro->Thr"
+},
+{
+"accession": "UNIMOD:628",
+"name": "Pro->Arg"
+},
+{
+"accession": "UNIMOD:629",
+"name": "Pro->Xle"
+},
+{
+"accession": "UNIMOD:630",
+"name": "Gln->Pro"
+},
+{
+"accession": "UNIMOD:631",
+"name": "Gln->Lys"
+},
+{
+"accession": "UNIMOD:632",
+"name": "Gln->Glu"
+},
+{
+"accession": "UNIMOD:633",
+"name": "Gln->His"
+},
+{
+"accession": "UNIMOD:634",
+"name": "Gln->Arg"
+},
+{
+"accession": "UNIMOD:635",
+"name": "Gln->Xle"
+},
+{
+"accession": "UNIMOD:636",
+"name": "Arg->Ser"
+},
+{
+"accession": "UNIMOD:637",
+"name": "Arg->Trp"
+},
+{
+"accession": "UNIMOD:638",
+"name": "Arg->Thr"
+},
+{
+"accession": "UNIMOD:639",
+"name": "Arg->Pro"
+},
+{
+"accession": "UNIMOD:640",
+"name": "Arg->Lys"
+},
+{
+"accession": "UNIMOD:641",
+"name": "Arg->His"
+},
+{
+"accession": "UNIMOD:642",
+"name": "Arg->Gln"
+},
+{
+"accession": "UNIMOD:643",
+"name": "Arg->Met"
+},
+{
+"accession": "UNIMOD:644",
+"name": "Arg->Cys"
+},
+{
+"accession": "UNIMOD:645",
+"name": "Arg->Xle"
+},
+{
+"accession": "UNIMOD:646",
+"name": "Arg->Gly"
+},
+{
+"accession": "UNIMOD:647",
+"name": "Ser->Phe"
+},
+{
+"accession": "UNIMOD:648",
+"name": "Ser->Ala"
+},
+{
+"accession": "UNIMOD:649",
+"name": "Ser->Trp"
+},
+{
+"accession": "UNIMOD:650",
+"name": "Ser->Thr"
+},
+{
+"accession": "UNIMOD:651",
+"name": "Ser->Asn"
+},
+{
+"accession": "UNIMOD:652",
+"name": "Ser->Pro"
+},
+{
+"accession": "UNIMOD:653",
+"name": "Ser->Tyr"
+},
+{
+"accession": "UNIMOD:654",
+"name": "Ser->Cys"
+},
+{
+"accession": "UNIMOD:655",
+"name": "Ser->Arg"
+},
+{
+"accession": "UNIMOD:656",
+"name": "Ser->Xle"
+},
+{
+"accession": "UNIMOD:657",
+"name": "Ser->Gly"
+},
+{
+"accession": "UNIMOD:658",
+"name": "Thr->Ser"
+},
+{
+"accession": "UNIMOD:659",
+"name": "Thr->Ala"
+},
+{
+"accession": "UNIMOD:660",
+"name": "Thr->Asn"
+},
+{
+"accession": "UNIMOD:661",
+"name": "Thr->Lys"
+},
+{
+"accession": "UNIMOD:662",
+"name": "Thr->Pro"
+},
+{
+"accession": "UNIMOD:663",
+"name": "Thr->Met"
+},
+{
+"accession": "UNIMOD:664",
+"name": "Thr->Xle"
+},
+{
+"accession": "UNIMOD:665",
+"name": "Thr->Arg"
+},
+{
+"accession": "UNIMOD:666",
+"name": "Val->Phe"
+},
+{
+"accession": "UNIMOD:667",
+"name": "Val->Ala"
+},
+{
+"accession": "UNIMOD:668",
+"name": "Val->Glu"
+},
+{
+"accession": "UNIMOD:669",
+"name": "Val->Met"
+},
+{
+"accession": "UNIMOD:670",
+"name": "Val->Asp"
+},
+{
+"accession": "UNIMOD:671",
+"name": "Val->Xle"
+},
+{
+"accession": "UNIMOD:672",
+"name": "Val->Gly"
+},
+{
+"accession": "UNIMOD:673",
+"name": "Trp->Ser"
+},
+{
+"accession": "UNIMOD:674",
+"name": "Trp->Cys"
+},
+{
+"accession": "UNIMOD:675",
+"name": "Trp->Arg"
+},
+{
+"accession": "UNIMOD:676",
+"name": "Trp->Gly"
+},
+{
+"accession": "UNIMOD:677",
+"name": "Trp->Xle"
+},
+{
+"accession": "UNIMOD:678",
+"name": "Tyr->Phe"
+},
+{
+"accession": "UNIMOD:679",
+"name": "Tyr->Ser"
+},
+{
+"accession": "UNIMOD:680",
+"name": "Tyr->Asn"
+},
+{
+"accession": "UNIMOD:681",
+"name": "Tyr->His"
+},
+{
+"accession": "UNIMOD:682",
+"name": "Tyr->Asp"
+},
+{
+"accession": "UNIMOD:683",
+"name": "Tyr->Cys"
+},
+{
+"accession": "UNIMOD:684",
+"name": "BDMAPP"
+},
+{
+"accession": "UNIMOD:685",
+"name": "NA-LNO2"
+},
+{
+"accession": "UNIMOD:686",
+"name": "NA-OA-NO2"
+},
+{
+"accession": "UNIMOD:687",
+"name": "ICPL:2H(4)"
+},
+{
+"accession": "UNIMOD:695",
+"name": "Label:13C(6)15N(1)"
+},
+{
+"accession": "UNIMOD:696",
+"name": "Label:2H(9)13C(6)15N(2)"
+},
+{
+"accession": "UNIMOD:697",
+"name": "NIC"
+},
+{
+"accession": "UNIMOD:698",
+"name": "dNIC"
+},
+{
+"accession": "UNIMOD:720",
+"name": "HNE-Delta:H(2)O"
+},
+{
+"accession": "UNIMOD:721",
+"name": "4-ONE"
+},
+{
+"accession": "UNIMOD:723",
+"name": "O-Dimethylphosphate"
+},
+{
+"accession": "UNIMOD:724",
+"name": "O-Methylphosphate"
+},
+{
+"accession": "UNIMOD:725",
+"name": "Diethylphosphate"
+},
+{
+"accession": "UNIMOD:726",
+"name": "Ethylphosphate"
+},
+{
+"accession": "UNIMOD:727",
+"name": "O-pinacolylmethylphosphonate"
+},
+{
+"accession": "UNIMOD:728",
+"name": "Methylphosphonate"
+},
+{
+"accession": "UNIMOD:729",
+"name": "O-Isopropylmethylphosphonate"
+},
+{
+"accession": "UNIMOD:730",
+"name": "iTRAQ8plex"
+},
+{
+"accession": "UNIMOD:731",
+"name": "iTRAQ8plex:13C(6)15N(2)"
+},
+{
+"accession": "UNIMOD:734",
+"name": "Ethanolamine"
+},
+{
+"accession": "UNIMOD:735",
+"name": "BEMAD_ST"
+},
+{
+"accession": "UNIMOD:736",
+"name": "BEMAD_C"
+},
+{
+"accession": "UNIMOD:737",
+"name": "TMT6plex"
+},
+{
+"accession": "UNIMOD:738",
+"name": "TMT2plex"
+},
+{
+"accession": "UNIMOD:739",
+"name": "TMT"
+},
+{
+"accession": "UNIMOD:740",
+"name": "ExacTagThiol"
+},
+{
+"accession": "UNIMOD:741",
+"name": "ExacTagAmine"
+},
+{
+"accession": "UNIMOD:743",
+"name": "4-ONE+Delta:H(-2)O(-1)"
+},
+{
+"accession": "UNIMOD:744",
+"name": "NO_SMX_SEMD"
+},
+{
+"accession": "UNIMOD:746",
+"name": "NO_SMX_SIMD"
+},
+{
+"accession": "UNIMOD:747",
+"name": "Malonyl"
+},
+{
+"accession": "UNIMOD:748",
+"name": "3sulfo"
+},
+{
+"accession": "UNIMOD:750",
+"name": "trifluoro"
+},
+{
+"accession": "UNIMOD:751",
+"name": "TNBS"
+},
+{
+"accession": "UNIMOD:762",
+"name": "IDEnT"
+},
+{
+"accession": "UNIMOD:763",
+"name": "BEMAD_ST:2H(6)"
+},
+{
+"accession": "UNIMOD:764",
+"name": "BEMAD_C:2H(6)"
+},
+{
+"accession": "UNIMOD:765",
+"name": "Met-loss"
+},
+{
+"accession": "UNIMOD:766",
+"name": "Met-loss+Acetyl"
+},
+{
+"accession": "UNIMOD:767",
+"name": "Menadione-HQ"
+},
+{
+"accession": "UNIMOD:768",
+"name": "Methyl+Acetyl:2H(3)"
+},
+{
+"accession": "UNIMOD:771",
+"name": "lapachenole"
+},
+{
+"accession": "UNIMOD:772",
+"name": "Label:13C(5)"
+},
+{
+"accession": "UNIMOD:773",
+"name": "maleimide"
+},
+{
+"accession": "UNIMOD:774",
+"name": "Biotin-phenacyl"
+},
+{
+"accession": "UNIMOD:775",
+"name": "Carboxymethyl:13C(2)"
+},
+{
+"accession": "UNIMOD:776",
+"name": "NEM:2H(5)"
+},
+{
+"accession": "UNIMOD:792",
+"name": "AEC-MAEC:2H(4)"
+},
+{
+"accession": "UNIMOD:793",
+"name": "Hex(1)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:799",
+"name": "Label:13C(6)+GG"
+},
+{
+"accession": "UNIMOD:800",
+"name": "Biotin:Thermo-21345"
+},
+{
+"accession": "UNIMOD:801",
+"name": "Pentylamine"
+},
+{
+"accession": "UNIMOD:811",
+"name": "Biotin:Thermo-21360"
+},
+{
+"accession": "UNIMOD:821",
+"name": "Cy3b-maleimide"
+},
+{
+"accession": "UNIMOD:822",
+"name": "Gly-loss+Amide"
+},
+{
+"accession": "UNIMOD:824",
+"name": "Xlink:BMOE"
+},
+{
+"accession": "UNIMOD:825",
+"name": "Xlink:DFDNB"
+},
+{
+"accession": "UNIMOD:827",
+"name": "TMPP-Ac"
+},
+{
+"accession": "UNIMOD:830",
+"name": "Dihydroxyimidazolidine"
+},
+{
+"accession": "UNIMOD:834",
+"name": "Label:2H(4)+Acetyl"
+},
+{
+"accession": "UNIMOD:835",
+"name": "Label:13C(6)+Acetyl"
+},
+{
+"accession": "UNIMOD:836",
+"name": "Label:13C(6)15N(2)+Acetyl"
+},
+{
+"accession": "UNIMOD:837",
+"name": "Arg->Npo"
+},
+{
+"accession": "UNIMOD:846",
+"name": "EQIGG"
+},
+{
+"accession": "UNIMOD:848",
+"name": "Arg2PG"
+},
+{
+"accession": "UNIMOD:849",
+"name": "cGMP"
+},
+{
+"accession": "UNIMOD:851",
+"name": "cGMP+RMP-loss"
+},
+{
+"accession": "UNIMOD:853",
+"name": "Label:2H(4)+GG"
+},
+{
+"accession": "UNIMOD:859",
+"name": "MG-H1"
+},
+{
+"accession": "UNIMOD:860",
+"name": "G-H1"
+},
+{
+"accession": "UNIMOD:861",
+"name": "ZGB"
+},
+{
+"accession": "UNIMOD:862",
+"name": "Label:13C(1)2H(3)"
+},
+{
+"accession": "UNIMOD:864",
+"name": "Label:13C(6)15N(2)+GG"
+},
+{
+"accession": "UNIMOD:866",
+"name": "ICPL:13C(6)2H(4)"
+},
+{
+"accession": "UNIMOD:876",
+"name": "QEQTGG"
+},
+{
+"accession": "UNIMOD:877",
+"name": "QQQTGG"
+},
+{
+"accession": "UNIMOD:884",
+"name": "Biotin:Thermo-21325"
+},
+{
+"accession": "UNIMOD:885",
+"name": "Label:13C(1)2H(3)+Oxidation"
+},
+{
+"accession": "UNIMOD:886",
+"name": "HydroxymethylOP"
+},
+{
+"accession": "UNIMOD:887",
+"name": "MDCC"
+},
+{
+"accession": "UNIMOD:888",
+"name": "mTRAQ"
+},
+{
+"accession": "UNIMOD:889",
+"name": "mTRAQ:13C(3)15N(1)"
+},
+{
+"accession": "UNIMOD:890",
+"name": "DyLight-maleimide"
+},
+{
+"accession": "UNIMOD:891",
+"name": "Methyl-PEO12-Maleimide"
+},
+{
+"accession": "UNIMOD:893",
+"name": "CarbamidomethylDTT"
+},
+{
+"accession": "UNIMOD:894",
+"name": "CarboxymethylDTT"
+},
+{
+"accession": "UNIMOD:895",
+"name": "Biotin-PEG-PRA"
+},
+{
+"accession": "UNIMOD:896",
+"name": "Met->Aha"
+},
+{
+"accession": "UNIMOD:897",
+"name": "Label:15N(4)"
+},
+{
+"accession": "UNIMOD:898",
+"name": "pyrophospho"
+},
+{
+"accession": "UNIMOD:899",
+"name": "Met->Hpg"
+},
+{
+"accession": "UNIMOD:901",
+"name": "4AcAllylGal"
+},
+{
+"accession": "UNIMOD:902",
+"name": "DimethylArsino"
+},
+{
+"accession": "UNIMOD:903",
+"name": "Lys->CamCys"
+},
+{
+"accession": "UNIMOD:904",
+"name": "Phe->CamCys"
+},
+{
+"accession": "UNIMOD:905",
+"name": "Leu->MetOx"
+},
+{
+"accession": "UNIMOD:906",
+"name": "Lys->MetOx"
+},
+{
+"accession": "UNIMOD:907",
+"name": "Galactosyl"
+},
+{
+"accession": "UNIMOD:908",
+"name": "Xlink:SMCC[321]"
+},
+{
+"accession": "UNIMOD:910",
+"name": "Bacillosamine"
+},
+{
+"accession": "UNIMOD:911",
+"name": "MTSL"
+},
+{
+"accession": "UNIMOD:912",
+"name": "HNE-BAHAH"
+},
+{
+"accession": "UNIMOD:914",
+"name": "Methylmalonylation"
+},
+{
+"accession": "UNIMOD:923",
+"name": "Label:13C(4)15N(2)+GG"
+},
+{
+"accession": "UNIMOD:926",
+"name": "ethylamino"
+},
+{
+"accession": "UNIMOD:928",
+"name": "MercaptoEthanol"
+},
+{
+"accession": "UNIMOD:931",
+"name": "Ethyl+Deamidated"
+},
+{
+"accession": "UNIMOD:932",
+"name": "VFQQQTGG"
+},
+{
+"accession": "UNIMOD:933",
+"name": "VIEVYQEQTGG"
+},
+{
+"accession": "UNIMOD:934",
+"name": "AMTzHexNAc2"
+},
+{
+"accession": "UNIMOD:935",
+"name": "Atto495Maleimide"
+},
+{
+"accession": "UNIMOD:936",
+"name": "Chlorination"
+},
+{
+"accession": "UNIMOD:937",
+"name": "dichlorination"
+},
+{
+"accession": "UNIMOD:938",
+"name": "AROD"
+},
+{
+"accession": "UNIMOD:939",
+"name": "Cys->methylaminoAla"
+},
+{
+"accession": "UNIMOD:940",
+"name": "Cys->ethylaminoAla"
+},
+{
+"accession": "UNIMOD:941",
+"name": "DNPS"
+},
+{
+"accession": "UNIMOD:942",
+"name": "SulfoGMBS"
+},
+{
+"accession": "UNIMOD:943",
+"name": "DimethylamineGMBS"
+},
+{
+"accession": "UNIMOD:944",
+"name": "Label:15N(2)2H(9)"
+},
+{
+"accession": "UNIMOD:946",
+"name": "LG-anhydrolactam"
+},
+{
+"accession": "UNIMOD:947",
+"name": "LG-pyrrole"
+},
+{
+"accession": "UNIMOD:948",
+"name": "LG-anhyropyrrole"
+},
+{
+"accession": "UNIMOD:949",
+"name": "3-deoxyglucosone"
+},
+{
+"accession": "UNIMOD:950",
+"name": "Cation:Li"
+},
+{
+"accession": "UNIMOD:951",
+"name": "Cation:Ca[II]"
+},
+{
+"accession": "UNIMOD:952",
+"name": "Cation:Fe[II]"
+},
+{
+"accession": "UNIMOD:953",
+"name": "Cation:Ni[II]"
+},
+{
+"accession": "UNIMOD:954",
+"name": "Cation:Zn[II]"
+},
+{
+"accession": "UNIMOD:955",
+"name": "Cation:Ag"
+},
+{
+"accession": "UNIMOD:956",
+"name": "Cation:Mg[II]"
+},
+{
+"accession": "UNIMOD:957",
+"name": "2-succinyl"
+},
+{
+"accession": "UNIMOD:958",
+"name": "Propargylamine"
+},
+{
+"accession": "UNIMOD:959",
+"name": "Phosphopropargyl"
+},
+{
+"accession": "UNIMOD:960",
+"name": "SUMO2135"
+},
+{
+"accession": "UNIMOD:961",
+"name": "SUMO3549"
+},
+{
+"accession": "UNIMOD:967",
+"name": "thioacylPA"
+},
+{
+"accession": "UNIMOD:971",
+"name": "maleimide3"
+},
+{
+"accession": "UNIMOD:972",
+"name": "maleimide5"
+},
+{
+"accession": "UNIMOD:973",
+"name": "Puromycin"
+},
+{
+"accession": "UNIMOD:977",
+"name": "Carbofuran"
+},
+{
+"accession": "UNIMOD:978",
+"name": "BITC"
+},
+{
+"accession": "UNIMOD:979",
+"name": "PEITC"
+},
+{
+"accession": "UNIMOD:981",
+"name": "glucosone"
+},
+{
+"accession": "UNIMOD:984",
+"name": "cysTMT"
+},
+{
+"accession": "UNIMOD:985",
+"name": "cysTMT6plex"
+},
+{
+"accession": "UNIMOD:986",
+"name": "Label:13C(6)+Dimethyl"
+},
+{
+"accession": "UNIMOD:987",
+"name": "Label:13C(6)15N(2)+Dimethyl"
+},
+{
+"accession": "UNIMOD:989",
+"name": "Ammonium"
+},
+{
+"accession": "UNIMOD:991",
+"name": "ISD_z+2_ion"
+},
+{
+"accession": "UNIMOD:993",
+"name": "Biotin:Sigma-B1267"
+},
+{
+"accession": "UNIMOD:994",
+"name": "Label:15N(1)"
+},
+{
+"accession": "UNIMOD:995",
+"name": "Label:15N(2)"
+},
+{
+"accession": "UNIMOD:996",
+"name": "Label:15N(3)"
+},
+{
+"accession": "UNIMOD:997",
+"name": "sulfo+amino"
+},
+{
+"accession": "UNIMOD:1000",
+"name": "AHA-Alkyne"
+},
+{
+"accession": "UNIMOD:1001",
+"name": "AHA-Alkyne-KDDDD"
+},
+{
+"accession": "UNIMOD:1002",
+"name": "EGCG1"
+},
+{
+"accession": "UNIMOD:1003",
+"name": "EGCG2"
+},
+{
+"accession": "UNIMOD:1004",
+"name": "Label:13C(6)15N(4)+Methyl"
+},
+{
+"accession": "UNIMOD:1005",
+"name": "Label:13C(6)15N(4)+Dimethyl"
+},
+{
+"accession": "UNIMOD:1006",
+"name": "Label:13C(6)15N(4)+Methyl:2H(3)13C(1)"
+},
+{
+"accession": "UNIMOD:1007",
+"name": "Label:13C(6)15N(4)+Dimethyl:2H(6)13C(2)"
+},
+{
+"accession": "UNIMOD:1008",
+"name": "Cys->CamSec"
+},
+{
+"accession": "UNIMOD:1009",
+"name": "Thiazolidine"
+},
+{
+"accession": "UNIMOD:1010",
+"name": "DEDGFLYMVYASQETFG"
+},
+{
+"accession": "UNIMOD:1012",
+"name": "Biotin:Invitrogen-M1602"
+},
+{
+"accession": "UNIMOD:1014",
+"name": "glycidamide"
+},
+{
+"accession": "UNIMOD:1015",
+"name": "Ahx2+Hsl"
+},
+{
+"accession": "UNIMOD:1017",
+"name": "DMPO"
+},
+{
+"accession": "UNIMOD:1018",
+"name": "ICDID"
+},
+{
+"accession": "UNIMOD:1019",
+"name": "ICDID:2H(6)"
+},
+{
+"accession": "UNIMOD:1020",
+"name": "Xlink:DSS[156]"
+},
+{
+"accession": "UNIMOD:1021",
+"name": "Xlink:EGS[244]"
+},
+{
+"accession": "UNIMOD:1022",
+"name": "Xlink:DST[132]"
+},
+{
+"accession": "UNIMOD:1023",
+"name": "Xlink:DTSSP[192]"
+},
+{
+"accession": "UNIMOD:1024",
+"name": "Xlink:SMCC[237]"
+},
+{
+"accession": "UNIMOD:1027",
+"name": "Xlink:DMP[140]"
+},
+{
+"accession": "UNIMOD:1028",
+"name": "Xlink:EGS[115]"
+},
+{
+"accession": "UNIMOD:1031",
+"name": "Biotin:Thermo-88310"
+},
+{
+"accession": "UNIMOD:1032",
+"name": "2-nitrobenzyl"
+},
+{
+"accession": "UNIMOD:1033",
+"name": "Cys->SecNEM"
+},
+{
+"accession": "UNIMOD:1034",
+"name": "Cys->SecNEM:2H(5)"
+},
+{
+"accession": "UNIMOD:1035",
+"name": "Thiadiazole"
+},
+{
+"accession": "UNIMOD:1036",
+"name": "Withaferin"
+},
+{
+"accession": "UNIMOD:1037",
+"name": "Biotin:Thermo-88317"
+},
+{
+"accession": "UNIMOD:1038",
+"name": "TAMRA-FP"
+},
+{
+"accession": "UNIMOD:1039",
+"name": "Biotin:Thermo-21901+H2O"
+},
+{
+"accession": "UNIMOD:1041",
+"name": "Deoxyhypusine"
+},
+{
+"accession": "UNIMOD:1042",
+"name": "Acetyldeoxyhypusine"
+},
+{
+"accession": "UNIMOD:1043",
+"name": "Acetylhypusine"
+},
+{
+"accession": "UNIMOD:1044",
+"name": "Ala->Cys"
+},
+{
+"accession": "UNIMOD:1045",
+"name": "Ala->Phe"
+},
+{
+"accession": "UNIMOD:1046",
+"name": "Ala->His"
+},
+{
+"accession": "UNIMOD:1047",
+"name": "Ala->Xle"
+},
+{
+"accession": "UNIMOD:1048",
+"name": "Ala->Lys"
+},
+{
+"accession": "UNIMOD:1049",
+"name": "Ala->Met"
+},
+{
+"accession": "UNIMOD:1050",
+"name": "Ala->Asn"
+},
+{
+"accession": "UNIMOD:1051",
+"name": "Ala->Gln"
+},
+{
+"accession": "UNIMOD:1052",
+"name": "Ala->Arg"
+},
+{
+"accession": "UNIMOD:1053",
+"name": "Ala->Trp"
+},
+{
+"accession": "UNIMOD:1054",
+"name": "Ala->Tyr"
+},
+{
+"accession": "UNIMOD:1055",
+"name": "Cys->Ala"
+},
+{
+"accession": "UNIMOD:1056",
+"name": "Cys->Asp"
+},
+{
+"accession": "UNIMOD:1057",
+"name": "Cys->Glu"
+},
+{
+"accession": "UNIMOD:1058",
+"name": "Cys->His"
+},
+{
+"accession": "UNIMOD:1059",
+"name": "Cys->Xle"
+},
+{
+"accession": "UNIMOD:1060",
+"name": "Cys->Lys"
+},
+{
+"accession": "UNIMOD:1061",
+"name": "Cys->Met"
+},
+{
+"accession": "UNIMOD:1062",
+"name": "Cys->Asn"
+},
+{
+"accession": "UNIMOD:1063",
+"name": "Cys->Pro"
+},
+{
+"accession": "UNIMOD:1064",
+"name": "Cys->Gln"
+},
+{
+"accession": "UNIMOD:1065",
+"name": "Cys->Thr"
+},
+{
+"accession": "UNIMOD:1066",
+"name": "Cys->Val"
+},
+{
+"accession": "UNIMOD:1067",
+"name": "Asp->Cys"
+},
+{
+"accession": "UNIMOD:1068",
+"name": "Asp->Phe"
+},
+{
+"accession": "UNIMOD:1069",
+"name": "Asp->Xle"
+},
+{
+"accession": "UNIMOD:1070",
+"name": "Asp->Lys"
+},
+{
+"accession": "UNIMOD:1071",
+"name": "Asp->Met"
+},
+{
+"accession": "UNIMOD:1072",
+"name": "Asp->Pro"
+},
+{
+"accession": "UNIMOD:1073",
+"name": "Asp->Gln"
+},
+{
+"accession": "UNIMOD:1074",
+"name": "Asp->Arg"
+},
+{
+"accession": "UNIMOD:1075",
+"name": "Asp->Ser"
+},
+{
+"accession": "UNIMOD:1076",
+"name": "Asp->Thr"
+},
+{
+"accession": "UNIMOD:1077",
+"name": "Asp->Trp"
+},
+{
+"accession": "UNIMOD:1078",
+"name": "Glu->Cys"
+},
+{
+"accession": "UNIMOD:1079",
+"name": "Glu->Phe"
+},
+{
+"accession": "UNIMOD:1080",
+"name": "Glu->His"
+},
+{
+"accession": "UNIMOD:1081",
+"name": "Glu->Xle"
+},
+{
+"accession": "UNIMOD:1082",
+"name": "Glu->Met"
+},
+{
+"accession": "UNIMOD:1083",
+"name": "Glu->Asn"
+},
+{
+"accession": "UNIMOD:1084",
+"name": "Glu->Pro"
+},
+{
+"accession": "UNIMOD:1085",
+"name": "Glu->Arg"
+},
+{
+"accession": "UNIMOD:1086",
+"name": "Glu->Ser"
+},
+{
+"accession": "UNIMOD:1087",
+"name": "Glu->Thr"
+},
+{
+"accession": "UNIMOD:1088",
+"name": "Glu->Trp"
+},
+{
+"accession": "UNIMOD:1089",
+"name": "Glu->Tyr"
+},
+{
+"accession": "UNIMOD:1090",
+"name": "Phe->Ala"
+},
+{
+"accession": "UNIMOD:1091",
+"name": "Phe->Asp"
+},
+{
+"accession": "UNIMOD:1092",
+"name": "Phe->Glu"
+},
+{
+"accession": "UNIMOD:1093",
+"name": "Phe->Gly"
+},
+{
+"accession": "UNIMOD:1094",
+"name": "Phe->His"
+},
+{
+"accession": "UNIMOD:1095",
+"name": "Phe->Lys"
+},
+{
+"accession": "UNIMOD:1096",
+"name": "Phe->Met"
+},
+{
+"accession": "UNIMOD:1097",
+"name": "Phe->Asn"
+},
+{
+"accession": "UNIMOD:1098",
+"name": "Phe->Pro"
+},
+{
+"accession": "UNIMOD:1099",
+"name": "Phe->Gln"
+},
+{
+"accession": "UNIMOD:1100",
+"name": "Phe->Arg"
+},
+{
+"accession": "UNIMOD:1101",
+"name": "Phe->Thr"
+},
+{
+"accession": "UNIMOD:1102",
+"name": "Phe->Trp"
+},
+{
+"accession": "UNIMOD:1103",
+"name": "Gly->Phe"
+},
+{
+"accession": "UNIMOD:1104",
+"name": "Gly->His"
+},
+{
+"accession": "UNIMOD:1105",
+"name": "Gly->Xle"
+},
+{
+"accession": "UNIMOD:1106",
+"name": "Gly->Lys"
+},
+{
+"accession": "UNIMOD:1107",
+"name": "Gly->Met"
+},
+{
+"accession": "UNIMOD:1108",
+"name": "Gly->Asn"
+},
+{
+"accession": "UNIMOD:1109",
+"name": "Gly->Pro"
+},
+{
+"accession": "UNIMOD:1110",
+"name": "Gly->Gln"
+},
+{
+"accession": "UNIMOD:1111",
+"name": "Gly->Thr"
+},
+{
+"accession": "UNIMOD:1112",
+"name": "Gly->Tyr"
+},
+{
+"accession": "UNIMOD:1113",
+"name": "His->Ala"
+},
+{
+"accession": "UNIMOD:1114",
+"name": "His->Cys"
+},
+{
+"accession": "UNIMOD:1115",
+"name": "His->Glu"
+},
+{
+"accession": "UNIMOD:1116",
+"name": "His->Phe"
+},
+{
+"accession": "UNIMOD:1117",
+"name": "His->Gly"
+},
+{
+"accession": "UNIMOD:1119",
+"name": "His->Lys"
+},
+{
+"accession": "UNIMOD:1120",
+"name": "His->Met"
+},
+{
+"accession": "UNIMOD:1121",
+"name": "His->Ser"
+},
+{
+"accession": "UNIMOD:1122",
+"name": "His->Thr"
+},
+{
+"accession": "UNIMOD:1123",
+"name": "His->Val"
+},
+{
+"accession": "UNIMOD:1124",
+"name": "His->Trp"
+},
+{
+"accession": "UNIMOD:1125",
+"name": "Xle->Ala"
+},
+{
+"accession": "UNIMOD:1126",
+"name": "Xle->Cys"
+},
+{
+"accession": "UNIMOD:1127",
+"name": "Xle->Asp"
+},
+{
+"accession": "UNIMOD:1128",
+"name": "Xle->Glu"
+},
+{
+"accession": "UNIMOD:1129",
+"name": "Xle->Gly"
+},
+{
+"accession": "UNIMOD:1130",
+"name": "Xle->Tyr"
+},
+{
+"accession": "UNIMOD:1131",
+"name": "Lys->Ala"
+},
+{
+"accession": "UNIMOD:1132",
+"name": "Lys->Cys"
+},
+{
+"accession": "UNIMOD:1133",
+"name": "Lys->Asp"
+},
+{
+"accession": "UNIMOD:1134",
+"name": "Lys->Phe"
+},
+{
+"accession": "UNIMOD:1135",
+"name": "Lys->Gly"
+},
+{
+"accession": "UNIMOD:1136",
+"name": "Lys->His"
+},
+{
+"accession": "UNIMOD:1137",
+"name": "Lys->Pro"
+},
+{
+"accession": "UNIMOD:1138",
+"name": "Lys->Ser"
+},
+{
+"accession": "UNIMOD:1139",
+"name": "Lys->Val"
+},
+{
+"accession": "UNIMOD:1140",
+"name": "Lys->Trp"
+},
+{
+"accession": "UNIMOD:1141",
+"name": "Lys->Tyr"
+},
+{
+"accession": "UNIMOD:1142",
+"name": "Met->Ala"
+},
+{
+"accession": "UNIMOD:1143",
+"name": "Met->Cys"
+},
+{
+"accession": "UNIMOD:1144",
+"name": "Met->Asp"
+},
+{
+"accession": "UNIMOD:1145",
+"name": "Met->Glu"
+},
+{
+"accession": "UNIMOD:1146",
+"name": "Met->Phe"
+},
+{
+"accession": "UNIMOD:1147",
+"name": "Met->Gly"
+},
+{
+"accession": "UNIMOD:1148",
+"name": "Met->His"
+},
+{
+"accession": "UNIMOD:1149",
+"name": "Met->Asn"
+},
+{
+"accession": "UNIMOD:1150",
+"name": "Met->Pro"
+},
+{
+"accession": "UNIMOD:1151",
+"name": "Met->Gln"
+},
+{
+"accession": "UNIMOD:1152",
+"name": "Met->Ser"
+},
+{
+"accession": "UNIMOD:1153",
+"name": "Met->Trp"
+},
+{
+"accession": "UNIMOD:1154",
+"name": "Met->Tyr"
+},
+{
+"accession": "UNIMOD:1155",
+"name": "Asn->Ala"
+},
+{
+"accession": "UNIMOD:1156",
+"name": "Asn->Cys"
+},
+{
+"accession": "UNIMOD:1157",
+"name": "Asn->Glu"
+},
+{
+"accession": "UNIMOD:1158",
+"name": "Asn->Phe"
+},
+{
+"accession": "UNIMOD:1159",
+"name": "Asn->Gly"
+},
+{
+"accession": "UNIMOD:1160",
+"name": "Asn->Met"
+},
+{
+"accession": "UNIMOD:1161",
+"name": "Asn->Pro"
+},
+{
+"accession": "UNIMOD:1162",
+"name": "Asn->Gln"
+},
+{
+"accession": "UNIMOD:1163",
+"name": "Asn->Arg"
+},
+{
+"accession": "UNIMOD:1164",
+"name": "Asn->Val"
+},
+{
+"accession": "UNIMOD:1165",
+"name": "Asn->Trp"
+},
+{
+"accession": "UNIMOD:1166",
+"name": "Pro->Cys"
+},
+{
+"accession": "UNIMOD:1167",
+"name": "Pro->Asp"
+},
+{
+"accession": "UNIMOD:1168",
+"name": "Pro->Glu"
+},
+{
+"accession": "UNIMOD:1169",
+"name": "Pro->Phe"
+},
+{
+"accession": "UNIMOD:1170",
+"name": "Pro->Gly"
+},
+{
+"accession": "UNIMOD:1171",
+"name": "Pro->Lys"
+},
+{
+"accession": "UNIMOD:1172",
+"name": "Pro->Met"
+},
+{
+"accession": "UNIMOD:1173",
+"name": "Pro->Asn"
+},
+{
+"accession": "UNIMOD:1174",
+"name": "Pro->Val"
+},
+{
+"accession": "UNIMOD:1175",
+"name": "Pro->Trp"
+},
+{
+"accession": "UNIMOD:1176",
+"name": "Pro->Tyr"
+},
+{
+"accession": "UNIMOD:1177",
+"name": "Gln->Ala"
+},
+{
+"accession": "UNIMOD:1178",
+"name": "Gln->Cys"
+},
+{
+"accession": "UNIMOD:1179",
+"name": "Gln->Asp"
+},
+{
+"accession": "UNIMOD:1180",
+"name": "Gln->Phe"
+},
+{
+"accession": "UNIMOD:1181",
+"name": "Gln->Gly"
+},
+{
+"accession": "UNIMOD:1182",
+"name": "Gln->Met"
+},
+{
+"accession": "UNIMOD:1183",
+"name": "Gln->Asn"
+},
+{
+"accession": "UNIMOD:1184",
+"name": "Gln->Ser"
+},
+{
+"accession": "UNIMOD:1185",
+"name": "Gln->Thr"
+},
+{
+"accession": "UNIMOD:1186",
+"name": "Gln->Val"
+},
+{
+"accession": "UNIMOD:1187",
+"name": "Gln->Trp"
+},
+{
+"accession": "UNIMOD:1188",
+"name": "Gln->Tyr"
+},
+{
+"accession": "UNIMOD:1189",
+"name": "Arg->Ala"
+},
+{
+"accession": "UNIMOD:1190",
+"name": "Arg->Asp"
+},
+{
+"accession": "UNIMOD:1191",
+"name": "Arg->Glu"
+},
+{
+"accession": "UNIMOD:1192",
+"name": "Arg->Asn"
+},
+{
+"accession": "UNIMOD:1193",
+"name": "Arg->Val"
+},
+{
+"accession": "UNIMOD:1194",
+"name": "Arg->Tyr"
+},
+{
+"accession": "UNIMOD:1195",
+"name": "Arg->Phe"
+},
+{
+"accession": "UNIMOD:1196",
+"name": "Ser->Asp"
+},
+{
+"accession": "UNIMOD:1197",
+"name": "Ser->Glu"
+},
+{
+"accession": "UNIMOD:1198",
+"name": "Ser->His"
+},
+{
+"accession": "UNIMOD:1199",
+"name": "Ser->Lys"
+},
+{
+"accession": "UNIMOD:1200",
+"name": "Ser->Met"
+},
+{
+"accession": "UNIMOD:1201",
+"name": "Ser->Gln"
+},
+{
+"accession": "UNIMOD:1202",
+"name": "Ser->Val"
+},
+{
+"accession": "UNIMOD:1203",
+"name": "Thr->Cys"
+},
+{
+"accession": "UNIMOD:1204",
+"name": "Thr->Asp"
+},
+{
+"accession": "UNIMOD:1205",
+"name": "Thr->Glu"
+},
+{
+"accession": "UNIMOD:1206",
+"name": "Thr->Phe"
+},
+{
+"accession": "UNIMOD:1207",
+"name": "Thr->Gly"
+},
+{
+"accession": "UNIMOD:1208",
+"name": "Thr->His"
+},
+{
+"accession": "UNIMOD:1209",
+"name": "Thr->Gln"
+},
+{
+"accession": "UNIMOD:1210",
+"name": "Thr->Val"
+},
+{
+"accession": "UNIMOD:1211",
+"name": "Thr->Trp"
+},
+{
+"accession": "UNIMOD:1212",
+"name": "Thr->Tyr"
+},
+{
+"accession": "UNIMOD:1213",
+"name": "Val->Cys"
+},
+{
+"accession": "UNIMOD:1214",
+"name": "Val->His"
+},
+{
+"accession": "UNIMOD:1215",
+"name": "Val->Lys"
+},
+{
+"accession": "UNIMOD:1216",
+"name": "Val->Asn"
+},
+{
+"accession": "UNIMOD:1217",
+"name": "Val->Pro"
+},
+{
+"accession": "UNIMOD:1218",
+"name": "Val->Gln"
+},
+{
+"accession": "UNIMOD:1219",
+"name": "Val->Arg"
+},
+{
+"accession": "UNIMOD:1220",
+"name": "Val->Ser"
+},
+{
+"accession": "UNIMOD:1221",
+"name": "Val->Thr"
+},
+{
+"accession": "UNIMOD:1222",
+"name": "Val->Trp"
+},
+{
+"accession": "UNIMOD:1223",
+"name": "Val->Tyr"
+},
+{
+"accession": "UNIMOD:1224",
+"name": "Trp->Ala"
+},
+{
+"accession": "UNIMOD:1225",
+"name": "Trp->Asp"
+},
+{
+"accession": "UNIMOD:1226",
+"name": "Trp->Glu"
+},
+{
+"accession": "UNIMOD:1227",
+"name": "Trp->Phe"
+},
+{
+"accession": "UNIMOD:1228",
+"name": "Trp->His"
+},
+{
+"accession": "UNIMOD:1229",
+"name": "Trp->Lys"
+},
+{
+"accession": "UNIMOD:1230",
+"name": "Trp->Met"
+},
+{
+"accession": "UNIMOD:1231",
+"name": "Trp->Asn"
+},
+{
+"accession": "UNIMOD:1232",
+"name": "Trp->Pro"
+},
+{
+"accession": "UNIMOD:1233",
+"name": "Trp->Gln"
+},
+{
+"accession": "UNIMOD:1234",
+"name": "Trp->Thr"
+},
+{
+"accession": "UNIMOD:1235",
+"name": "Trp->Val"
+},
+{
+"accession": "UNIMOD:1236",
+"name": "Trp->Tyr"
+},
+{
+"accession": "UNIMOD:1237",
+"name": "Tyr->Ala"
+},
+{
+"accession": "UNIMOD:1238",
+"name": "Tyr->Glu"
+},
+{
+"accession": "UNIMOD:1239",
+"name": "Tyr->Gly"
+},
+{
+"accession": "UNIMOD:1240",
+"name": "Tyr->Lys"
+},
+{
+"accession": "UNIMOD:1241",
+"name": "Tyr->Met"
+},
+{
+"accession": "UNIMOD:1242",
+"name": "Tyr->Pro"
+},
+{
+"accession": "UNIMOD:1243",
+"name": "Tyr->Gln"
+},
+{
+"accession": "UNIMOD:1244",
+"name": "Tyr->Arg"
+},
+{
+"accession": "UNIMOD:1245",
+"name": "Tyr->Thr"
+},
+{
+"accession": "UNIMOD:1246",
+"name": "Tyr->Val"
+},
+{
+"accession": "UNIMOD:1247",
+"name": "Tyr->Trp"
+},
+{
+"accession": "UNIMOD:1248",
+"name": "Tyr->Xle"
+},
+{
+"accession": "UNIMOD:1249",
+"name": "AHA-SS"
+},
+{
+"accession": "UNIMOD:1250",
+"name": "AHA-SS_CAM"
+},
+{
+"accession": "UNIMOD:1251",
+"name": "Biotin:Thermo-33033"
+},
+{
+"accession": "UNIMOD:1252",
+"name": "Biotin:Thermo-33033-H"
+},
+{
+"accession": "UNIMOD:1253",
+"name": "2-monomethylsuccinyl"
+},
+{
+"accession": "UNIMOD:1254",
+"name": "Saligenin"
+},
+{
+"accession": "UNIMOD:1255",
+"name": "Cresylphosphate"
+},
+{
+"accession": "UNIMOD:1256",
+"name": "CresylSaligeninPhosphate"
+},
+{
+"accession": "UNIMOD:1257",
+"name": "Ub-Br2"
+},
+{
+"accession": "UNIMOD:1258",
+"name": "Ub-VME"
+},
+{
+"accession": "UNIMOD:1261",
+"name": "Ub-fluorescein"
+},
+{
+"accession": "UNIMOD:1262",
+"name": "2-dimethylsuccinyl"
+},
+{
+"accession": "UNIMOD:1263",
+"name": "Gly"
+},
+{
+"accession": "UNIMOD:1264",
+"name": "pupylation"
+},
+{
+"accession": "UNIMOD:1266",
+"name": "Label:13C(4)"
+},
+{
+"accession": "UNIMOD:1267",
+"name": "Label:13C(4)+Oxidation"
+},
+{
+"accession": "UNIMOD:1270",
+"name": "HCysThiolactone"
+},
+{
+"accession": "UNIMOD:1271",
+"name": "HCysteinyl"
+},
+{
+"accession": "UNIMOD:1276",
+"name": "UgiJoullie"
+},
+{
+"accession": "UNIMOD:1277",
+"name": "Dipyridyl"
+},
+{
+"accession": "UNIMOD:1278",
+"name": "Furan"
+},
+{
+"accession": "UNIMOD:1279",
+"name": "Difuran"
+},
+{
+"accession": "UNIMOD:1281",
+"name": "BMP-piperidinol"
+},
+{
+"accession": "UNIMOD:1282",
+"name": "UgiJoullieProGly"
+},
+{
+"accession": "UNIMOD:1283",
+"name": "UgiJoullieProGlyProGly"
+},
+{
+"accession": "UNIMOD:1286",
+"name": "IMEHex(2)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1287",
+"name": "Arg-loss"
+},
+{
+"accession": "UNIMOD:1288",
+"name": "Arg"
+},
+{
+"accession": "UNIMOD:1289",
+"name": "Butyryl"
+},
+{
+"accession": "UNIMOD:1290",
+"name": "Dicarbamidomethyl"
+},
+{
+"accession": "UNIMOD:1291",
+"name": "Dimethyl:2H(6)"
+},
+{
+"accession": "UNIMOD:1292",
+"name": "GGQ"
+},
+{
+"accession": "UNIMOD:1293",
+"name": "QTGG"
+},
+{
+"accession": "UNIMOD:1296",
+"name": "Label:13C(3)"
+},
+{
+"accession": "UNIMOD:1297",
+"name": "Label:13C(3)15N(1)"
+},
+{
+"accession": "UNIMOD:1298",
+"name": "Label:13C(4)15N(1)"
+},
+{
+"accession": "UNIMOD:1299",
+"name": "Label:2H(10)"
+},
+{
+"accession": "UNIMOD:1300",
+"name": "Label:2H(4)13C(1)"
+},
+{
+"accession": "UNIMOD:1301",
+"name": "Lys"
+},
+{
+"accession": "UNIMOD:1302",
+"name": "mTRAQ:13C(6)15N(2)"
+},
+{
+"accession": "UNIMOD:1303",
+"name": "NeuAc"
+},
+{
+"accession": "UNIMOD:1304",
+"name": "NeuGc"
+},
+{
+"accession": "UNIMOD:1305",
+"name": "Propyl"
+},
+{
+"accession": "UNIMOD:1306",
+"name": "Propyl:2H(6)"
+},
+{
+"accession": "UNIMOD:1310",
+"name": "Propiophenone"
+},
+{
+"accession": "UNIMOD:1312",
+"name": "Delta:H(6)C(3)O(1)"
+},
+{
+"accession": "UNIMOD:1313",
+"name": "Delta:H(8)C(6)O(1)"
+},
+{
+"accession": "UNIMOD:1314",
+"name": "biotinAcrolein298"
+},
+{
+"accession": "UNIMOD:1315",
+"name": "MM-diphenylpentanone"
+},
+{
+"accession": "UNIMOD:1317",
+"name": "EHD-diphenylpentanone"
+},
+{
+"accession": "UNIMOD:1320",
+"name": "Biotin:Thermo-21901+2H2O"
+},
+{
+"accession": "UNIMOD:1321",
+"name": "DiLeu4plex115"
+},
+{
+"accession": "UNIMOD:1322",
+"name": "DiLeu4plex"
+},
+{
+"accession": "UNIMOD:1323",
+"name": "DiLeu4plex117"
+},
+{
+"accession": "UNIMOD:1324",
+"name": "DiLeu4plex118"
+},
+{
+"accession": "UNIMOD:1326",
+"name": "NEMsulfur"
+},
+{
+"accession": "UNIMOD:1327",
+"name": "SulfurDioxide"
+},
+{
+"accession": "UNIMOD:1328",
+"name": "NEMsulfurWater"
+},
+{
+"accession": "UNIMOD:1330",
+"name": "bisANS-sulfonates"
+},
+{
+"accession": "UNIMOD:1331",
+"name": "DNCB_hapten"
+},
+{
+"accession": "UNIMOD:1340",
+"name": "Biotin:Thermo-21911"
+},
+{
+"accession": "UNIMOD:1341",
+"name": "iodoTMT"
+},
+{
+"accession": "UNIMOD:1342",
+"name": "iodoTMT6plex"
+},
+{
+"accession": "UNIMOD:1344",
+"name": "Phosphogluconoylation"
+},
+{
+"accession": "UNIMOD:1345",
+"name": "PS_Hapten"
+},
+{
+"accession": "UNIMOD:1348",
+"name": "Cy3-maleimide"
+},
+{
+"accession": "UNIMOD:1349",
+"name": "benzylguanidine"
+},
+{
+"accession": "UNIMOD:1350",
+"name": "CarboxymethylDMAP"
+},
+{
+"accession": "UNIMOD:1355",
+"name": "azole"
+},
+{
+"accession": "UNIMOD:1356",
+"name": "phosphoRibosyl"
+},
+{
+"accession": "UNIMOD:1358",
+"name": "NEM:2H(5)+H2O"
+},
+{
+"accession": "UNIMOD:1363",
+"name": "Crotonyl"
+},
+{
+"accession": "UNIMOD:1364",
+"name": "O-Et-N-diMePhospho"
+},
+{
+"accession": "UNIMOD:1365",
+"name": "N-dimethylphosphate"
+},
+{
+"accession": "UNIMOD:1367",
+"name": "dHex(1)Hex(1)"
+},
+{
+"accession": "UNIMOD:1368",
+"name": "Methyl:2H(3)+Acetyl:2H(3)"
+},
+{
+"accession": "UNIMOD:1370",
+"name": "Label:2H(3)+Oxidation"
+},
+{
+"accession": "UNIMOD:1371",
+"name": "Trimethyl:2H(9)"
+},
+{
+"accession": "UNIMOD:1372",
+"name": "Acetyl:13C(2)"
+},
+{
+"accession": "UNIMOD:1375",
+"name": "dHex(1)Hex(2)"
+},
+{
+"accession": "UNIMOD:1376",
+"name": "dHex(1)Hex(3)"
+},
+{
+"accession": "UNIMOD:1377",
+"name": "dHex(1)Hex(4)"
+},
+{
+"accession": "UNIMOD:1378",
+"name": "dHex(1)Hex(5)"
+},
+{
+"accession": "UNIMOD:1379",
+"name": "dHex(1)Hex(6)"
+},
+{
+"accession": "UNIMOD:1380",
+"name": "methylsulfonylethyl"
+},
+{
+"accession": "UNIMOD:1381",
+"name": "ethylsulfonylethyl"
+},
+{
+"accession": "UNIMOD:1382",
+"name": "phenylsulfonylethyl"
+},
+{
+"accession": "UNIMOD:1383",
+"name": "PyridoxalPhosphateH2"
+},
+{
+"accession": "UNIMOD:1384",
+"name": "Homocysteic_acid"
+},
+{
+"accession": "UNIMOD:1385",
+"name": "Hydroxamic_acid"
+},
+{
+"accession": "UNIMOD:1387",
+"name": "3-phosphoglyceryl"
+},
+{
+"accession": "UNIMOD:1388",
+"name": "HN2_mustard"
+},
+{
+"accession": "UNIMOD:1389",
+"name": "HN3_mustard"
+},
+{
+"accession": "UNIMOD:1390",
+"name": "Oxidation+NEM"
+},
+{
+"accession": "UNIMOD:1391",
+"name": "NHS-fluorescein"
+},
+{
+"accession": "UNIMOD:1392",
+"name": "DiART6plex"
+},
+{
+"accession": "UNIMOD:1393",
+"name": "DiART6plex115"
+},
+{
+"accession": "UNIMOD:1394",
+"name": "DiART6plex116/119"
+},
+{
+"accession": "UNIMOD:1395",
+"name": "DiART6plex117"
+},
+{
+"accession": "UNIMOD:1396",
+"name": "DiART6plex118"
+},
+{
+"accession": "UNIMOD:1397",
+"name": "Iodoacetanilide"
+},
+{
+"accession": "UNIMOD:1398",
+"name": "Iodoacetanilide:13C(6)"
+},
+{
+"accession": "UNIMOD:1399",
+"name": "Dap-DSP"
+},
+{
+"accession": "UNIMOD:1400",
+"name": "MurNAc"
+},
+{
+"accession": "UNIMOD:1402",
+"name": "Label:2H(7)15N(4)"
+},
+{
+"accession": "UNIMOD:1403",
+"name": "Label:2H(6)15N(1)"
+},
+{
+"accession": "UNIMOD:1405",
+"name": "EEEDVIEVYQEQTGG"
+},
+{
+"accession": "UNIMOD:1406",
+"name": "EDEDTIDVFQQQTGG"
+},
+{
+"accession": "UNIMOD:1408",
+"name": "Hex(5)HexNAc(4)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1409",
+"name": "Hex(5)HexNAc(4)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1410",
+"name": "dHex(1)Hex(5)HexNAc(4)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1411",
+"name": "dHex(1)Hex(5)HexNAc(4)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1412",
+"name": "s-GlcNAc"
+},
+{
+"accession": "UNIMOD:1413",
+"name": "PhosphoHex(2)"
+},
+{
+"accession": "UNIMOD:1414",
+"name": "Trimethyl:13C(3)2H(9)"
+},
+{
+"accession": "UNIMOD:1419",
+"name": "15N-oxobutanoic"
+},
+{
+"accession": "UNIMOD:1420",
+"name": "spermine"
+},
+{
+"accession": "UNIMOD:1421",
+"name": "spermidine"
+},
+{
+"accession": "UNIMOD:1423",
+"name": "Biotin:Thermo-21330"
+},
+{
+"accession": "UNIMOD:1425",
+"name": "Pentose"
+},
+{
+"accession": "UNIMOD:1426",
+"name": "Hex(1)Pent(1)"
+},
+{
+"accession": "UNIMOD:1427",
+"name": "Hex(1)HexA(1)"
+},
+{
+"accession": "UNIMOD:1428",
+"name": "Hex(1)Pent(2)"
+},
+{
+"accession": "UNIMOD:1429",
+"name": "Hex(1)HexNAc(1)Phos(1)"
+},
+{
+"accession": "UNIMOD:1430",
+"name": "Hex(1)HexNAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1431",
+"name": "Hex(1)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1432",
+"name": "Hex(1)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1433",
+"name": "HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1434",
+"name": "HexNAc(1)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1435",
+"name": "HexNAc(1)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1436",
+"name": "Hex(1)HexNAc(1)dHex(1)Me(1)"
+},
+{
+"accession": "UNIMOD:1437",
+"name": "Hex(1)HexNAc(1)dHex(1)Me(2)"
+},
+{
+"accession": "UNIMOD:1438",
+"name": "Hex(2)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1439",
+"name": "Hex(1)HexA(1)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1440",
+"name": "Hex(2)HexNAc(1)Me(1)"
+},
+{
+"accession": "UNIMOD:1441",
+"name": "Hex(1)Pent(3)"
+},
+{
+"accession": "UNIMOD:1442",
+"name": "Hex(1)NeuAc(1)Pent(1)"
+},
+{
+"accession": "UNIMOD:1443",
+"name": "Hex(2)HexNAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1444",
+"name": "Hex(2)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1445",
+"name": "dHex(2)Hex(2)"
+},
+{
+"accession": "UNIMOD:1446",
+"name": "dHex(1)Hex(2)HexA(1)"
+},
+{
+"accession": "UNIMOD:1447",
+"name": "Hex(1)HexNAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1448",
+"name": "Hex(4)"
+},
+{
+"accession": "UNIMOD:1449",
+"name": "dHex(1)Hex(2)HexNAc(2)Pent(1)"
+},
+{
+"accession": "UNIMOD:1450",
+"name": "Hex(2)HexNAc(2)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1451",
+"name": "Hex(3)HexNAc(2)Pent(1)"
+},
+{
+"accession": "UNIMOD:1452",
+"name": "Hex(4)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1453",
+"name": "dHex(1)Hex(4)HexNAc(1)Pent(1)"
+},
+{
+"accession": "UNIMOD:1454",
+"name": "dHex(1)Hex(3)HexNAc(2)Pent(1)"
+},
+{
+"accession": "UNIMOD:1455",
+"name": "Hex(3)HexNAc(2)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1456",
+"name": "Hex(4)HexNAc(2)Pent(1)"
+},
+{
+"accession": "UNIMOD:1457",
+"name": "Hex(3)HexNAc(3)Pent(1)"
+},
+{
+"accession": "UNIMOD:1458",
+"name": "Hex(5)HexNAc(2)Phos(1)"
+},
+{
+"accession": "UNIMOD:1459",
+"name": "dHex(1)Hex(4)HexNAc(2)Pent(1)"
+},
+{
+"accession": "UNIMOD:1460",
+"name": "Hex(7)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1461",
+"name": "Hex(4)HexNAc(2)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1462",
+"name": "dHex(1)Hex(5)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1463",
+"name": "dHex(1)Hex(3)HexNAc(3)Pent(1)"
+},
+{
+"accession": "UNIMOD:1464",
+"name": "Hex(3)HexNAc(4)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1465",
+"name": "Hex(6)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1466",
+"name": "Hex(4)HexNAc(3)Pent(1)"
+},
+{
+"accession": "UNIMOD:1467",
+"name": "dHex(1)Hex(4)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1468",
+"name": "Hex(5)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1469",
+"name": "Hex(3)HexNAc(4)Pent(1)"
+},
+{
+"accession": "UNIMOD:1470",
+"name": "Hex(6)HexNAc(2)Phos(1)"
+},
+{
+"accession": "UNIMOD:1471",
+"name": "dHex(1)Hex(4)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1472",
+"name": "dHex(1)Hex(5)HexNAc(2)Pent(1)"
+},
+{
+"accession": "UNIMOD:1473",
+"name": "Hex(8)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1474",
+"name": "dHex(1)Hex(3)HexNAc(3)Pent(2)"
+},
+{
+"accession": "UNIMOD:1475",
+"name": "dHex(2)Hex(3)HexNAc(3)Pent(1)"
+},
+{
+"accession": "UNIMOD:1476",
+"name": "dHex(1)Hex(3)HexNAc(4)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1477",
+"name": "dHex(1)Hex(6)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1478",
+"name": "dHex(1)Hex(4)HexNAc(3)Pent(1)"
+},
+{
+"accession": "UNIMOD:1479",
+"name": "Hex(4)HexNAc(4)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1480",
+"name": "Hex(7)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1481",
+"name": "dHex(2)Hex(4)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1482",
+"name": "Hex(5)HexNAc(3)Pent(1)"
+},
+{
+"accession": "UNIMOD:1483",
+"name": "Hex(4)HexNAc(3)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1484",
+"name": "dHex(1)Hex(5)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1485",
+"name": "dHex(1)Hex(3)HexNAc(4)Pent(1)"
+},
+{
+"accession": "UNIMOD:1486",
+"name": "Hex(3)HexNAc(5)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1487",
+"name": "Hex(6)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1488",
+"name": "Hex(3)HexNAc(4)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1489",
+"name": "Hex(4)HexNAc(4)Pent(1)"
+},
+{
+"accession": "UNIMOD:1490",
+"name": "Hex(7)HexNAc(2)Phos(1)"
+},
+{
+"accession": "UNIMOD:1491",
+"name": "Hex(4)HexNAc(4)Me(2)Pent(1)"
+},
+{
+"accession": "UNIMOD:1492",
+"name": "dHex(1)Hex(3)HexNAc(3)Pent(3)"
+},
+{
+"accession": "UNIMOD:1493",
+"name": "dHex(1)Hex(5)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1494",
+"name": "dHex(2)Hex(3)HexNAc(3)Pent(2)"
+},
+{
+"accession": "UNIMOD:1495",
+"name": "Hex(6)HexNAc(3)Phos(1)"
+},
+{
+"accession": "UNIMOD:1496",
+"name": "Hex(4)HexNAc(5)"
+},
+{
+"accession": "UNIMOD:1497",
+"name": "dHex(3)Hex(3)HexNAc(3)Pent(1)"
+},
+{
+"accession": "UNIMOD:1498",
+"name": "dHex(2)Hex(4)HexNAc(3)Pent(1)"
+},
+{
+"accession": "UNIMOD:1499",
+"name": "dHex(1)Hex(4)HexNAc(4)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1500",
+"name": "dHex(1)Hex(7)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1501",
+"name": "dHex(1)Hex(4)HexNAc(3)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1502",
+"name": "Hex(7)HexNAc(2)Phos(2)"
+},
+{
+"accession": "UNIMOD:1503",
+"name": "Hex(5)HexNAc(4)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1504",
+"name": "Hex(8)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1505",
+"name": "dHex(1)Hex(3)HexNAc(4)Pent(2)"
+},
+{
+"accession": "UNIMOD:1506",
+"name": "dHex(1)Hex(4)HexNAc(3)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1507",
+"name": "dHex(2)Hex(3)HexNAc(4)Pent(1)"
+},
+{
+"accession": "UNIMOD:1508",
+"name": "dHex(1)Hex(3)HexNAc(5)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1509",
+"name": "dHex(1)Hex(6)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1510",
+"name": "dHex(1)Hex(3)HexNAc(4)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1511",
+"name": "dHex(3)Hex(3)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1512",
+"name": "dHex(1)Hex(4)HexNAc(4)Pent(1)"
+},
+{
+"accession": "UNIMOD:1513",
+"name": "Hex(4)HexNAc(5)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1514",
+"name": "Hex(7)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1515",
+"name": "dHex(1)Hex(4)HexNAc(3)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1516",
+"name": "Hex(5)HexNAc(4)Me(2)Pent(1)"
+},
+{
+"accession": "UNIMOD:1517",
+"name": "Hex(3)HexNAc(6)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1518",
+"name": "dHex(1)Hex(6)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1519",
+"name": "dHex(1)Hex(4)HexNAc(5)"
+},
+{
+"accession": "UNIMOD:1520",
+"name": "dHex(1)Hex(5)HexA(1)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1521",
+"name": "Hex(7)HexNAc(3)Phos(1)"
+},
+{
+"accession": "UNIMOD:1522",
+"name": "Hex(6)HexNAc(4)Me(3)"
+},
+{
+"accession": "UNIMOD:1523",
+"name": "dHex(2)Hex(4)HexNAc(4)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1524",
+"name": "Hex(4)HexNAc(3)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1525",
+"name": "dHex(1)Hex(3)HexNAc(4)Pent(3)"
+},
+{
+"accession": "UNIMOD:1526",
+"name": "dHex(2)Hex(5)HexNAc(3)Pent(1)"
+},
+{
+"accession": "UNIMOD:1527",
+"name": "dHex(1)Hex(5)HexNAc(4)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1528",
+"name": "dHex(2)Hex(3)HexNAc(4)Pent(2)"
+},
+{
+"accession": "UNIMOD:1529",
+"name": "dHex(1)Hex(5)HexNAc(3)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1530",
+"name": "Hex(3)HexNAc(6)Sulf(2)"
+},
+{
+"accession": "UNIMOD:1531",
+"name": "Hex(9)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1532",
+"name": "Hex(4)HexNAc(6)"
+},
+{
+"accession": "UNIMOD:1533",
+"name": "dHex(3)Hex(3)HexNAc(4)Pent(1)"
+},
+{
+"accession": "UNIMOD:1534",
+"name": "dHex(1)Hex(5)HexNAc(3)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1535",
+"name": "dHex(2)Hex(4)HexNAc(4)Pent(1)"
+},
+{
+"accession": "UNIMOD:1536",
+"name": "dHex(1)Hex(4)HexNAc(5)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1537",
+"name": "dHex(1)Hex(7)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1538",
+"name": "dHex(1)Hex(5)HexNAc(4)Pent(1)"
+},
+{
+"accession": "UNIMOD:1539",
+"name": "dHex(1)Hex(5)HexA(1)HexNAc(3)Sulf(2)"
+},
+{
+"accession": "UNIMOD:1540",
+"name": "Hex(3)HexNAc(7)"
+},
+{
+"accession": "UNIMOD:1541",
+"name": "dHex(2)Hex(5)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1542",
+"name": "dHex(2)Hex(4)HexNAc(3)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1543",
+"name": "dHex(1)Hex(5)HexNAc(4)Sulf(2)"
+},
+{
+"accession": "UNIMOD:1544",
+"name": "dHex(1)Hex(5)HexNAc(4)Me(2)Pent(1)"
+},
+{
+"accession": "UNIMOD:1545",
+"name": "Hex(5)HexNAc(4)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1546",
+"name": "dHex(1)Hex(3)HexNAc(6)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1547",
+"name": "dHex(1)Hex(6)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1548",
+"name": "dHex(1)Hex(5)HexNAc(3)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1549",
+"name": "Hex(7)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1550",
+"name": "dHex(1)Hex(5)HexNAc(3)NeuGc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1551",
+"name": "Hex(4)HexNAc(5)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1552",
+"name": "Hex(6)HexNAc(4)Me(3)Pent(1)"
+},
+{
+"accession": "UNIMOD:1553",
+"name": "dHex(1)Hex(7)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1554",
+"name": "dHex(1)Hex(7)HexNAc(3)Phos(1)"
+},
+{
+"accession": "UNIMOD:1555",
+"name": "dHex(1)Hex(5)HexNAc(5)"
+},
+{
+"accession": "UNIMOD:1556",
+"name": "dHex(1)Hex(4)HexNAc(4)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1557",
+"name": "dHex(3)Hex(4)HexNAc(4)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1558",
+"name": "Hex(3)HexNAc(7)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1559",
+"name": "Hex(6)HexNAc(5)"
+},
+{
+"accession": "UNIMOD:1560",
+"name": "Hex(5)HexNAc(4)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1561",
+"name": "Hex(3)HexNAc(6)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1562",
+"name": "dHex(2)Hex(3)HexNAc(6)"
+},
+{
+"accession": "UNIMOD:1563",
+"name": "Hex(1)HexNAc(1)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1564",
+"name": "dHex(1)Hex(2)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1565",
+"name": "HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1566",
+"name": "Hex(3)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1567",
+"name": "Hex(1)HexNAc(1)Kdn(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1568",
+"name": "HexNAc(2)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1570",
+"name": "HexNAc(1)Kdn(2)"
+},
+{
+"accession": "UNIMOD:1571",
+"name": "Hex(3)HexNAc(1)Me(1)"
+},
+{
+"accession": "UNIMOD:1572",
+"name": "Hex(2)HexA(1)Pent(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1573",
+"name": "HexNAc(2)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1575",
+"name": "Hex(4)Phos(1)"
+},
+{
+"accession": "UNIMOD:1577",
+"name": "Hex(1)HexNAc(1)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1578",
+"name": "Hex(1)HexA(1)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1579",
+"name": "dHex(1)Hex(2)HexNAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1580",
+"name": "dHex(1)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1581",
+"name": "dHex(1)Hex(1)HexNAc(1)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1582",
+"name": "Hex(1)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1583",
+"name": "HexNAc(2)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1584",
+"name": "dHex(2)Hex(3)"
+},
+{
+"accession": "UNIMOD:1585",
+"name": "Hex(2)HexA(1)HexNAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1586",
+"name": "dHex(2)Hex(2)HexA(1)"
+},
+{
+"accession": "UNIMOD:1587",
+"name": "dHex(1)Hex(1)HexNAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1588",
+"name": "dHex(1)Hex(1)HexNAc(1)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1589",
+"name": "Hex(2)HexNAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1590",
+"name": "Hex(5)"
+},
+{
+"accession": "UNIMOD:1591",
+"name": "HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1592",
+"name": "HexNAc(1)NeuGc(2)"
+},
+{
+"accession": "UNIMOD:1593",
+"name": "dHex(1)Hex(1)HexNAc(1)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1594",
+"name": "dHex(2)Hex(2)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1595",
+"name": "Hex(2)HexNAc(1)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1596",
+"name": "dHex(1)Hex(3)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1597",
+"name": "dHex(1)Hex(2)HexA(1)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1598",
+"name": "Hex(1)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1599",
+"name": "Hex(4)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1600",
+"name": "Hex(1)HexNAc(2)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1602",
+"name": "Hex(1)HexNAc(2)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1604",
+"name": "Hex(5)Phos(1)"
+},
+{
+"accession": "UNIMOD:1606",
+"name": "dHex(2)Hex(1)HexNAc(1)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1607",
+"name": "dHex(1)Hex(3)HexNAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1608",
+"name": "dHex(1)Hex(1)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1609",
+"name": "dHex(1)Hex(2)HexA(1)HexNAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1610",
+"name": "Hex(2)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1611",
+"name": "Hex(1)HexNAc(2)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1612",
+"name": "dHex(2)Hex(4)"
+},
+{
+"accession": "UNIMOD:1614",
+"name": "dHex(2)HexNAc(2)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1615",
+"name": "dHex(1)Hex(2)HexNAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1616",
+"name": "dHex(1)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1617",
+"name": "Hex(1)HexNAc(1)NeuAc(1)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1618",
+"name": "dHex(1)Hex(1)HexNAc(2)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1619",
+"name": "Hex(1)HexNAc(1)NeuGc(2)"
+},
+{
+"accession": "UNIMOD:1620",
+"name": "Hex(1)HexNAc(1)NeuAc(2)Ac(1)"
+},
+{
+"accession": "UNIMOD:1621",
+"name": "dHex(2)Hex(2)HexA(1)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1622",
+"name": "dHex(1)Hex(1)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1623",
+"name": "Hex(2)HexA(1)NeuAc(1)Pent(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1624",
+"name": "dHex(1)Hex(1)HexNAc(2)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1625",
+"name": "dHex(1)Hex(3)HexA(1)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1626",
+"name": "Hex(2)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1627",
+"name": "Hex(5)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1628",
+"name": "HexNAc(5)"
+},
+{
+"accession": "UNIMOD:1630",
+"name": "Hex(1)HexNAc(1)NeuAc(2)Ac(2)"
+},
+{
+"accession": "UNIMOD:1631",
+"name": "Hex(2)HexNAc(2)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1632",
+"name": "Hex(5)Phos(3)"
+},
+{
+"accession": "UNIMOD:1633",
+"name": "Hex(6)Phos(1)"
+},
+{
+"accession": "UNIMOD:1634",
+"name": "dHex(1)Hex(2)HexA(1)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1635",
+"name": "dHex(2)Hex(3)HexNAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1636",
+"name": "Hex(1)HexNAc(3)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1637",
+"name": "dHex(2)Hex(1)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1638",
+"name": "Hex(1)HexNAc(3)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1639",
+"name": "dHex(1)Hex(1)HexNAc(2)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1640",
+"name": "dHex(1)Hex(3)HexA(1)HexNAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1641",
+"name": "dHex(1)Hex(1)HexA(1)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1642",
+"name": "Hex(2)HexNAc(2)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1643",
+"name": "dHex(2)Hex(2)HexNAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1644",
+"name": "dHex(2)Hex(1)HexNAc(2)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1645",
+"name": "dHex(1)Hex(1)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1646",
+"name": "Hex(2)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1647",
+"name": "Hex(2)HexNAc(1)NeuGc(2)"
+},
+{
+"accession": "UNIMOD:1648",
+"name": "dHex(2)Hex(4)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1649",
+"name": "Hex(1)HexNAc(2)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1650",
+"name": "dHex(2)Hex(1)HexNAc(2)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1651",
+"name": "dHex(1)Hex(2)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1652",
+"name": "dHex(1)HexNAc(5)"
+},
+{
+"accession": "UNIMOD:1653",
+"name": "dHex(2)Hex(1)HexNAc(2)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1654",
+"name": "dHex(3)Hex(2)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1655",
+"name": "Hex(3)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1656",
+"name": "dHex(2)Hex(2)HexNAc(2)Sulf(2)"
+},
+{
+"accession": "UNIMOD:1657",
+"name": "dHex(1)Hex(2)HexNAc(2)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1658",
+"name": "dHex(1)Hex(1)HexNAc(3)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1659",
+"name": "Hex(6)Phos(3)"
+},
+{
+"accession": "UNIMOD:1660",
+"name": "dHex(1)Hex(3)HexA(1)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1661",
+"name": "dHex(1)Hex(1)HexNAc(3)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1662",
+"name": "Hex(1)HexNAc(2)NeuAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1663",
+"name": "dHex(2)Hex(3)HexA(1)HexNAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1664",
+"name": "Hex(1)HexNAc(1)NeuAc(3)"
+},
+{
+"accession": "UNIMOD:1665",
+"name": "Hex(2)HexNAc(3)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1666",
+"name": "dHex(1)Hex(2)HexNAc(2)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1667",
+"name": "dHex(3)Hex(1)HexNAc(2)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1668",
+"name": "dHex(2)Hex(3)HexNAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1669",
+"name": "dHex(2)Hex(2)HexNAc(2)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1670",
+"name": "dHex(2)Hex(2)HexA(1)HexNAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1671",
+"name": "dHex(1)Hex(2)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1672",
+"name": "Hex(1)HexNAc(1)NeuGc(3)"
+},
+{
+"accession": "UNIMOD:1673",
+"name": "dHex(1)Hex(1)HexNAc(3)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1674",
+"name": "dHex(1)Hex(3)HexA(1)HexNAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1675",
+"name": "dHex(1)Hex(1)HexNAc(2)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1676",
+"name": "dHex(3)HexNAc(3)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1678",
+"name": "Hex(2)HexNAc(3)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1679",
+"name": "dHex(2)Hex(2)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1680",
+"name": "dHex(2)HexNAc(5)"
+},
+{
+"accession": "UNIMOD:1681",
+"name": "Hex(2)HexNAc(2)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1682",
+"name": "dHex(2)Hex(2)HexNAc(2)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1683",
+"name": "dHex(1)Hex(3)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1684",
+"name": "dHex(2)Hex(2)HexNAc(2)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1685",
+"name": "Hex(2)HexNAc(5)"
+},
+{
+"accession": "UNIMOD:1686",
+"name": "dHex(1)Hex(3)HexNAc(2)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1687",
+"name": "Hex(1)HexNAc(3)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1688",
+"name": "dHex(1)Hex(2)HexNAc(3)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1689",
+"name": "dHex(3)Hex(2)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1690",
+"name": "Hex(7)Phos(3)"
+},
+{
+"accession": "UNIMOD:1691",
+"name": "dHex(1)Hex(4)HexA(1)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1692",
+"name": "Hex(3)HexNAc(3)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1693",
+"name": "dHex(1)Hex(3)HexA(2)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1694",
+"name": "Hex(2)HexNAc(2)NeuAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1695",
+"name": "dHex(2)Hex(2)HexNAc(2)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1696",
+"name": "Hex(3)HexNAc(3)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1697",
+"name": "dHex(4)Hex(1)HexNAc(2)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1698",
+"name": "dHex(3)Hex(2)HexNAc(2)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1699",
+"name": "dHex(3)Hex(2)HexA(1)HexNAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1700",
+"name": "Hex(2)HexNAc(4)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1701",
+"name": "dHex(2)Hex(2)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1702",
+"name": "dHex(2)Hex(3)HexA(1)HexNAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1703",
+"name": "dHex(4)HexNAc(3)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1705",
+"name": "Hex(2)HexNAc(1)NeuGc(3)"
+},
+{
+"accession": "UNIMOD:1706",
+"name": "dHex(4)Hex(1)HexNAc(1)Kdn(2)"
+},
+{
+"accession": "UNIMOD:1707",
+"name": "dHex(1)Hex(2)HexNAc(3)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1708",
+"name": "dHex(1)Hex(2)HexNAc(2)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1709",
+"name": "dHex(3)Hex(1)HexNAc(3)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1711",
+"name": "Hex(3)HexNAc(3)NeuAc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1712",
+"name": "Hex(3)HexNAc(2)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1713",
+"name": "Hex(3)HexNAc(3)NeuGc(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1714",
+"name": "dHex(1)Hex(2)HexNAc(2)NeuGc(2)"
+},
+{
+"accession": "UNIMOD:1715",
+"name": "dHex(2)Hex(3)HexNAc(2)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1716",
+"name": "dHex(1)Hex(3)HexA(1)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1717",
+"name": "Hex(2)HexNAc(3)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1718",
+"name": "dHex(2)Hex(2)HexNAc(3)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1719",
+"name": "dHex(4)Hex(2)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1720",
+"name": "Hex(2)HexNAc(3)NeuAc(1)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1721",
+"name": "dHex(2)Hex(2)HexNAc(3)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1722",
+"name": "dHex(3)Hex(3)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1723",
+"name": "Hex(8)Phos(3)"
+},
+{
+"accession": "UNIMOD:1724",
+"name": "dHex(1)Hex(2)HexNAc(2)NeuAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1725",
+"name": "Hex(2)HexNAc(3)NeuGc(2)"
+},
+{
+"accession": "UNIMOD:1726",
+"name": "dHex(4)Hex(2)HexNAc(2)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1727",
+"name": "dHex(1)Hex(2)HexNAc(4)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1728",
+"name": "dHex(3)Hex(2)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1729",
+"name": "Hex(1)HexNAc(1)NeuGc(4)"
+},
+{
+"accession": "UNIMOD:1730",
+"name": "dHex(4)Hex(1)HexNAc(3)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1732",
+"name": "Hex(4)HexNAc(4)Sulf(2)"
+},
+{
+"accession": "UNIMOD:1733",
+"name": "dHex(3)Hex(2)HexNAc(3)Kdn(1)"
+},
+{
+"accession": "UNIMOD:1735",
+"name": "dHex(2)Hex(2)HexNAc(5)"
+},
+{
+"accession": "UNIMOD:1736",
+"name": "dHex(2)Hex(3)HexA(1)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1737",
+"name": "dHex(1)Hex(4)HexA(1)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1738",
+"name": "Hex(3)HexNAc(3)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1739",
+"name": "dHex(2)Hex(3)HexNAc(3)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1740",
+"name": "dHex(4)Hex(3)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1742",
+"name": "Hex(9)Phos(3)"
+},
+{
+"accession": "UNIMOD:1743",
+"name": "dHex(2)HexNAc(7)"
+},
+{
+"accession": "UNIMOD:1744",
+"name": "Hex(2)HexNAc(1)NeuGc(4)"
+},
+{
+"accession": "UNIMOD:1745",
+"name": "Hex(3)HexNAc(3)NeuAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1746",
+"name": "dHex(2)Hex(3)HexNAc(5)"
+},
+{
+"accession": "UNIMOD:1747",
+"name": "dHex(1)Hex(2)HexNAc(2)NeuGc(3)"
+},
+{
+"accession": "UNIMOD:1748",
+"name": "dHex(2)Hex(4)HexA(1)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1749",
+"name": "Hex(2)HexNAc(3)NeuAc(3)"
+},
+{
+"accession": "UNIMOD:1750",
+"name": "dHex(1)Hex(3)HexNAc(3)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1751",
+"name": "dHex(3)Hex(3)HexNAc(3)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1752",
+"name": "Hex(2)HexNAc(3)NeuGc(3)"
+},
+{
+"accession": "UNIMOD:1753",
+"name": "Hex(10)Phos(3)"
+},
+{
+"accession": "UNIMOD:1754",
+"name": "dHex(1)Hex(2)HexNAc(4)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1755",
+"name": "Hex(1)HexNAc(1)NeuGc(5)"
+},
+{
+"accession": "UNIMOD:1756",
+"name": "Hex(4)HexNAc(4)NeuAc(1)Sulf(2)"
+},
+{
+"accession": "UNIMOD:1757",
+"name": "Hex(4)HexNAc(4)NeuGc(1)Sulf(2)"
+},
+{
+"accession": "UNIMOD:1758",
+"name": "dHex(2)Hex(3)HexNAc(3)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1759",
+"name": "Hex(4)HexNAc(4)NeuAc(1)Sulf(3)"
+},
+{
+"accession": "UNIMOD:1760",
+"name": "dHex(2)Hex(2)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1761",
+"name": "dHex(1)Hex(3)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1762",
+"name": "dHex(1)Hex(2)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1763",
+"name": "Hex(3)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1764",
+"name": "dHex(1)Hex(3)HexNAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1765",
+"name": "dHex(2)Hex(3)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1766",
+"name": "dHex(1)Hex(4)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1767",
+"name": "dHex(2)Hex(2)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1768",
+"name": "dHex(1)Hex(3)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1769",
+"name": "Hex(4)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1770",
+"name": "dHex(2)Hex(4)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1771",
+"name": "dHex(2)Hex(3)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1772",
+"name": "Hex(3)HexNAc(5)"
+},
+{
+"accession": "UNIMOD:1773",
+"name": "Hex(4)HexNAc(3)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1774",
+"name": "dHex(2)Hex(3)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1775",
+"name": "dHex(1)Hex(3)HexNAc(5)"
+},
+{
+"accession": "UNIMOD:1776",
+"name": "Hex(3)HexNAc(6)"
+},
+{
+"accession": "UNIMOD:1777",
+"name": "Hex(4)HexNAc(4)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1778",
+"name": "dHex(2)Hex(4)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1779",
+"name": "Hex(6)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1780",
+"name": "Hex(5)HexNAc(5)"
+},
+{
+"accession": "UNIMOD:1781",
+"name": "dHex(1)Hex(3)HexNAc(6)"
+},
+{
+"accession": "UNIMOD:1782",
+"name": "dHex(1)Hex(4)HexNAc(4)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1783",
+"name": "dHex(3)Hex(4)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1784",
+"name": "dHex(1)Hex(3)HexNAc(5)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1785",
+"name": "dHex(2)Hex(4)HexNAc(5)"
+},
+{
+"accession": "UNIMOD:1786",
+"name": "Hex(1)HexNAc(1)NeuAc(1)Ac(1)"
+},
+{
+"accession": "UNIMOD:1787",
+"name": "Label:13C(2)15N(2)"
+},
+{
+"accession": "UNIMOD:1789",
+"name": "Xlink:DSS[155]"
+},
+{
+"accession": "UNIMOD:1799",
+"name": "NQIGG"
+},
+{
+"accession": "UNIMOD:1800",
+"name": "Carboxyethylpyrrole"
+},
+{
+"accession": "UNIMOD:1801",
+"name": "Fluorescein-tyramine"
+},
+{
+"accession": "UNIMOD:1824",
+"name": "GEE"
+},
+{
+"accession": "UNIMOD:1825",
+"name": "RNPXL"
+},
+{
+"accession": "UNIMOD:1826",
+"name": "Glu->pyro-Glu+Methyl"
+},
+{
+"accession": "UNIMOD:1827",
+"name": "Glu->pyro-Glu+Methyl:2H(2)13C(1)"
+},
+{
+"accession": "UNIMOD:1828",
+"name": "LRGG+methyl"
+},
+{
+"accession": "UNIMOD:1829",
+"name": "LRGG+dimethyl"
+},
+{
+"accession": "UNIMOD:1830",
+"name": "Biotin-tyramide"
+},
+{
+"accession": "UNIMOD:1831",
+"name": "Tris"
+},
+{
+"accession": "UNIMOD:1832",
+"name": "IASD"
+},
+{
+"accession": "UNIMOD:1833",
+"name": "NP40"
+},
+{
+"accession": "UNIMOD:1834",
+"name": "Tween20"
+},
+{
+"accession": "UNIMOD:1835",
+"name": "Tween80"
+},
+{
+"accession": "UNIMOD:1836",
+"name": "Triton"
+},
+{
+"accession": "UNIMOD:1837",
+"name": "Brij35"
+},
+{
+"accession": "UNIMOD:1838",
+"name": "Brij58"
+},
+{
+"accession": "UNIMOD:1839",
+"name": "betaFNA"
+},
+{
+"accession": "UNIMOD:1840",
+"name": "dHex(1)Hex(7)HexNAc(4)"
+},
+{
+"accession": "UNIMOD:1841",
+"name": "Biotin:Thermo-21328"
+},
+{
+"accession": "UNIMOD:1843",
+"name": "PhosphoCytidine"
+},
+{
+"accession": "UNIMOD:1845",
+"name": "AzidoF"
+},
+{
+"accession": "UNIMOD:1846",
+"name": "Dimethylaminoethyl"
+},
+{
+"accession": "UNIMOD:1848",
+"name": "Gluratylation"
+},
+{
+"accession": "UNIMOD:1849",
+"name": "hydroxyisobutyryl"
+},
+{
+"accession": "UNIMOD:1868",
+"name": "MeMePhosphorothioate"
+},
+{
+"accession": "UNIMOD:1870",
+"name": "Cation:Fe[III]"
+},
+{
+"accession": "UNIMOD:1871",
+"name": "DTT"
+},
+{
+"accession": "UNIMOD:1872",
+"name": "DYn-2"
+},
+{
+"accession": "UNIMOD:1873",
+"name": "MesitylOxide"
+},
+{
+"accession": "UNIMOD:1875",
+"name": "methylol"
+},
+{
+"accession": "UNIMOD:1877",
+"name": "Xlink:DSS[259]"
+},
+{
+"accession": "UNIMOD:1878",
+"name": "Xlink:DSSO[176]"
+},
+{
+"accession": "UNIMOD:1879",
+"name": "Xlink:DSSO[175]"
+},
+{
+"accession": "UNIMOD:1880",
+"name": "Xlink:DSSO[279]"
+},
+{
+"accession": "UNIMOD:1881",
+"name": "Xlink:DSSO[54]"
+},
+{
+"accession": "UNIMOD:1882",
+"name": "Xlink:DSSO[86]"
+},
+{
+"accession": "UNIMOD:1883",
+"name": "Xlink:DSSO[104]"
+},
+{
+"accession": "UNIMOD:1885",
+"name": "Xlink:BuUrBu[111]"
+},
+{
+"accession": "UNIMOD:1886",
+"name": "Xlink:BuUrBu[85]"
+},
+{
+"accession": "UNIMOD:1887",
+"name": "Xlink:BuUrBu[213]"
+},
+{
+"accession": "UNIMOD:1888",
+"name": "Xlink:BuUrBu[214]"
+},
+{
+"accession": "UNIMOD:1889",
+"name": "Xlink:BuUrBu[317]"
+},
+{
+"accession": "UNIMOD:1896",
+"name": "Xlink:DSSO[158]"
+},
+{
+"accession": "UNIMOD:1897",
+"name": "Xlink:EGS[226]"
+},
+{
+"accession": "UNIMOD:1898",
+"name": "Xlink:DSS[138]"
+},
+{
+"accession": "UNIMOD:1899",
+"name": "Xlink:BuUrBu[196]"
+},
+{
+"accession": "UNIMOD:1900",
+"name": "Xlink:DTBP[172]"
+},
+{
+"accession": "UNIMOD:1901",
+"name": "Xlink:DST[114]"
+},
+{
+"accession": "UNIMOD:1902",
+"name": "Xlink:DTSSP[174]"
+},
+{
+"accession": "UNIMOD:1903",
+"name": "Xlink:SMCC[219]"
+},
+{
+"accession": "UNIMOD:1905",
+"name": "Xlink:BS2G[96]"
+},
+{
+"accession": "UNIMOD:1906",
+"name": "Xlink:BS2G[113]"
+},
+{
+"accession": "UNIMOD:1907",
+"name": "Xlink:BS2G[114]"
+},
+{
+"accession": "UNIMOD:1908",
+"name": "Xlink:BS2G[217]"
+},
+{
+"accession": "UNIMOD:1910",
+"name": "Cation:Al[III]"
+},
+{
+"accession": "UNIMOD:1911",
+"name": "Xlink:DMP[139]"
+},
+{
+"accession": "UNIMOD:1912",
+"name": "Xlink:DMP[122]"
+},
+{
+"accession": "UNIMOD:1913",
+"name": "glyoxalAGE"
+},
+{
+"accession": "UNIMOD:1914",
+"name": "Met->AspSA"
+},
+{
+"accession": "UNIMOD:1915",
+"name": "Decarboxylation"
+},
+{
+"accession": "UNIMOD:1916",
+"name": "Aspartylurea"
+},
+{
+"accession": "UNIMOD:1917",
+"name": "Formylasparagine"
+},
+{
+"accession": "UNIMOD:1918",
+"name": "Carbonyl"
+},
+{
+"accession": "UNIMOD:1920",
+"name": "AFB1_Dialdehyde"
+},
+{
+"accession": "UNIMOD:1922",
+"name": "Pro->HAVA"
+},
+{
+"accession": "UNIMOD:1923",
+"name": "Delta:H(-4)O(2)"
+},
+{
+"accession": "UNIMOD:1924",
+"name": "Delta:H(-4)O(3)"
+},
+{
+"accession": "UNIMOD:1925",
+"name": "Delta:O(4)"
+},
+{
+"accession": "UNIMOD:1926",
+"name": "Delta:H(4)C(3)O(2)"
+},
+{
+"accession": "UNIMOD:1927",
+"name": "Delta:H(4)C(5)O(1)"
+},
+{
+"accession": "UNIMOD:1928",
+"name": "Delta:H(10)C(8)O(1)"
+},
+{
+"accession": "UNIMOD:1929",
+"name": "Delta:H(6)C(7)O(4)"
+},
+{
+"accession": "UNIMOD:1930",
+"name": "Pent(2)"
+},
+{
+"accession": "UNIMOD:1931",
+"name": "Pent(1)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1932",
+"name": "Hex(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1933",
+"name": "Hex(1)Pent(2)Me(1)"
+},
+{
+"accession": "UNIMOD:1934",
+"name": "HexNAc(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1935",
+"name": "Hex(1)Pent(3)Me(1)"
+},
+{
+"accession": "UNIMOD:1936",
+"name": "Hex(2)Pent(2)"
+},
+{
+"accession": "UNIMOD:1937",
+"name": "Hex(2)Pent(2)Me(1)"
+},
+{
+"accession": "UNIMOD:1938",
+"name": "Hex(4)HexA(1)"
+},
+{
+"accession": "UNIMOD:1939",
+"name": "Hex(2)HexNAc(1)Pent(1)HexA(1)"
+},
+{
+"accession": "UNIMOD:1940",
+"name": "Hex(3)HexNAc(1)HexA(1)"
+},
+{
+"accession": "UNIMOD:1941",
+"name": "Hex(1)HexNAc(2)dHex(2)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1942",
+"name": "HexA(2)HexNAc(3)"
+},
+{
+"accession": "UNIMOD:1943",
+"name": "dHex(1)Hex(4)HexA(1)"
+},
+{
+"accession": "UNIMOD:1944",
+"name": "Hex(5)HexA(1)"
+},
+{
+"accession": "UNIMOD:1945",
+"name": "Hex(4)HexA(1)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1946",
+"name": "dHex(3)Hex(3)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1947",
+"name": "Hex(6)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1948",
+"name": "Hex(1)HexNAc(4)dHex(1)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1949",
+"name": "dHex(1)Hex(2)HexNAc(1)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1950",
+"name": "dHex(3)Hex(3)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1951",
+"name": "dHex(2)Hex(1)HexNAc(4)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1952",
+"name": "dHex(1)Hex(2)HexNAc(4)Sulf(2)"
+},
+{
+"accession": "UNIMOD:1953",
+"name": "Hex(9)"
+},
+{
+"accession": "UNIMOD:1954",
+"name": "dHex(2)Hex(3)HexNAc(3)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1955",
+"name": "dHex(2)Hex(5)HexNAc(2)Me(1)"
+},
+{
+"accession": "UNIMOD:1956",
+"name": "dHex(2)Hex(2)HexNAc(4)Sulf(2)"
+},
+{
+"accession": "UNIMOD:1957",
+"name": "Hex(9)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1958",
+"name": "dHex(3)Hex(2)HexNAc(4)Sulf(2)"
+},
+{
+"accession": "UNIMOD:1959",
+"name": "Hex(4)HexNAc(4)NeuGc(1)"
+},
+{
+"accession": "UNIMOD:1960",
+"name": "dHex(4)Hex(3)HexNAc(2)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1961",
+"name": "Hex(3)HexNAc(5)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1962",
+"name": "Hex(10)HexNAc(1)"
+},
+{
+"accession": "UNIMOD:1963",
+"name": "dHex(1)Hex(8)HexNAc(2)"
+},
+{
+"accession": "UNIMOD:1964",
+"name": "Hex(3)HexNAc(4)NeuAc(2)"
+},
+{
+"accession": "UNIMOD:1965",
+"name": "dHex(2)Hex(3)HexNAc(4)NeuAc(1)"
+},
+{
+"accession": "UNIMOD:1966",
+"name": "dHex(2)Hex(2)HexNAc(6)Sulf(1)"
+},
+{
+"accession": "UNIMOD:1967",
+"name": "Hex(5)HexNAc(4)NeuAc(1)Ac(1)"
+},
+{
+"accession": "UNIMOD:1968",
+"name": "Hex(3)HexNAc(3)NeuAc(3)"
+},
+{
+"accession": "UNIMOD:1969",
+"name": "Hex(5)HexNAc(4)NeuAc(1)Ac(2)"
+},
+{
+"accession": "UNIMOD:1970",
+"name": "Unknown:162"
+},
+{
+"accession": "UNIMOD:1971",
+"name": "Unknown:177"
+},
+{
+"accession": "UNIMOD:1972",
+"name": "Unknown:210"
+},
+{
+"accession": "UNIMOD:1973",
+"name": "Unknown:216"
+},
+{
+"accession": "UNIMOD:1974",
+"name": "Unknown:234"
+},
+{
+"accession": "UNIMOD:1975",
+"name": "Unknown:248"
+},
+{
+"accession": "UNIMOD:1976",
+"name": "Unknown:250"
+},
+{
+"accession": "UNIMOD:1977",
+"name": "Unknown:302"
+},
+{
+"accession": "UNIMOD:1978",
+"name": "Unknown:306"
+},
+{
+"accession": "UNIMOD:1979",
+"name": "Unknown:420"
+},
+{
+"accession": "UNIMOD:1986",
+"name": "Diethylphosphothione"
+},
+{
+"accession": "UNIMOD:1987",
+"name": "Dimethylphosphothione"
+},
+{
+"accession": "UNIMOD:1989",
+"name": "monomethylphosphothione"
+},
+{
+"accession": "UNIMOD:1990",
+"name": "CIGG"
+},
+{
+"accession": "UNIMOD:1991",
+"name": "GNLLFLACYCIGG"
+},
+{
+"accession": "UNIMOD:1992",
+"name": "serotonylation"
+},
+{
+"accession": "UNIMOD:1993",
+"name": "TMPP-Ac:13C(9)"
+},
+{
+"accession": "UNIMOD:1999",
+"name": "Xlink:DST[56]"
+},
+{
+"accession": "UNIMOD:2001",
+"name": "ZQG"
+},
+{
+"accession": "UNIMOD:2006",
+"name": "Haloxon"
+},
+{
+"accession": "UNIMOD:2007",
+"name": "Methamidophos-S"
+},
+{
+"accession": "UNIMOD:2008",
+"name": "Methamidophos-O"
+},
+{
+"accession": "UNIMOD:2014",
+"name": "Nitrene"
+},
+{
+"accession": "UNIMOD:2015",
+"name": "shTMT"
+},
+{
+"accession": "UNIMOD:2016",
+"name": "TMTpro"
+},
+{
+"accession": "UNIMOD:2017",
+"name": "TMTpro_zero"
+},
+{
+"accession": "UNIMOD:2022",
+"name": "Ser/Thr-KDO"
+},
+{
+"accession": "UNIMOD:2025",
+"name": "Andro-H2O"
+},
+{
+"accession": "UNIMOD:2027",
+"name": "His+O(2)"
+},
+{
+"accession": "UNIMOD:2028",
+"name": "Hex(6)HexNAc(5)NeuAc(3)"
+},
+{
+"accession": "UNIMOD:2029",
+"name": "Hex(7)HexNAc(6)"
+},
+{
+"accession": "UNIMOD:2033",
+"name": "Met+O(2)"
+},
+{
+"accession": "UNIMOD:2034",
+"name": "Gly+O(2)"
+},
+{
+"accession": "UNIMOD:2035",
+"name": "Pro+O(2)"
+},
+{
+"accession": "UNIMOD:2036",
+"name": "Lys+O(2)"
+},
+{
+"accession": "UNIMOD:2037",
+"name": "Glu+O(2)"
+},
+{
+"accession": "UNIMOD:2039",
+"name": "LTX+Lophotoxin"
+},
+{
+"accession": "UNIMOD:2040",
+"name": "MBS+peptide"
+},
+{
+"accession": "UNIMOD:2041",
+"name": "3-hydroxybenzyl-phosphate"
+},
+{
+"accession": "UNIMOD:2042",
+"name": "phenyl-phosphate"
+},
+{
+"accession": "UNIMOD:2044",
+"name": "RBS-ID_Uridine"
+},
+{
+"accession": "UNIMOD:2050",
+"name": "shTMTpro"
+},
+{
+"accession": "UNIMOD:2052",
+"name": "Biotin:Aha-DADPS"
+},
+{
+"accession": "UNIMOD:2053",
+"name": "Biotin:Aha-PC"
+},
+{
+"accession": "UNIMOD:2054",
+"name": "pRBS-ID_4-thiouridine"
+},
+{
+"accession": "UNIMOD:2055",
+"name": "pRBS-ID_6-thioguanosine"
+},
+{
+"accession": "UNIMOD:2057",
+"name": "6C-CysPAT"
+},
+{
+"accession": "UNIMOD:2058",
+"name": "Xlink:DSPP[210]"
+},
+{
+"accession": "UNIMOD:2059",
+"name": "Xlink:DSPP[228]"
+},
+{
+"accession": "UNIMOD:2060",
+"name": "Xlink:DSPP[331]"
+},
+{
+"accession": "UNIMOD:2061",
+"name": "Xlink:DSPP[226]"
+},
+{
+"accession": "UNIMOD:2062",
+"name": "DBIA"
+},
+{
+"accession": "UNIMOD:2067",
+"name": "Mono_Ngamma-propargyl-L-Gln_desthiobiotin"
+},
+{
+"accession": "UNIMOD:2068",
+"name": "Di_L-Glu_Ngamma-propargyl-L-Gln_desthiobiotin"
+},
+{
+"accession": "UNIMOD:2069",
+"name": "Di_L-Gln_Ngamma-propargyl-L-Gln_desthiobiotin"
+},
+{
+"accession": "UNIMOD:2070",
+"name": "L-Gln"
+},
+{
+"accession": "UNIMOD:2072",
+"name": "Glyceroyl"
+},
+{
+"accession": "UNIMOD:2073",
+"name": "N6pAMP"
+},
+{
+"accession": "UNIMOD:2074",
+"name": "DABCYL-C2-maleimide"
+},
+{
+"accession": "UNIMOD:2079",
+"name": "NBF"
+},
+{
+"accession": "UNIMOD:2080",
+"name": "DCP"
+},
+{
+"accession": "UNIMOD:2081",
+"name": "Ethynyl"
+},
+{
+"accession": "UNIMOD:2082",
+"name": "QQTGG"
+},
+{
+"accession": "UNIMOD:2083",
+"name": "Pyro-QQTGG"
+},
+{
+"accession": "UNIMOD:2084",
+"name": "NQTGG"
+},
+{
+"accession": "UNIMOD:2085",
+"name": "DVFQQQTGG"
+},
+{
+"accession": "UNIMOD:2086",
+"name": "iST-NHS specific cysteine modification"
+},
+{
+"accession": "UNIMOD:2088",
+"name": "Label:13C(2)15N(1)"
+},
+{
+"accession": "UNIMOD:2106",
+"name": "DPIA"
+},
+{
+"accession": "UNIMOD:2107",
+"name": "Acetoacetyl"
+},
+{
+"accession": "UNIMOD:2108",
+"name": "Isovaleryl"
+},
+{
+"accession": "UNIMOD:2109",
+"name": "2-methylbutyryl"
+},
+{
+"accession": "UNIMOD:2110",
+"name": "Tiglyl"
+},
+{
+"accession": "UNIMOD:2111",
+"name": "3-methylglutaryl"
+},
+{
+"accession": "UNIMOD:2112",
+"name": "3-methylglutaconyl"
+},
+{
+"accession": "UNIMOD:2113",
+"name": "3-hydroxy-3-methylglutaryl"
+},
+{
+"accession": "UNIMOD:2114",
+"name": "Lactylation"
+},
+{
+"accession": "UNIMOD:2115",
+"name": "Pyruvoyl"
+},
+{
+"accession": "UNIMOD:2116",
+"name": "Glyoxylyl"
+},
+{
+"accession": "UNIMOD:2117",
+"name": "Itaconatyl"
+},
+{
+"accession": "UNIMOD:2118",
+"name": "Itaconyl"
+},
+{
+"accession": "UNIMOD:2119",
+"name": "ValGly"
+},
+{
+"accession": "UNIMOD:2120",
+"name": "Pentanoyl"
+},
+{
+"accession": "UNIMOD:2121",
+"name": "Hexanoyl"
+},
+{
+"accession": "UNIMOD:2122",
+"name": "Label:13C(6)15N(2)+TMT6plex"
+},
+{
+"accession": "UNIMOD:2123",
+"name": "Label:13C(6)15N(2)+TMTpro"
+},
+{
+"accession": "UNIMOD:2126",
+"name": "2PCA-triazole-ethanethiol"
+},
+{
+"accession": "UNIMOD:2127",
+"name": "Desthiobiotin-Phenol"
+},
+{
+"accession": "UNIMOD:2128",
+"name": "Cys-vinyl sulfone amine probe addition"
+},
+{
+"accession": "UNIMOD:2129",
+"name": "Cys->fGly-diol"
+},
+{
+"accession": "UNIMOD:2130",
+"name": "Cys->sulfo-fGly-dio"
+},
+{
+"accession": "UNIMOD:2131",
+"name": "Cys->Ser-O-sulfate"
+},
+{
+"accession": "UNIMOD:2132",
+"name": "b-type-ion"
+},
+{
+"accession": "UNIMOD:2135",
+"name": "PnTAG"
+},
+{
+"accession": "UNIMOD:2136",
+"name": "DMA-PEG3"
+},
+{
+"accession": "UNIMOD:2138",
+"name": "HCCA-Lys"
+},
+{
+"accession": "UNIMOD:2139",
+"name": "Phosphocholine"
+},
+{
+"accession": "UNIMOD:2140",
+"name": "Methyl:13C(1)2H(2)"
+},
+{
+"accession": "UNIMOD:2141",
+"name": "c-type-ion"
+},
+{
+"accession": "UNIMOD:2142",
+"name": "x-type-ion"
+},
+{
+"accession": "UNIMOD:2143",
+"name": "z-type-ion"
+},
+{
+"accession": "UNIMOD:2144",
+"name": "Dehydromethionine"
+},
+{
+"accession": "UNIMOD:2146",
+"name": "Label:2H(8)"
+},
+{
+"accession": "UNIMOD:2147",
+"name": "imidazolone"
+}
+]
+}

@@ -139,7 +139,8 @@ def remote_size(url: str, declared_size: int | None = None, timeout: float = 30)
         return int(resp.headers["Content-Length"])
 
 
-def central_directory_names(url: str, size: int, timeout: float = 30, retries: int = 3) -> list[str] | None:
+def central_directory(url: str, size: int, timeout: float = 30, retries: int = 3) -> tuple[bytes, int] | None:
+    """Central directory bytes and the entry count from the end records."""
     tail = fetch(url, max(0, size - 65536 - 22), min(size, 65536 + 22), timeout, retries)
     i = tail.rfind(b"PK\x05\x06")
     if i < 0:
@@ -154,7 +155,14 @@ def central_directory_names(url: str, size: int, timeout: float = 30, retries: i
         if z64[:4] != b"PK\x06\x06":
             return None
         count, cd_size, cd_off = struct.unpack("<QQQ", z64[32:56])
-    cd = fetch(url, cd_off, cd_size, timeout, retries)
+    return fetch(url, cd_off, cd_size, timeout, retries), count
+
+
+def central_directory_names(url: str, size: int, timeout: float = 30, retries: int = 3) -> list[str] | None:
+    found = central_directory(url, size, timeout, retries)
+    if found is None:
+        return None
+    cd, count = found
     names: list[str] = []
     p = 0
     while p + 46 <= len(cd) and cd[p:p + 4] == b"PK\x01\x02":
