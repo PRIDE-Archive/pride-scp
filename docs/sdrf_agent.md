@@ -26,6 +26,7 @@ pride-scp sdrf-agent  ->  <output>/sdrf/<PXD>.sdrf.tsv + evidence/ + review/ + a
    |  pride-scp sdrf-late-pass                      rerun deterministic row passes (no model)
    |  scripts/merge_best_sdrf_runs.py               keep the best file per accession over runs
    |  tools/compare_sdrf_reference.py               compare with a reference SDRF
+   |  tools/audit_sc_sample_roles.py                sample-role check before a PR
 ```
 
 ## Inputs
@@ -209,7 +210,16 @@ The container build is described in [`github_container_registry.md`](github_cont
 
 - `pride-scp sdrf-late-pass --sdrf IN --evidence EVIDENCE.json --output OUT`
   reapplies the deterministic row passes (library fractions, bulk and digest
-  controls, multi-cell wells) to a finished file without model calls.
+  controls, digest masses and species digest mixes, multi-cell wells) to a
+  finished file without model calls.
+- `tools/audit_sc_sample_roles.py [--strict] FILE.sdrf.tsv ...` checks the
+  sample roles of single-cell files (bigbio/sdrf-annotated-datasets#6793).
+  Errors: "single cell" with more than one cell per well, and organism
+  against cell type or cell line. Warnings: "single cell" runs whose names
+  give a library fraction, bulk material, a digest mass or a species mix;
+  one organism part, cell type or cell line for rows of two species; and
+  run-name conditions (PLUS/MIN, WT/KO) that no column records. Run it on
+  each file before a PR. `--strict` also fails on warnings.
 - `scripts/merge_best_sdrf_runs.py --output DIR RUN1 RUN2 ...` keeps, per
   accession, the run output with the fewest validator errors.
 - `tools/score_sdrf_reference.py --reference REF.tsv [REF2.tsv ...] --candidate OUT.tsv`
