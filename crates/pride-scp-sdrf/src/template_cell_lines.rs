@@ -22,6 +22,17 @@ pub(crate) struct CellLine {
     pub accession: String,
     #[serde(rename = "match")]
     forms: Vec<String>,
+    /// Donor facts from the Cellosaurus entry, in SDRF form (see
+    /// `donor_facts` in `scripts/vendor_cell_lines.py`). Agreement with
+    /// curated SDRF rows of the same cell line (vendored lines only): sex 1.00
+    /// (even and odd accessions), age 0.95 even / 0.96 odd, cell type 0.85
+    /// even / 0.75 odd. Stem cell lines have no cell type.
+    #[serde(default)]
+    pub sex: Option<String>,
+    #[serde(default)]
+    pub age: Option<String>,
+    #[serde(default)]
+    pub cell_type: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -194,5 +205,16 @@ mod tests {
         assert_eq!(lookup("MCF7 cell").unwrap().name, "MCF-7");
         assert_eq!(lookup("HEK293T").unwrap().name, "HEK293T");
         assert!(lookup("liver").is_none());
+    }
+
+    #[test]
+    fn donor_facts_come_from_cellosaurus() {
+        let hela = lookup("HeLa").unwrap();
+        assert_eq!(hela.sex.as_deref(), Some("female"));
+        assert_eq!(hela.age.as_deref(), Some("30Y6M"));
+        // HEK293T: Cellosaurus gives the sex, but the age is "Fetus" (no SDRF form).
+        let hek = lookup("HEK293T").unwrap();
+        assert_eq!(hek.sex.as_deref(), Some("female"));
+        assert!(hek.age.is_none());
     }
 }

@@ -120,7 +120,14 @@ sdrf-annotated-datasets. Sources:
   well-like token (`_A07`) gives the fraction number when the numbers run from
   1 without gaps (precision 0.87). The Cellosaurus accession and name come from the vendored
   dictionary `crates/pride-scp-sdrf/templates/cell_lines.json`. To update it,
-  run `scripts/vendor_cell_lines.py` with a Cellosaurus `cellosaurus.txt`.
+  run `scripts/vendor_cell_lines.py` with a Cellosaurus `cellosaurus.txt` and
+  a Cell Ontology `cl-basic.obo`.
+- Cell line donor facts: when the cell line of a row is known, the Cellosaurus
+  entry gives the sex (female or male), the age (only SDRF forms such as
+  `30Y6M`) and the cell type (a Cell Ontology term; not for stem cell lines).
+  Agreement with curated rows of the same cell line: sex 1.00, age 0.95 even
+  and 0.96 odd, cell type 0.85 even and 0.75 odd. Most cell type differences
+  are cells that the experiment differentiated (myoblast to myotube).
 - Depositor and publication tables (`tools/fetch_depositor_sources.py`):
   cell line, Cellosaurus accession and fraction for each data file, and the
   cleavage agent from a DIA-NN `--cut K*,R*` setting. A table value has
