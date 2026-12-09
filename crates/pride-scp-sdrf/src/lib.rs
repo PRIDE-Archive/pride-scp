@@ -8457,6 +8457,7 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_library_fraction_rows(headers, rows, evidence));
     issues.extend(apply_bulk_named_rows(headers, rows));
     issues.extend(apply_digest_amount_rows(headers, rows));
+    issues.extend(apply_mass_amount_rows(headers, rows, evidence));
     issues.extend(apply_archive_tissue_identity(headers, rows, evidence));
     issues.extend(apply_tissue_region_rows(headers, rows, evidence));
     issues.extend(apply_multicell_rows(headers, rows));
@@ -8984,6 +8985,140 @@ fn apply_digest_amount_rows(headers: &[String], rows: &mut [Vec<String>]) -> Vec
         row: 0,
         column: SC_SAMPLE_TYPE.into(),
         message: format!("{applied} run(s) of a named cell-line digest amount set to bulk control"),
+    }]
+}
+
+/// Species letters that the evidence defines in a legend such as "HeLa (H)",
+/// "yeast (Y)" or "E. coli digests (E)": a capital letter in parentheses
+/// after a phrase that names one taxon. A letter with two meanings is dropped.
+fn evidence_species_letters(evidence: &DatasetEvidence) -> BTreeMap<char, String> {
+    let legend = Regex::new(r"([A-Za-z][A-Za-z0-9.\- ]{1,40}?)\s*\(([A-Z])\)").expect("legend");
+    let mut letters: BTreeMap<char, BTreeSet<String>> = BTreeMap::new();
+    for item in &evidence.evidence {
+        for c in legend.captures_iter(&item.text) {
+            let phrase = c[1].to_ascii_lowercase().replace(['.', ' '], "");
+            let taxon =
+                row_scoped_organism_from_identity(&phrase, "").filter(|t| t != "not applicable");
+            if let (Some(taxon), Some(letter)) = (taxon, c[2].chars().next()) {
+                letters.entry(letter).or_default().insert(taxon);
+            }
+        }
+    }
+    letters
+        .into_iter()
+        .filter_map(|(k, v)| (v.len() == 1).then(|| (k, v.into_iter().next().unwrap())))
+        .collect()
+}
+
+/// Runs of digest material named by mass, with no cell line in the name:
+/// - A mixture series: two or more tokens join an amount and a species letter
+///   ("0ngH_200ngY", "150pgH_100pgY"). The run is a species digest mix. The
+///   organism is the one species with a non-zero amount when an evidence
+///   legend defines its letter, else "not applicable".
+/// - A bulk amount: a token starts with a mass ("10ug", "5ng", "250pgWet").
+///   A mass of 1 ng or more is always digest material: one cell holds far
+///   less protein. A smaller mass counts only when no run token names a
+///   single cell ("SC", "1cell"). Cells are counted, not weighed.
+///
+/// Rows defaulted to single cell become "bulk control" with no cell
+/// identifier, cells per well, isolation, cell type or individual. Isobaric
+/// rows are skipped: a run mass there covers all channels of the run.
+fn apply_mass_amount_rows(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let (Some(type_idx), Some(file_idx)) = (
+        header_first_index(headers, SC_SAMPLE_TYPE),
+        header_first_index(headers, "comment[data file]"),
+    ) else {
+        return Vec::new();
+    };
+    let label_idx = header_first_index(headers, "comment[label]");
+    let organism_idx = header_first_index(headers, "characteristics[organism]");
+    let mix = Regex::new(r"(?i)^(\d+(?:\.\d+)?)(?:pg|ng|ug|µg)([a-z])$").expect("mix token");
+    let mass = Regex::new(r"(?i)^(\d+(?:\.\d+)?)(pg|ng|ug|µg)[a-z]*$").expect("mass token");
+    let single =
+        Regex::new(r"(?i)^(?:sc|single|singlecell|1cells?|onecell)$").expect("single token");
+    let letters = evidence_species_letters(evidence);
+    let cleared = [
+        header_first_index(headers, SC_CELL_IDENTIFIER),
+        header_first_index(headers, SC_CELLS_PER_WELL),
+        header_first_index(headers, SC_ISOLATION_METHOD),
+        header_first_index(headers, "characteristics[cell type]"),
+        header_first_index(headers, SC_INDIVIDUAL),
+    ];
+    let (mut mixtures, mut amounts) = (0usize, 0usize);
+    for row in rows.iter_mut() {
+        let isobaric = label_idx
+            .and_then(|j| row.get(j))
+            .is_some_and(|v| !v.to_ascii_lowercase().contains("label free"));
+        if isobaric
+            || !row
+                .get(type_idx)
+                .is_some_and(|v| row_role_is_defaulted_cell(v))
+        {
+            continue;
+        }
+        let tokens = run_name_tokens(&row[file_idx])
+            .iter()
+            .flat_map(|t| t.split('-').map(str::to_string).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        let parts = tokens
+            .iter()
+            .filter_map(|t| {
+                let c = mix.captures(t)?;
+                let amount = c[1].parse::<f64>().ok()?;
+                Some((c[2].to_ascii_uppercase().chars().next()?, amount))
+            })
+            .collect::<Vec<_>>();
+        let species = parts.iter().map(|(l, _)| *l).collect::<BTreeSet<_>>();
+        if species.len() >= 2 {
+            let present = parts
+                .iter()
+                .filter(|(_, a)| *a > 0.0)
+                .map(|(l, _)| *l)
+                .collect::<BTreeSet<_>>();
+            let organism = match present.iter().collect::<Vec<_>>().as_slice() {
+                [one] => letters
+                    .get(one)
+                    .map(String::as_str)
+                    .unwrap_or("not applicable"),
+                _ => "not applicable",
+            };
+            if let Some(j) = organism_idx {
+                row[j] = organism.into();
+            }
+            mixtures += 1;
+        } else if tokens.iter().any(|t| {
+            mass.captures(t).is_some_and(|c| {
+                let value = c[1].parse::<f64>().unwrap_or(0.0);
+                let picograms = match c[2].to_ascii_lowercase().as_str() {
+                    "pg" => value,
+                    "ng" => value * 1e3,
+                    _ => value * 1e6,
+                };
+                picograms >= 1e3 || (picograms > 0.0 && !tokens.iter().any(|t| single.is_match(t)))
+            })
+        }) {
+            amounts += 1;
+        } else {
+            continue;
+        }
+        row[type_idx] = "bulk control".into();
+        set_not_applicable(row, &cleared);
+    }
+    if mixtures + amounts == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "mass_amount_rows".into(),
+        row: 0,
+        column: SC_SAMPLE_TYPE.into(),
+        message: format!(
+            "{mixtures} species-mix run(s) and {amounts} run(s) named by a digest mass set to bulk control"
+        ),
     }]
 }
 
@@ -20950,6 +21085,128 @@ mod v18_generalization_tests {
         assert_eq!(rows[3][1], "single cell");
         // Explicit non-cell roles stay.
         assert_eq!(rows[4][1], "bulk control");
+    }
+
+    #[test]
+    fn mass_named_runs_and_species_mixes_leave_single_cell() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.evidence = vec![item(
+            "E1",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "Triple proteome mix HYE HeLa (H) (Thermo), yeast (Y) (Promega) and E. coli digests (E) (Waters).",
+        )];
+        let (headers, mut rows) = table(
+            &[
+                SC_SAMPLE_TYPE,
+                SC_CELL_IDENTIFIER,
+                "characteristics[organism]",
+                "comment[label]",
+                "comment[data file]",
+            ],
+            &[
+                &[
+                    "single cell",
+                    "c1",
+                    "not available",
+                    "label free sample",
+                    "x_0ngH_200ngY_rep0.raw",
+                ],
+                &[
+                    "single cell",
+                    "c2",
+                    "not available",
+                    "label free sample",
+                    "x_100ngH_100ngY_rep0.raw",
+                ],
+                &[
+                    "single cell",
+                    "c3",
+                    "Xenopus laevis",
+                    "label free sample",
+                    "FASP_10ug_run1.raw",
+                ],
+                &[
+                    "single cell",
+                    "c4",
+                    "Homo sapiens",
+                    "label free sample",
+                    "run_5ng_a.raw",
+                ],
+                &[
+                    "single cell",
+                    "c9",
+                    "Homo sapiens",
+                    "label free sample",
+                    "Hela_P1_250pgWet_rep1.raw",
+                ],
+                // Below 1 ng with a single-cell token, method names and
+                // isobaric runs stay.
+                &[
+                    "single cell",
+                    "c5",
+                    "Homo sapiens",
+                    "label free sample",
+                    "Hela_P1_SC_0.25ng.raw",
+                ],
+                &[
+                    "single cell",
+                    "c6",
+                    "Homo sapiens",
+                    "label free sample",
+                    "x_DIA250pg.raw",
+                ],
+                &[
+                    "single cell",
+                    "c7",
+                    "Homo sapiens",
+                    "TMT126",
+                    "scope_200ng_carrier.raw",
+                ],
+                &[
+                    "pooled",
+                    "c8",
+                    "Homo sapiens",
+                    "label free sample",
+                    "pool_10ug.raw",
+                ],
+            ],
+        );
+        let issues = apply_mass_amount_rows(&headers, &mut rows, &evidence);
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0]
+            .message
+            .starts_with("2 species-mix run(s) and 3 run(s)"));
+        assert_eq!(
+            rows[0][..3],
+            ["bulk control", "not applicable", "Saccharomyces cerevisiae"]
+        );
+        assert_eq!(
+            rows[1][..3],
+            ["bulk control", "not applicable", "not applicable"]
+        );
+        assert_eq!(
+            rows[2][..3],
+            ["bulk control", "not applicable", "Xenopus laevis"]
+        );
+        assert_eq!(rows[3][0], "bulk control");
+        assert_eq!(rows[4][..2], ["bulk control", "not applicable"]);
+        for row in &rows[5..8] {
+            assert_eq!(row[0], "single cell");
+        }
+        assert_eq!(rows[8][0], "pooled");
+        // Without a legend, a one-species mix row is not resolved to a taxon.
+        let (headers, mut rows) = table(
+            &[
+                SC_SAMPLE_TYPE,
+                "characteristics[organism]",
+                "comment[data file]",
+            ],
+            &[&["single cell", "not available", "x_200ngH_0ngY.raw"]],
+        );
+        let bare = evidence_with(DeterministicMetadataScaffold::default());
+        apply_mass_amount_rows(&headers, &mut rows, &bare);
+        assert_eq!(rows[0][..2], ["bulk control", "not applicable"]);
     }
 
     #[test]
