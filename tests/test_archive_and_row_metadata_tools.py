@@ -371,6 +371,18 @@ class SearchParametersTest(unittest.TestCase):
         empty = "Raw file\tFixed modifications\tVariable modifications\na\t\tOxidation (M)\n"
         self.assertEqual(SEARCH.parse_summary(empty, unimod), {"a": None})
 
+    def test_mqpar_fractions_need_an_experiment_and_the_number_in_the_name(self):
+        mqpar = """<MaxQuantParams>
+  <filePaths><string>D:\\a_R03_R1.raw</string><string>D:\\b_U01.raw</string>
+    <string>D:\\c_F02.raw</string><string>D:\\d_SCX4.raw</string><string>D:\\e_5.raw</string></filePaths>
+  <experiments><string>liver</string><string>liver</string><string></string>
+    <string>liver</string><string>liver</string></experiments>
+  <fractions><short>3</short><short>101</short><short>2</short><short>4</short><short>32767</short></fractions>
+</MaxQuantParams>"""
+        # b: 101 is not in the name. c: no experiment. e: 32767 is "no fraction".
+        self.assertEqual(SEARCH.parse_mqpar_fractions(mqpar), {"a_r03_r1": "3", "d_scx4": "4"})
+        self.assertEqual(SEARCH.parse_mqpar_fractions(MQPAR), {})
+
     def test_parameter_files_inside_a_zip_are_read_by_range(self):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:

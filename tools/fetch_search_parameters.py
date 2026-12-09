@@ -9,15 +9,17 @@ stored in ``<annotations-dir>/<PXD>/sources/search_*`` and recorded in
 ``sources/search_manifest.tsv``.
 
 Then it writes ``<PXD>.search_params.row_metadata.tsv`` (the columns of
-``extract_depositor_row_metadata.py``) with the field ``search_modifications``
-for each data file. The value is the list of SDRF modification terms, joined
-with `` | ``, for example
+``extract_depositor_row_metadata.py``) with the fields ``search_modifications``
+and ``fraction_identifier`` for each data file. The modification value is the
+list of SDRF modification terms, joined with `` | ``, for example
 ``NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed | NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable``.
 
 Sources, in order of use for one data file:
 
 * ``mqpar.xml``: the parameter group of the raw file (``filePaths`` and
-  ``paramGroupIndices``), fixed and variable modifications.
+  ``paramGroupIndices``), fixed and variable modifications. Also the
+  fraction number of the raw file (``fractions``), see
+  ``parse_mqpar_fractions``.
 * ``summary.txt``: the ``Fixed modifications`` and ``Variable modifications``
   columns of the raw file row. Older MaxQuant versions write no ``Fixed
   modifications`` column, and many versions leave it empty although the
@@ -56,6 +58,7 @@ UNIMOD_JSON = Path(__file__).resolve().parents[1] / "crates/pride-scp-sdrf/templ
 PARAM_FILE = re.compile(r"(?i)(?:^|/)([^/]*mqpar[^/]*\.xml|summary\.txt)$")
 DATA_EXT = re.compile(r"(?i)\.(raw|wiff2?|d|mzml|mzxml)$")
 FIELD = "search_modifications"
+FRACTION_FIELD = "fraction_identifier"
 # MaxQuant names that differ from the Unimod name.
 ALIASES = {"deamidation": "Deamidated", "glygly": "GG"}
 # Isobaric and SILAC label names. The SDRF gives labels in comment[label].
@@ -132,17 +135,27 @@ def split_names(value: str) -> list[str]:
     return [v.strip() for v in value.split(";") if v.strip()]
 
 
+def strings(el) -> list[str]:
+    return [s.text.strip() for s in (el.findall("string") if el is not None else []) if s.text and s.text.strip()]
+
+
+def mqpar_root(text: str):
+    try:
+        return ET.fromstring(text)
+    except ET.ParseError:
+        return None
+
+
+def mqpar_files(root) -> list[str]:
+    return [re.split(r"[\\/]", s)[-1] for s in strings(root.find("filePaths"))]
+
+
 def parse_mqpar(text: str, unimod) -> dict[str, str | None]:
     """Raw file stem (lowercase) -> joined terms of its parameter group."""
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError:
+    root = mqpar_root(text)
+    if root is None:
         return {}
-
-    def strings(el) -> list[str]:
-        return [s.text.strip() for s in (el.findall("string") if el is not None else []) if s.text and s.text.strip()]
-
-    files = [re.split(r"[\\/]", s)[-1] for s in strings(root.find("filePaths"))]
+    files = mqpar_files(root)
     indices = [int(i.text) for i in root.findall("paramGroupIndices/int") if (i.text or "").strip().isdigit()]
     if len(indices) != len(files):
         indices = [0] * len(files)
@@ -156,6 +169,45 @@ def parse_mqpar(text: str, unimod) -> dict[str, str | None]:
         DATA_EXT.sub("", f).lower(): sets[i]
         for f, i in zip(files, indices)
         if i < len(sets)
+    }
+
+
+def name_numbers(stem: str) -> set[str]:
+    """Numbers of the file name tokens (``f03`` and ``scx3`` give ``3``)."""
+    return {m.group(1) for t in re.split(r"[_\-. ]+", stem) if (m := re.fullmatch(r"[a-z]*0*(\d+)", t.lower()))}
+
+
+def parse_mqpar_fractions(text: str) -> dict[str, str]:
+    """Raw file stem (lowercase) -> fraction number from mqpar.xml.
+
+    Only files with an experiment name give a value. Without an experiment
+    the depositor did not set up the experimental design, and the fraction is
+    the MaxQuant default. MaxQuant writes 32767 for "no fraction". The file
+    name must also contain the number as a token (``F3``, ``SCX3``, ``R03``):
+    depositors also use MaxQuant fractions only to control match between
+    runs, and these numbers are not in the file names.
+
+    On the manually curated SDRFs of sdrf-annotated-datasets, the value is the
+    curated fraction in 0.60 (5936/9900 files, even accessions) and 0.41
+    (4356/10636, odd) of the files. In 0.93 and 0.91 of the other files, the
+    curated SDRF gives fraction 1 for every file of the project. The agent
+    uses the value only for a cell without a value.
+    """
+    root = mqpar_root(text)
+    if root is None:
+        return {}
+    files = mqpar_files(root)
+    fractions = [(el.text or "").strip() for el in root.findall("fractions/short")]
+    experiments = [(el.text or "").strip() for el in root.findall("experiments/string")]
+    if not (len(files) == len(fractions) == len(experiments)):
+        return {}
+    return {
+        DATA_EXT.sub("", f).lower(): str(int(fraction))
+        for f, fraction, experiment in zip(files, fractions, experiments)
+        if experiment
+        and fraction.isdigit()
+        and 0 < int(fraction) < 32767
+        and str(int(fraction)) in name_numbers(DATA_EXT.sub("", f))
     }
 
 
@@ -312,12 +364,16 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
             by_stem.setdefault(DATA_EXT.sub("", Path(name).name).lower(), []).append(name)
     # Per source kind (0: mqpar.xml, 1: summary.txt): data file -> {value: source}.
     by_kind: list[dict[str, dict[str, str]]] = [{}, {}]
+    fractions: dict[str, dict[str, str]] = {}
     all_sets: set[str | None] = set()
     for path in manifest_sources(acc_dir / "sources"):
         text = path.read_text(encoding="utf-8", errors="replace")
         lower = path.name.lower()
         if lower.endswith(".xml"):
             kind, per_file = 0, parse_mqpar(text, unimod)
+            for stem, value in parse_mqpar_fractions(text).items():
+                for data_file in by_stem.get(stem, []):
+                    fractions.setdefault(data_file, {})[value] = path.name
         elif lower.endswith("summary.txt"):
             kind, per_file = 1, parse_summary(text, unimod)
         else:
@@ -334,14 +390,15 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
             for data_file in names:
                 values[data_file] = {only: "all parameter files of the project"}
     rows = []
-    for data_file, found in sorted(values.items()):
-        if len(found) != 1 or "" in found:
-            continue  # conflicting sets, or a name without a Unimod term
-        value, source = next(iter(found.items()))
-        rows.append({
-            "accession": accession, "data_file": data_file, "field": FIELD, "value": value,
-            "source_file": source, "source_sheet": "", "source_row": "", "range_end": "", "archive_file": "",
-        })
+    for field, per_file in ((FIELD, values), (FRACTION_FIELD, fractions)):
+        for data_file, found in sorted(per_file.items()):
+            if len(found) != 1 or "" in found:
+                continue  # conflicting values, or a name without a Unimod term
+            value, source = next(iter(found.items()))
+            rows.append({
+                "accession": accession, "data_file": data_file, "field": field, "value": value,
+                "source_file": source, "source_sheet": "", "source_row": "", "range_end": "", "archive_file": "",
+            })
     out = acc_dir / f"{accession}.search_params.row_metadata.tsv"
     if rows:
         with out.open("w", newline="", encoding="utf-8") as handle:
@@ -350,7 +407,12 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
             writer.writerows(rows)
     elif out.exists():
         out.unlink()
-    return {"accession": accession, "row_values": len(rows), "sets": len(all_sets)}
+    return {
+        "accession": accession,
+        "row_values": sum(r["field"] == FIELD for r in rows),
+        "fraction_values": sum(r["field"] == FRACTION_FIELD for r in rows),
+        "sets": len(all_sets),
+    }
 
 
 def main() -> int:
