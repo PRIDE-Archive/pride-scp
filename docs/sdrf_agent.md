@@ -110,7 +110,11 @@ sdrf-annotated-datasets. Sources:
   and others) occurs in the project record or the data file names (precision
   0.99).
 - Protocol text: modifications, tolerances, dissociation method, acquisition
-  method (DDA or DIA, only when the text names one; precision 0.97).
+  method (DDA or DIA, only when the text names one; precision 0.97). The
+  modification patterns cover carbamidomethyl, oxidation, protein N-terminal
+  acetyl, phospho, deamidation and pyro-Glu from Gln or Glu (precision 0.89
+  even and 0.88 odd against manually curated sets). TMT, SILAC and other
+  labels are not taken from the text (precision below 0.75).
 - File names: fraction, biological replicate and technical replicate tokens.
   In a fractionated project, a numbered file series gives the fraction number
   and one source name for each series. A cell line in the file name is used
