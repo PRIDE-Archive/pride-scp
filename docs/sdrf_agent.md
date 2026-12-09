@@ -15,6 +15,7 @@ accessions.txt
    |  python/stages/01..03                          publication manifest + full texts
    |  python/stages/04 (optional)                   per-publication model annotations
    |  scripts/list_all_archives.sh                  ZIP/RAR/7z member listings
+   |  tools/fetch_depositor_sources.py              PRIDE tables, supplements, abstracts (optional)
    |  tools/extract_depositor_row_metadata.py       depositor row tables (optional)
    |  pride-scp sdrf-resolve                        existing curated/submitted SDRFs
    |  pride-scp sdrf-discover-design                author RAW x channel tables
@@ -32,7 +33,7 @@ pride-scp sdrf-agent  ->  <output>/sdrf/<PXD>.sdrf.tsv + evidence/ + review/ + a
 |---|---|---|
 | `--snapshot DIR` | `pride-scp snapshot` | `projects/<PXD>.json`, `files/<PXD>.json`, `sdrf/` |
 | `--publication-manifest TSV` | `python/stages/01..03` | one row per publication with local text/PDF paths |
-| `--annotations-dir DIR` | stage 04, `list_all_archives.sh`, `extract_depositor_row_metadata.py` | `<PXD>/` with annotation JSON, `*.archive_members.tsv`, `*.row_metadata.tsv` |
+| `--annotations-dir DIR` | stage 04, `list_all_archives.sh`, `fetch_depositor_sources.py`, `extract_depositor_row_metadata.py` | `<PXD>/` with annotation JSON, `*.archive_members.tsv`, `*.row_metadata.tsv`, `*.abstract.evidence.txt` |
 | `--resolved-sdrf-dir DIR` | `pride-scp sdrf-resolve` | `resolved/<PXD>.sdrf.tsv` |
 | `--design-discovery-dir DIR` | `pride-scp sdrf-discover-design` | author design tables per accession |
 | `--explicit-row-mapping-manifest TSV` | curator | optional explicit RAW to sample mappings |
@@ -61,6 +62,9 @@ python3 python/stages/03_resolve_publication_content.py work/pubs_pdf.tsv --outp
 python3 python/stages/04_run_pride_scp_annotations.py work/publication_manifest.tsv \
   --targeted-script python/stages/pride_scp_targeted_ollama.py --all-valid-content --output-dir work
 scripts/list_all_archives.sh accessions.txt data/snapshot work/annotations
+# Optional. Run after the archive listings, so that tables can name archive members.
+python3 tools/fetch_depositor_sources.py --snapshot data/snapshot \
+  --accessions-file accessions.txt --annotations-dir work/annotations
 $B sdrf-resolve --accessions-file accessions.txt --snapshot data/snapshot --output work/sdrf_sources
 $B sdrf-discover-design --accessions-file accessions.txt --snapshot data/snapshot --output work/design
 
@@ -113,6 +117,17 @@ sdrf-annotated-datasets. Sources:
   1 without gaps (precision 0.87). The Cellosaurus accession and name come from the vendored
   dictionary `crates/pride-scp-sdrf/templates/cell_lines.json`. To update it,
   run `scripts/vendor_cell_lines.py` with a Cellosaurus `cellosaurus.txt`.
+- Depositor and publication tables (`tools/fetch_depositor_sources.py`):
+  cell line, Cellosaurus accession and fraction for each data file, and the
+  cleavage agent from a DIA-NN `--cut K*,R*` setting. A table value has
+  priority over the file name rules. Search result tables (many rows per data
+  file, or identification count columns) are not used. A fraction column is
+  used only when one sample has two or more fraction values. On 493 corpus
+  accessions with a publication, 14 have usable tables; all values that a
+  curated SDRF can check agree (fraction 264/264, cell line 33/33, cleavage
+  agent 9/9, odd accessions).
+- Publication abstracts (Europe PMC): added to the project text for the cell
+  line rule.
 - Template conventions: biological replicate `1` when no source numbers the
   replicates; fraction identifier `1` when the protocol does not name
   fractionation.

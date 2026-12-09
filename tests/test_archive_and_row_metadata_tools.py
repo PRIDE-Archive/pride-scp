@@ -217,6 +217,55 @@ class DepositorRowMetadataTest(unittest.TestCase):
         solo = [r for r in out if r["data_file"] == "solo.raw"]
         self.assertEqual(sorted(r["field"] for r in solo), ["instrument", "label_channels", "proteomics_data_acquisition_method"])
 
+    def test_file_column_by_values_stem_match_and_cellosaurus_join(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = Path(tmp) / "runs.tsv"
+            lines = Path(tmp) / "lines.tsv"
+            # No file name header: the column is found by its values, which
+            # lack the extension and the case of the inventory names.
+            runs.write_text(
+                "Automatic_MS_filename\tCell_line\tOffline fraction\n"
+                "run_a_1\tHeLa\t1\nrun_a_2\tHeLa\t2\nrun_b_1\tBC-1\t1\n"
+            )
+            lines.write_text("model\tCell_line\tIdentifier\nX1\tHeLa\tCVCL_0030\nX2\tBC-1\tCVCL_1079\n")
+            known = {f"run_{n}.raw": f"RUN_{n}.raw" for n in ("a_1", "a_2", "b_1")}
+            out, conflicts = ROWS.extract("PXD000001", [runs, lines], known)
+        self.assertEqual(conflicts, [])
+        got = {(r["data_file"], r["field"]): r["value"] for r in out}
+        self.assertEqual(got[("RUN_a_2.raw", "cell_line")], "HeLa")
+        self.assertEqual(got[("RUN_a_2.raw", "fraction_identifier")], "2")
+        self.assertEqual(got[("RUN_b_1.raw", "cellosaurus_accession")], "CVCL_1079")
+
+    def test_diann_trypsin_rule_gives_cleavage_agent_for_acquisitions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            params = Path(tmp) / "params.tsv"
+            params.write_text("Step\tCommand\nStep 1\tdiann --f x --cut K*,R* --missed-cleavages 1\n")
+            known = {"a.wiff": "a.wiff", "all.zip": "all.zip"}
+            out, _ = ROWS.extract("PXD000001", [params], known)
+        self.assertEqual(
+            [(r["data_file"], r["field"], r["value"]) for r in out],
+            [("a.wiff", "search_cleavage_agent", "NT=Trypsin;AC=MS:1001251")],
+        )
+
+    def test_search_result_tables_are_not_run_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            peptides = Path(tmp) / "peptides.csv"
+            lines = ["Source File,Fraction,Peptide"]
+            lines += [f"a.raw,31,PEP{i}" for i in range(50)] + [f"b.raw,32,PEP{i}" for i in range(50)]
+            peptides.write_text("\n".join(lines) + "\n")
+            runs = Path(tmp) / "runs.csv"
+            runs.write_text("File name,Fraction\na.raw,1\nb.raw,2\n")
+            summary = Path(tmp) / "summary.txt"
+            summary.write_text("Raw file\tFraction\tMS/MS\tMS/MS Identified\na\t2\t9\t5\nb\t2\t9\t5\n")
+            known = {"a.raw": "a.raw", "b.raw": "b.raw"}
+            self.assertEqual(ROWS.extract("PXD000001", [peptides], known)[0], [])
+            self.assertEqual(ROWS.extract("PXD000001", [summary], known)[0], [])
+            groups = Path(tmp) / "experimentalDesignTemplate.txt"
+            groups.write_text("Name\tFraction\tExperiment\na\t1\tctrl\nb\t3\ttreated\n")
+            self.assertEqual(ROWS.extract("PXD000001", [groups], known)[0], [])
+            out, _ = ROWS.extract("PXD000001", [runs], known)
+        self.assertEqual([(r["data_file"], r["value"]) for r in out], [("a.raw", "1"), ("b.raw", "2")])
+
 
 if __name__ == "__main__":
     unittest.main()

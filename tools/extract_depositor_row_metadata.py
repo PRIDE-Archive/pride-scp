@@ -16,10 +16,29 @@ exactly one organism; mixtures (HYE, "HeLa+Yeast") give "not applicable".
 
 Only columns whose header names a supported SDRF field are exported:
 organism/species, label (a channel set such as ``dimethyl_0_4_8``), scan mode
-(acquisition), instrument and target (the target-channel material). Values
-are copied verbatim; canonicalisation happens in the generator. A data file
-with conflicting non-empty values for one field across sheets is dropped for
-that field (fail closed) and reported on stderr.
+(acquisition), instrument, target (the target-channel material), cell line
+and fraction. Values are copied verbatim; canonicalisation happens in the
+generator. Search result tables (more than 40 rows per data file on average,
+for example one row per peptide, or two or more identification or score
+columns, for example MaxQuant ``summary.txt``) are not used. A fraction column
+is used only when one sample (the experiment or sample column, else the whole
+table) has at least two fraction values.
+A data file with conflicting non-empty values for one field across sheets is
+dropped for that field (fail closed) and reported on stderr.
+
+The file name column is the column with a file name header, or else the
+column whose values name inventory data files in at least half of the rows
+(at least three). A value matches a data file by its full name or by its name
+without the acquisition extension, in any case.
+
+Two values come from other parts of the same tables:
+
+* ``cellosaurus_accession``: a table with a column of Cellosaurus accessions
+  (``CVCL_0030``) maps the other values of each row (for example the cell line
+  name) to the accession. A cell line value that maps to one accession gives
+  the accession for its data files.
+* ``search_cleavage_agent``: a DIA-NN command line with ``--cut K*,R*`` (the
+  trypsin rule) gives trypsin for every acquisition file in the inventory.
 
 Some depositors abbreviate replicate series as a first file name plus the tail
 of the last one (for example ``run_01_S3-D1_1_4279.d`` with ``05_S3-D5_1_4283.d``
@@ -47,7 +66,23 @@ FIELD_HEADERS = {
     "proteomics_data_acquisition_method": re.compile(r"(?i)^\s*(scan mode|acquisition( mode| method)?)\s*$"),
     "instrument": re.compile(r"(?i)^\s*instrument\s*$"),
     "target_sample": re.compile(r"(?i)^\s*target\s*$"),
+    "cell_line": re.compile(r"(?i)^\s*cell[ _-]?lines?(?:[ _-]?name)?\s*$"),
+    "fraction_identifier": re.compile(
+        r"(?i)^\s*(?:offline[ _-]?)?fraction(?:[ _-]?(?:number|no\.?|id|identifier))?\s*$"
+    ),
 }
+CELLOSAURUS = re.compile(r"^CVCL_[A-Z0-9]{4}$")
+DIANN_TRYPSIN_CUT = re.compile(r"--cut\s+['\"]?K\*,R\*(?:,!\*P)?['\"]?(?:\s|$)")
+TRYPSIN = "NT=Trypsin;AC=MS:1001251"
+ACQUISITION = re.compile(r"(?i)\.(raw|wiff2?|mzml|mzxml|d|d\.zip)$")
+FILE_COLUMN_SCAN_ROWS = 2000
+# More rows per data file than this marks a search result table (a TMTpro
+# design table has at most 18 channel rows per file).
+MAX_ROWS_PER_FILE = 40
+# Identification and score columns of search engine output.
+RESULT_HEADER = re.compile(
+    r"(?i)\bms/?ms\b|\bidentified\b|\bpsms?\b|\bq-?value\b|\bscore\b|^peptides?\b|\bintensity\b"
+)
 # Run-group tables: one row per experiment, naming the RAW-file tags (dates or
 # name fragments) that belong to it and describing the sample in free text.
 TAG_HEADER = re.compile(r"(?i)^\s*(raw ?)?file ?(name ?)?tags?\s*$")
@@ -66,6 +101,10 @@ FIELDS = [
     "range_end", "archive_file",
 ]
 BLANK = {"", "-", "n/a", "na"}
+# Sample column of a run table (MaxQuant experimentalDesign "Experiment").
+GROUP_HEADER = re.compile(r"(?i)^\s*(experiment|sample(?: ?name)?)\s*$")
+# Some depositor tables hold long free text (protocols) in one cell.
+csv.field_size_limit(1 << 24)
 
 
 def local(tag: str) -> str:
@@ -140,19 +179,79 @@ def xlsx_tables(data: bytes) -> list[tuple[str, list[list[str]]]]:
 
 def delimited_table(data: bytes, delimiter: str) -> list[tuple[str, list[list[str]]]]:
     text = data.decode("utf-8-sig", errors="replace")
-    return [("", [[" ".join(c.split()) for c in row] for row in csv.reader(io.StringIO(text), delimiter=delimiter)])]
+    rows = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
+    return [("", [[" ".join(c.split()) for c in row] for row in rows])]
 
 
 def tables_for(path: Path) -> list[tuple[str, list[list[str]]]]:
     data = path.read_bytes()
     suffix = path.suffix.lower()
     if suffix == ".xlsx":
-        return xlsx_tables(data)
+        try:
+            return xlsx_tables(data)
+        except (zipfile.BadZipFile, ET.ParseError, KeyError, StopIteration) as err:
+            # A damaged or mislabeled workbook gives no rows; the other
+            # tables of the accession are still read.
+            print(f"unreadable workbook {path.name}: {type(err).__name__}", file=sys.stderr)
+            return []
     if suffix == ".tsv" or suffix == ".txt":
         return delimited_table(data, "\t")
     if suffix == ".csv":
         return delimited_table(data, ",")
     return []
+
+
+def stem_index(known: dict[str, str]) -> dict[str, str]:
+    """Inventory names without the acquisition extension (unique stems only)."""
+    counts: dict[str, list[str]] = {}
+    for lower, name in known.items():
+        stem = ACQUISITION.sub("", lower)
+        if stem != lower:
+            counts.setdefault(stem, []).append(name)
+    return {stem: names[0] for stem, names in counts.items() if len(names) == 1}
+
+
+def resolve(name: str, known: dict[str, str], stems: dict[str, str]) -> str | None:
+    lower = name.strip().rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+    return known.get(lower) or stems.get(ACQUISITION.sub("", lower))
+
+
+def file_column(rows: list[list[str]], known: dict[str, str], stems: dict[str, str]) -> tuple[int, int] | None:
+    """(header row, column) of the column whose values name inventory files.
+
+    The header row is the row above the first value that names a file, so
+    that title rows above the header are skipped.
+    """
+    best, best_hits = None, 0
+    width = max((len(r) for r in rows[:21 + FILE_COLUMN_SCAN_ROWS]), default=0)
+    for col in range(width):
+        first = next(
+            (i for i, r in enumerate(rows[1:21], start=1) if col < len(r) and resolve(r[col], known, stems)),
+            None,
+        )
+        if first is None:
+            continue
+        body = rows[first: first + FILE_COLUMN_SCAN_ROWS]
+        values = [r[col] for r in body if col < len(r) and r[col].strip()]
+        hits = sum(1 for v in values if resolve(v, known, stems))
+        if hits >= 3 and hits * 2 >= len(values) and hits > best_hits:
+            best, best_hits = (first - 1, col), hits
+    return best
+
+
+def cellosaurus_names(tables: list[list[list[str]]]) -> dict[str, str]:
+    """Lowercase row value -> Cellosaurus accession, from rows that have one."""
+    found: dict[str, set[str]] = {}
+    for rows in tables:
+        for row in rows:
+            accessions = {c for c in row if CELLOSAURUS.match(c)}
+            if len(accessions) != 1:
+                continue
+            accession = next(iter(accessions))
+            for cell in row:
+                if cell and not CELLOSAURUS.match(cell):
+                    found.setdefault(cell.lower(), set()).add(accession)
+    return {name: next(iter(acc)) for name, acc in found.items() if len(acc) == 1}
 
 
 def inventory(files_json: Path) -> dict[str, str]:
@@ -205,6 +304,28 @@ def tag_table_values(
     return values
 
 
+def result_table(
+    header: list[str], rows: list[list[str]], file_col: int, known: dict[str, str], stems: dict[str, str]
+) -> bool:
+    """True for search result tables (one row per peptide or protein site, or
+    a search engine run summary such as MaxQuant ``summary.txt``).
+
+    A run table has one row per data file, or one per channel or sample of a
+    data file. A result table names each data file in many rows or has
+    identification count columns. Its fraction column is the setting of the
+    search engine, not the fraction of the study.
+    """
+    if sum(1 for c in header if RESULT_HEADER.search(c)) >= 2:
+        return True
+    counts: dict[str, int] = {}
+    for row in rows:
+        if file_col < len(row):
+            data_file = resolve(row[file_col].strip().rsplit("/", 1)[-1], known, stems)
+            if data_file:
+                counts[data_file] = counts.get(data_file, 0) + 1
+    return bool(counts) and sum(counts.values()) > MAX_ROWS_PER_FILE * len(counts)
+
+
 def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple[list[dict[str, str]], list[str]]:
     """Per-file values for inventory files plus range rows for abbreviated series.
 
@@ -214,50 +335,89 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
     """
     values: dict[tuple[str, str], dict[str, dict[str, str]]] = {}
     ranges: list[dict[str, str]] = []
-    for source in sources:
-        for sheet, rows in tables_for(source):
-            header_row = next((i for i, r in enumerate(rows[:20]) if any(FILE_HEADER.match(c) for c in r)), None)
-            if header_row is None:
-                base = {"source_file": source.name, "source_sheet": sheet}
-                for key, by_value in tag_table_values(rows, known, base).items():
-                    for value, prov in by_value.items():
-                        values.setdefault(key, {}).setdefault(value, prov)
-                continue
-            header = rows[header_row]
+    stems = stem_index(known)
+    loaded = [(source, sheet, rows) for source in sources for sheet, rows in tables_for(source)]
+    cell_line_accessions = cellosaurus_names([rows for _, _, rows in loaded])
+    for source, sheet, rows in loaded:
+        cut = next(
+            ((i, c) for i, r in enumerate(rows) for c in r if DIANN_TRYPSIN_CUT.search(c)), None
+        )
+        if cut is not None:
+            prov = {"source_file": source.name, "source_sheet": sheet, "source_row": str(cut[0] + 1)}
+            for data_file in known.values():
+                if ACQUISITION.search(data_file):
+                    values.setdefault((data_file, "search_cleavage_agent"), {}).setdefault(TRYPSIN, prov)
+        header_row = next((i for i, r in enumerate(rows[:20]) if any(FILE_HEADER.match(c) for c in r)), None)
+        found = file_column(rows, known, stems)
+        if found is not None and (header_row is None or found[0] == header_row):
+            header_row = found[0]
+        if header_row is None:
+            base = {"source_file": source.name, "source_sheet": sheet}
+            for key, by_value in tag_table_values(rows, known, base).items():
+                for value, prov in by_value.items():
+                    values.setdefault(key, {}).setdefault(value, prov)
+            continue
+        header = rows[header_row]
+        if found is not None and found[0] == header_row:
+            file_col = found[1]
+        else:
             file_col = next(i for i, c in enumerate(header) if FILE_HEADER.match(c))
-            field_cols = {
-                field: i for field, rx in FIELD_HEADERS.items() for i, c in enumerate(header) if rx.match(c)
-            }
-            range_col = next((i for i, c in enumerate(header) if RANGE_HEADER.match(c)), None)
-            archive_col = next((i for i, c in enumerate(header) if ARCHIVE_HEADER.match(c)), None)
-            if not field_cols:
+        field_cols = {
+            field: i for field, rx in FIELD_HEADERS.items() for i, c in enumerate(header) if rx.match(c)
+        }
+        range_col = next((i for i, c in enumerate(header) if RANGE_HEADER.match(c)), None)
+        archive_col = next((i for i, c in enumerate(header) if ARCHIVE_HEADER.match(c)), None)
+        if not field_cols:
+            continue
+        if result_table(header, rows[header_row + 1:], file_col, known, stems):
+            continue
+        fraction_col = field_cols.get("fraction_identifier")
+        if fraction_col is not None:
+            # A fraction series has at least two fractions of one sample. One
+            # value for all files, or one value per experiment, is a search
+            # engine setting (MaxQuant fraction groups for match between
+            # runs), not a fraction of the study.
+            group_col = next((i for i, c in enumerate(header) if GROUP_HEADER.match(c)), None)
+            groups: dict[str, set[str]] = {}
+            for row in rows[header_row + 1:]:
+                if fraction_col < len(row) and file_col < len(row) and resolve(
+                    row[file_col].strip().rsplit("/", 1)[-1], known, stems
+                ):
+                    group = row[group_col].strip() if group_col is not None and group_col < len(row) else ""
+                    groups.setdefault(group, set()).add(row[fraction_col].strip().lower())
+            if not any(len(values - BLANK) >= 2 for values in groups.values()):
+                del field_cols["fraction_identifier"]
+                if not field_cols:
+                    continue
+        for offset, row in enumerate(rows[header_row + 1:], start=header_row + 2):
+            if file_col >= len(row):
                 continue
-            for offset, row in enumerate(rows[header_row + 1:], start=header_row + 2):
-                if file_col >= len(row):
-                    continue
-                name = row[file_col].strip().rsplit("/", 1)[-1]
-                cell = lambda col: row[col].strip() if col is not None and col < len(row) else ""
-                prov = {"source_file": source.name, "source_sheet": sheet, "source_row": str(offset)}
-                tail = cell(range_col)
-                archive = known.get(cell(archive_col).lower(), "")
-                if tail.lower() not in BLANK and archive and name:
-                    for field, col in field_cols.items():
-                        value = cell(col)
-                        if value.lower() in BLANK:
-                            continue
-                        ranges.append({
-                            "accession": accession, "data_file": name, "field": field, "value": value,
-                            **prov, "range_end": tail, "archive_file": archive,
-                        })
-                    continue
-                data_file = known.get(name.lower()) or (name if archive else None)
-                if not data_file:
-                    continue
+            name = row[file_col].strip().rsplit("/", 1)[-1]
+            cell = lambda col: row[col].strip() if col is not None and col < len(row) else ""
+            prov = {"source_file": source.name, "source_sheet": sheet, "source_row": str(offset)}
+            tail = cell(range_col)
+            archive = known.get(cell(archive_col).lower(), "")
+            if tail.lower() not in BLANK and archive and name:
                 for field, col in field_cols.items():
                     value = cell(col)
                     if value.lower() in BLANK:
                         continue
-                    values.setdefault((data_file, field), {}).setdefault(value, prov)
+                    ranges.append({
+                        "accession": accession, "data_file": name, "field": field, "value": value,
+                        **prov, "range_end": tail, "archive_file": archive,
+                    })
+                continue
+            data_file = resolve(name, known, stems) or (name if archive else None)
+            if not data_file:
+                continue
+            for field, col in field_cols.items():
+                value = cell(col)
+                if value.lower() in BLANK:
+                    continue
+                values.setdefault((data_file, field), {}).setdefault(value, prov)
+                accession_value = cell_line_accessions.get(value.lower()) if field == "cell_line" else None
+                if accession_value:
+                    values.setdefault((data_file, "cellosaurus_accession"), {}).setdefault(accession_value, prov)
     out, conflicts = [], []
     for (data_file, field), by_value in sorted(values.items()):
         if len(by_value) != 1:

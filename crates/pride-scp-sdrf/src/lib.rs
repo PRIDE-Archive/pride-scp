@@ -340,11 +340,11 @@ struct DeterministicMetadataScaffold {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-struct DepositorRowValue {
-    data_file: String,
-    field: String,
-    value: String,
-    source: String,
+pub(crate) struct DepositorRowValue {
+    pub(crate) data_file: String,
+    pub(crate) field: String,
+    pub(crate) value: String,
+    pub(crate) source: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -775,12 +775,18 @@ fn looks_raw(name: &str, category: &str) -> bool {
 /// rules were evaluated: PRIDE metadata and file records, no publication text.
 /// Publication text often names other study types (for example single-cell
 /// work in the introduction).
-fn build_template_context(mode: &str, project: &Value, files: &Value) -> TemplateContext {
+fn build_template_context(
+    mode: &str,
+    project: &Value,
+    files: &Value,
+    abstracts: &str,
+) -> TemplateContext {
     let (mode, explicit) = template_projection::parse_template_mode(mode);
     if mode == template_projection::TEMPLATE_MODE_SINGLE_CELL {
         return TemplateContext::default();
     }
-    let facts = template_projection::project_facts(project);
+    let mut facts = template_projection::project_facts(project);
+    facts.abstracts = abstracts.to_string();
     if mode != template_projection::TEMPLATE_MODE_AUTO {
         return TemplateContext {
             mode,
@@ -2518,6 +2524,11 @@ const DEPOSITOR_ROW_FIELDS: &[&str] = &[
     "proteomics_data_acquisition_method",
     "instrument",
     "target_sample",
+    // Used only by template mode (`template_projection`).
+    "cell_line",
+    "cellosaurus_accession",
+    "fraction_identifier",
+    "search_cleavage_agent",
 ];
 
 /// A depositor series row names its first acquisition in full and only the
@@ -2665,6 +2676,30 @@ fn attribute_resolved_files_to_depositor_series(
         }
     }
     out
+}
+
+/// Publication abstracts in `<annotations>/<PXD>/*.abstract.evidence.txt`
+/// (written by `tools/fetch_depositor_sources.py`), joined.
+fn publication_abstracts(root: &Path, accession: &str) -> Result<String> {
+    let dir = root.join(accession);
+    if !dir.is_dir() {
+        return Ok(String::new());
+    }
+    let mut paths = fs::read_dir(&dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".abstract.evidence.txt"))
+        })
+        .collect::<Vec<_>>();
+    paths.sort();
+    let mut out = String::new();
+    for path in paths {
+        out.push_str(&fs::read_to_string(&path)?);
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// Load `<annotations>/<PXD>/*.row_metadata.tsv` (written by
@@ -5749,7 +5784,12 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         &archive_members,
     )?;
     metadata_scaffold.archive_members = archive_members;
-    let template_context = build_template_context(&opts.template_mode, &project, &files);
+    let template_context = build_template_context(
+        &opts.template_mode,
+        &project,
+        &files,
+        &publication_abstracts(&opts.annotations_dir, accession)?,
+    );
 
     Ok(DatasetEvidence {
         accession: accession.to_string(),
@@ -19859,6 +19899,77 @@ mod v18_generalization_tests {
             prideqc_runtime: None,
             template_context: Default::default(),
         }
+    }
+
+    #[test]
+    fn template_projection_fills_from_depositor_tables() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        let value = |file: &str, field: &str, value: &str| DepositorRowValue {
+            data_file: file.into(),
+            field: field.into(),
+            value: value.into(),
+            source: "pride_annotation.xlsx:Sheet1:2".into(),
+        };
+        scaffold.row_values = vec![
+            value("a.raw", "cell_line", "BC-1"),
+            value("a.raw", "cellosaurus_accession", "CVCL_1079"),
+            value("a.raw", "fraction_identifier", "7"),
+            value("a.raw", "search_cleavage_agent", "NT=Trypsin;AC=MS:1001251"),
+            value("b.raw", "fraction_identifier", "first"),
+        ];
+        let mut evidence = evidence_with(scaffold);
+        evidence.template_context = TemplateContext {
+            mode: "auto".into(),
+            templates: vec!["ms-proteomics".into(), "human".into(), "cell-lines".into()],
+            ..Default::default()
+        };
+        let headers = [
+            "source name",
+            "characteristics[organism]",
+            "comment[cleavage agent details]",
+            "comment[fraction identifier]",
+            "comment[data file]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let rows = vec![
+            [
+                "s1",
+                "Homo sapiens",
+                "not available",
+                "not available",
+                "a.raw",
+            ]
+            .map(String::from)
+            .to_vec(),
+            [
+                "s2",
+                "Homo sapiens",
+                "not available",
+                "not available",
+                "b.raw",
+            ]
+            .map(String::from)
+            .to_vec(),
+        ];
+        let (out_headers, out_rows, issues) =
+            crate::template_projection::project_to_templates(&headers, &rows, &evidence);
+        let col = |name: &str| out_headers.iter().position(|h| h == name).unwrap();
+        assert_eq!(out_rows[0][col("characteristics[cell line]")], "BC-1");
+        assert_eq!(
+            out_rows[0][col("characteristics[cellosaurus accession]")],
+            "CVCL_1079"
+        );
+        assert_eq!(out_rows[0][col("comment[fraction identifier]")], "7");
+        assert_eq!(
+            out_rows[0][col("comment[cleavage agent details]")],
+            "NT=Trypsin;AC=MS:1001251"
+        );
+        // A fraction value that is not a number is not used.
+        assert_ne!(out_rows[1][col("comment[fraction identifier]")], "first");
+        assert!(issues
+            .iter()
+            .any(|i| i.message.contains("depositor table pride_annotation.xlsx")));
     }
 
     #[test]

@@ -49,6 +49,9 @@ pub(crate) struct ProjectFacts {
     pub title: String,
     #[serde(default)]
     pub description: String,
+    /// Publication abstracts from Europe PMC (annotations directory).
+    #[serde(default)]
+    pub abstracts: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -127,6 +130,7 @@ pub(crate) fn project_facts(project: &Value) -> ProjectFacts {
         data_protocol: text("dataProcessingProtocol"),
         title: text("title"),
         description: text("projectDescription"),
+        abstracts: String::new(),
     }
 }
 
@@ -759,9 +763,22 @@ pub(crate) fn project_to_templates(
         _ => None,
     };
     let cell_line_text = format!(
-        "{}\n{}\n{}",
-        facts.title, facts.description, facts.sample_protocol
+        "{}\n{}\n{}\n{}",
+        facts.title, facts.description, facts.sample_protocol, facts.abstracts
     );
+    // Per-data-file values from depositor and supplementary tables.
+    let mut table: HashMap<(String, String), (String, String)> = HashMap::new();
+    for v in &evidence.metadata_scaffold.row_values {
+        table.insert(
+            (v.data_file.to_ascii_lowercase(), v.field.clone()),
+            (v.value.trim().to_string(), v.source.clone()),
+        );
+    }
+    let table_value = |file: &str, field: &str| {
+        table
+            .get(&(file.to_ascii_lowercase(), field.to_string()))
+            .filter(|(v, _)| !is_missing(v))
+    };
     let text_cell_lines = crate::template_cell_lines::text_cell_lines(&cell_line_text);
     let cell_line_col = headers
         .iter()
@@ -791,17 +808,23 @@ pub(crate) fn project_to_templates(
         let data_file = source_index("comment[data file]")
             .map(|j| row[j].clone())
             .unwrap_or_default();
-        // Cell line of the row: the value in the table, else the one cell
-        // line that the file name and the project text both name.
+        // Cell line of the row: the value in the SDRF draft, else a
+        // depositor table value, else the one cell line that the file name
+        // and the project text both name.
         let existing_cell_line = cell_line_col
             .map(|j| row[j].clone())
             .filter(|v| !is_missing(v));
-        let (cell_line, cell_line_source) = match &existing_cell_line {
-            Some(v) => (
+        let table_cell_line = table_value(&data_file, "cell_line");
+        let (cell_line, cell_line_source) = match (&existing_cell_line, table_cell_line) {
+            (Some(v), _) => (
                 crate::template_cell_lines::lookup(v),
                 format!("Cellosaurus entry of the cell line value '{v}'"),
             ),
-            None => (
+            (None, Some((v, _))) => (
+                crate::template_cell_lines::lookup(v),
+                format!("Cellosaurus entry of the cell line value '{v}'"),
+            ),
+            (None, None) => (
                 crate::template_cell_lines::file_cell_line(&data_file, &text_cell_lines),
                 "cell line named in the data file name and the project text (Cellosaurus)"
                     .to_string(),
@@ -855,13 +878,22 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "characteristics[cell line]" if is_missing(&existing) => {
-                    if let Some(c) = cell_line {
+                    if let Some((v, source)) = table_cell_line {
+                        set(v.clone(), format!("depositor table {source}"));
+                    } else if let Some(c) = cell_line {
                         set(c.name.clone(), cell_line_source.clone());
                     }
                 }
                 "characteristics[cellosaurus accession]" if is_missing(&existing) => {
-                    if let Some(c) = cell_line {
+                    if let Some((v, source)) = table_value(&data_file, "cellosaurus_accession") {
+                        set(v.clone(), format!("depositor table {source}"));
+                    } else if let Some(c) = cell_line {
                         set(c.accession.clone(), cell_line_source.clone());
+                    }
+                }
+                "comment[cleavage agent details]" if is_missing(&existing) => {
+                    if let Some((v, source)) = table_value(&data_file, "search_cleavage_agent") {
+                        set(v.clone(), format!("search engine settings in {source}"));
                     }
                 }
                 "characteristics[cellosaurus name]" if is_missing(&existing) => {
@@ -920,7 +952,11 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "comment[fraction identifier]" if is_missing(&existing) => {
-                    if let Some(n) = fraction_number(&data_file) {
+                    let table_fraction = table_value(&data_file, "fraction_identifier")
+                        .filter(|(v, _)| v.parse::<u32>().is_ok());
+                    if let Some((v, source)) = table_fraction {
+                        set(v.clone(), format!("depositor table {source}"));
+                    } else if let Some(n) = fraction_number(&data_file) {
                         set(n, "file name fraction token".into());
                     } else if let Some((_, n)) = series.get(&data_file) {
                         set(
