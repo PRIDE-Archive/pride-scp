@@ -58,6 +58,8 @@ DATA_EXT = re.compile(r"(?i)\.(raw|wiff2?|d|mzml|mzxml)$")
 FIELD = "search_modifications"
 # MaxQuant names that differ from the Unimod name.
 ALIASES = {"deamidation": "Deamidated", "glygly": "GG"}
+# Isobaric and SILAC label names. The SDRF gives labels in comment[label].
+LABEL_NAME = re.compile(r"(?i)^(tmt|itraq|label:|dimeth(?:lys|nter)\d|lys\d|arg\d)")
 # Sites of modifications whose MaxQuant name has no site in parentheses.
 DEFAULT_SITES = {
     "Gln->pyro-Glu": ("Q", "Any N-term"),
@@ -111,16 +113,19 @@ def sdrf_term(raw: str, fixed: bool, unimod: dict[str, tuple[str, str]]) -> str 
 
 
 def modification_set(fixed: list[str], variable: list[str], unimod) -> str | None:
-    """Joined SDRF terms (fixed first), or None when a name has no term."""
-    terms = []
+    """Joined SDRF terms, or None when a name has no term. Fixed terms come
+    first, each type in sorted order, so that one set gives one string.
+    Label names are left out."""
+    terms: set[tuple[bool, str]] = set()
     for names, is_fixed in ((fixed, True), (variable, False)):
         for raw in names:
+            if LABEL_NAME.match(raw.strip()):
+                continue
             term = sdrf_term(raw, is_fixed, unimod)
             if term is None:
                 return None
-            if term not in terms:
-                terms.append(term)
-    return " | ".join(terms) if terms else None
+            terms.add((not is_fixed, term))
+    return " | ".join(term for _, term in sorted(terms)) if terms else None
 
 
 def split_names(value: str) -> list[str]:
@@ -207,19 +212,27 @@ def zip_members(url: str, size: int, limit: int) -> list[tuple[str, int, int, in
                     if offset == 0xFFFFFFFF and vals:
                         offset = vals.pop(0)
                 q += 4 + length
-        if PARAM_FILE.search(name) and usize <= limit and method in (0, 8):
+        # A deflated text file is smaller than the limit; a member whose data
+        # is outside the archive is damaged.
+        in_range = csize <= limit and offset + csize <= size
+        if PARAM_FILE.search(name) and usize <= limit and in_range and method in (0, 8):
             out.append((name, method, csize, offset))
         p += 46 + nlen + elen + clen
     return out
 
 
-def read_member(url: str, method: int, csize: int, offset: int) -> bytes:
+def read_member(url: str, method: int, csize: int, offset: int, limit: int) -> bytes:
+    """Member data. The central directory size can be wrong, so the limit
+    also applies to the decompressed data."""
     header = archives.fetch(url, offset, 30)
     if header[:4] != b"PK\x03\x04":
         raise ValueError("no local file header")
     nlen, elen = struct.unpack("<HH", header[26:30])
     data = archives.fetch(url, offset + 30 + nlen + elen, csize)
-    return data if method == 0 else zlib.decompress(data, -15)
+    out = data if method == 0 else zlib.decompressobj(-15).decompress(data, limit + 1)
+    if len(out) > limit:
+        raise ValueError("member is larger than the limit")
+    return out
 
 
 def file_url(item: dict) -> str:
@@ -257,10 +270,15 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 except Exception as err:  # recorded, not fatal
                     manifest.append({"url": url, "member": "", "file": "", "status": f"error:{type(err).__name__}:{err}"})
                     continue
-                for mname, method, csize, offset in members:
-                    local = src_dir / f"search_{depositor.safe_name(Path(name).stem + '__' + mname)}"
+                # The index makes the local name unique; the base name of the
+                # member stays at the end, so that its suffix gives the kind.
+                for index, (mname, method, csize, offset) in enumerate(members):
+                    local = src_dir / (
+                        f"search_{depositor.safe_name(Path(name).stem)[:60]}__{zips}_{index}__"
+                        f"{depositor.safe_name(mname.rsplit('/', 1)[-1])}"
+                    )
                     try:
-                        local.write_bytes(read_member(url, method, csize, offset))
+                        local.write_bytes(read_member(url, method, csize, offset, limit))
                         status = "ok"
                     except Exception as err:
                         status = f"error:{type(err).__name__}:{err}"
@@ -270,6 +288,17 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
             writer.writeheader()
             writer.writerows(manifest)
     return extract_accession(accession, files_path, root / accession)
+
+
+def manifest_sources(src_dir: Path) -> list[Path]:
+    """Files that the last download wrote (status ``ok`` in
+    ``search_manifest.tsv``). Files of an earlier download are not read."""
+    manifest = src_dir / "search_manifest.tsv"
+    if not manifest.exists():
+        return []
+    with manifest.open(newline="", encoding="utf-8") as handle:
+        names = {r["file"] for r in csv.DictReader(handle, delimiter="\t") if r.get("status") == "ok" and r.get("file")}
+    return [src_dir / n for n in sorted(names) if (src_dir / n).is_file()]
 
 
 def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
@@ -284,9 +313,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     # Per source kind (0: mqpar.xml, 1: summary.txt): data file -> {value: source}.
     by_kind: list[dict[str, dict[str, str]]] = [{}, {}]
     all_sets: set[str | None] = set()
-    for path in sorted((acc_dir / "sources").glob("search_*")):
-        if path.name == "search_manifest.tsv":
-            continue
+    for path in manifest_sources(acc_dir / "sources"):
         text = path.read_text(encoding="utf-8", errors="replace")
         lower = path.name.lower()
         if lower.endswith(".xml"):

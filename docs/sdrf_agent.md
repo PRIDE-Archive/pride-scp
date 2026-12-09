@@ -127,11 +127,11 @@ sdrf-annotated-datasets. Sources:
   isobaric labels are not included. The Unimod names come from
   `crates/pride-scp-sdrf/templates/unimod.json` (written by
   `scripts/vendor_unimod.py`). Rows with the same set as the manually curated
-  row (labels left out): 0.59 even (382 projects) and 0.51 odd (412
+  row (labels left out): 0.59 even (384 projects) and 0.51 odd (413
   projects), against 0.46 and 0.35 for the protocol text rule on the same
   rows. Most differences are modifications of the search that the curated
   file does not list, for example protein N-terminal acetyl (recall 0.96,
-  precision 0.82 even and 0.78 odd).
+  precision 0.81 even and 0.77 odd).
 - File names: fraction, biological replicate and technical replicate tokens.
   In a fractionated project, a numbered file series gives the fraction number
   and one source name for each series. A cell line in the file name is used

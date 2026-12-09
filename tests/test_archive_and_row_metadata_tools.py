@@ -1,7 +1,9 @@
+import argparse
 import csv
 import http.server
 import importlib.util
 import io
+import json
 import tempfile
 import threading
 import unittest
@@ -299,7 +301,7 @@ MQPAR = """<?xml version="1.0"?>
 <MaxQuantParams>
   <filePaths><string>D:\\runs\\a.raw</string><string>D:\\runs\\b.raw</string></filePaths>
   <paramGroupIndices><int>0</int><int>1</int></paramGroupIndices>
-  <fixedModifications><string>Carbamidomethyl (C)</string></fixedModifications>
+  <fixedModifications><string>Carbamidomethyl (C)</string><string>TMT10plex (K)</string></fixedModifications>
   <parameterGroups>
     <parameterGroup>
       <variableModifications><string>Oxidation (M)</string><string>Acetyl (Protein N-term)</string></variableModifications>
@@ -333,8 +335,16 @@ class SearchParametersTest(unittest.TestCase):
         groups = SEARCH.parse_mqpar(MQPAR, unimod)
         self.assertEqual(
             groups["a"],
-            "NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed | NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable"
-            " | NT=Acetyl;AC=UNIMOD:1;PP=Protein N-term;MT=Variable",
+            "NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed | NT=Acetyl;AC=UNIMOD:1;PP=Protein N-term;MT=Variable"
+            " | NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable",
+        )
+        # Labels (TMT10plex, SILAC labelMods) are not modifications here.
+        self.assertNotIn("TMT", groups["a"])
+        # One set gives one string, in any input order.
+        names = ["Oxidation (M)", "Acetyl (Protein N-term)"]
+        self.assertEqual(
+            SEARCH.modification_set(["Carbamidomethyl (C)"], names, unimod),
+            SEARCH.modification_set(["Carbamidomethyl (C)"], names[::-1], unimod),
         )
         # One name without a Unimod term: no value for the group (fail closed).
         self.assertIsNone(groups["b"])
@@ -363,7 +373,26 @@ class SearchParametersTest(unittest.TestCase):
         members = SEARCH.zip_members(url, len(payload), 1 << 20)
         self.assertEqual([m[0] for m in members], ["combined/txt/summary.txt", "mqpar.xml"])
         name, method, csize, offset = members[1]
-        self.assertEqual(SEARCH.read_member(url, method, csize, offset).decode(), MQPAR)
+        self.assertEqual(SEARCH.read_member(url, method, csize, offset, 1 << 20).decode(), MQPAR)
+        # The limit applies to the decompressed data, not only to the declared size.
+        with self.assertRaises(ValueError):
+            SEARCH.read_member(url, method, csize, offset, 100)
+
+    def test_members_with_one_local_name_are_kept_apart(self):
+        payload = zip_bytes({"a/mqpar.xml": MQPAR.encode(), "a_mqpar.xml": b"<other/>"})
+        url = ArchiveMemberListingTest.serve(self, payload)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "files").mkdir()
+            item = {"fileName": "txt.zip", "fileSizeBytes": len(payload), "publicFileLocations": [{"value": url}]}
+            (root / "files" / "PXD000001.json").write_text(json.dumps([item, {"fileName": "a.raw"}]))
+            args = argparse.Namespace(max_member_mb=5, max_zips=30, reuse=False)
+            result = SEARCH.fetch_accession("PXD000001", root, root / "out", args)
+            sources = root / "out" / "PXD000001" / "sources"
+            manifest = list(csv.DictReader((sources / "search_manifest.tsv").read_text().splitlines(), delimiter="\t"))
+            self.assertEqual(len({r["file"] for r in manifest if r["status"] == "ok"}), 2)
+            self.assertIn("<other/>", [p.read_text() for p in SEARCH.manifest_sources(sources)])
+        self.assertEqual(result["row_values"], 1)
 
     def test_rows_only_for_inventory_files_with_one_set(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -373,6 +402,9 @@ class SearchParametersTest(unittest.TestCase):
             sources = root / "PXD000001" / "sources"
             sources.mkdir(parents=True)
             (sources / "search_mqpar.xml").write_text(MQPAR)
+            # A file of an earlier download is not in the manifest: not read.
+            (sources / "search_old_mqpar.xml").write_text(MQPAR.replace("Oxidation (M)", "Phospho (STY)"))
+            (sources / "search_manifest.tsv").write_text("url\tmember\tfile\tstatus\nu\t\tsearch_mqpar.xml\tok\n")
             SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
             out = root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv"
             rows = list(csv.DictReader(out.read_text().splitlines(), delimiter="\t"))
