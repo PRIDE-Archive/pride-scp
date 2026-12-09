@@ -5,11 +5,13 @@
 //! `template_detection`), and columns that the single-cell generator does not
 //! fill are completed from source metadata with fixed rules:
 //!
-//! - PRIDE project metadata: organism, identified PTMs, instrument,
-//!   quantification method.
+//! - PRIDE project metadata: organism, identified PTMs, instrument (only one
+//!   in the project), quantification method.
 //! - Protocol text: modification parameters, mass tolerances, dissociation
-//!   method.
-//! - Repository file names: fraction and technical replicate numbers.
+//!   and acquisition method.
+//! - Repository file names: fraction, biological and technical replicate
+//!   numbers, and the cell line when the project text names the same cell
+//!   line (see `template_cell_lines`).
 //!
 //! A rule fills a cell only when the cell is missing and the source gives one
 //! unambiguous value. PRIDE organism parts and diseases are not used: on the
@@ -22,7 +24,7 @@ use crate::{DatasetEvidence, ValidationIssue};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(crate) const TEMPLATE_MODE_SINGLE_CELL: &str = "single-cell";
 pub(crate) const TEMPLATE_MODE_AUTO: &str = "auto";
@@ -43,6 +45,13 @@ pub(crate) struct ProjectFacts {
     pub sample_protocol: String,
     #[serde(default)]
     pub data_protocol: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// Publication abstracts from Europe PMC (annotations directory).
+    #[serde(default)]
+    pub abstracts: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -119,6 +128,9 @@ pub(crate) fn project_facts(project: &Value) -> ProjectFacts {
         quantification_methods: cv_names(project, "quantificationMethods"),
         sample_protocol: text("sampleProcessingProtocol"),
         data_protocol: text("dataProcessingProtocol"),
+        title: text("title"),
+        description: text("projectDescription"),
+        abstracts: String::new(),
     }
 }
 
@@ -381,10 +393,192 @@ fn dissociation(facts: &ProjectFacts) -> Option<(String, String)> {
     None
 }
 
+/// True when a data file name names a mixed sample: two taxa
+/// (`Hela60_Ecoli10`), or a mixed-proteome ratio tag (`HYE124`) and no single
+/// taxon (`HYE124_..._Ecoli_...` is the E. coli run of a HYE study).
+fn mixed_sample_name(file: &str) -> bool {
+    let hay = file.to_ascii_lowercase();
+    let taxa = crate::organism_identity_taxa(&hay);
+    taxa.len() >= 2
+        || (taxa.is_empty()
+            && Regex::new(r"(?:^|[_\-\s])hye\d+[ab]?(?:[_\-.\s]|$)")
+                .unwrap()
+                .is_match(&hay))
+}
+
 fn fraction_number(file: &str) -> Option<String> {
     let re = Regex::new(r"(?i)(?:^|[_\-. ])(?:f|fr|frac|fraction)[_\-]?0*(\d{1,3})(?:[_\-. ]|$)")
         .unwrap();
     re.captures(file).map(|c| c[1].to_string())
+}
+
+fn biological_replicate_number(file: &str) -> Option<String> {
+    let re = Regex::new(
+        r"(?i)(?:^|[_\-. ])(?:rep|replicate|biorep|bio[_\-]?rep|br)[_\-]?0*(\d{1,2})(?:[_\-. ]|$)",
+    )
+    .unwrap();
+    re.captures(file).map(|c| c[1].to_string())
+}
+
+/// File name without the data file extension.
+fn file_stem(file: &str) -> &str {
+    let lower = file.to_ascii_lowercase();
+    for ext in [
+        ".d.zip", ".raw", ".wiff2", ".wiff", ".mzml", ".mzxml", ".d", ".baf", ".tdf",
+    ] {
+        if lower.ends_with(ext) {
+            return &file[..file.len() - ext.len()];
+        }
+    }
+    file
+}
+
+/// Data files that form a numbered series (`sample_01` .. `sample_12`) in a
+/// fractionated project. A series has at least five members, numbers that run
+/// without gaps from 1, and no replicate, run or time word before the number
+/// (`rep3`, `run2`, `T4`, `day5` number other things). A trailing timestamp is
+/// not part of the series name. Files that are in no series after this pass
+/// are grouped again without a leading acquisition date, so fractions that
+/// were run again on another day join their series. In this second pass a
+/// number can occur again in up to 20% of the series (a fraction run twice).
+/// Returns file -> (series name, number).
+fn fraction_series(files: &[String], fractionated: bool) -> HashMap<String, (String, u32)> {
+    let mut out = HashMap::new();
+    if !fractionated {
+        return out;
+    }
+    let date = Regex::new(r"^(?:19|20)\d{6}[_\-. ]").unwrap();
+    let timestamp = Regex::new(r"[_\-. ]\d{12,14}$").unwrap();
+    let candidates: Vec<(String, String)> = files
+        .iter()
+        .filter(|f| fraction_number(file_stem(f)).is_none())
+        .map(|f| (f.clone(), timestamp.replace(file_stem(f), "").into_owned()))
+        .collect();
+    out.extend(numbered_series(&candidates, false));
+    let rest: Vec<(String, String)> = candidates
+        .into_iter()
+        .filter(|(f, _)| !out.contains_key(f))
+        .map(|(f, stem)| {
+            let undated = date.replace(&stem, "").into_owned();
+            (f, undated)
+        })
+        .collect();
+    out.extend(numbered_series(&rest, true));
+    out
+}
+
+/// Fraction numbers from a trailing well-like token (`Heart_Mito_A07`) in a
+/// fractionated project. Used only when the numbers of all such files run
+/// from 0 or 1 without gaps and there are at least five (corpus precision
+/// 0.86 on even and 0.87 on odd accessions).
+fn well_fractions(files: &[String], fractionated: bool) -> HashMap<String, u32> {
+    if !fractionated {
+        return HashMap::new();
+    }
+    let well = Regex::new(r"[_\-. ][A-Pa-p]0*(\d{1,2})$").unwrap();
+    let found: HashMap<String, u32> = files
+        .iter()
+        .filter_map(|f| {
+            let n = well.captures(file_stem(f))?[1].parse::<u32>().ok()?;
+            Some((f.clone(), n))
+        })
+        .collect();
+    let numbers: BTreeSet<u32> = found.values().copied().collect();
+    let contiguous = match (numbers.first(), numbers.last()) {
+        (Some(&first), Some(&last)) => {
+            numbers.len() >= 5 && first <= 1 && (last - first + 1) as usize == numbers.len()
+        }
+        _ => false,
+    };
+    if contiguous {
+        found
+    } else {
+        HashMap::new()
+    }
+}
+
+/// Series of (file, stem) pairs that pass the `fraction_series` rules.
+fn numbered_series(stems: &[(String, String)], reruns: bool) -> HashMap<String, (String, u32)> {
+    let trail = Regex::new(r"^(.*?)[_\-. ]?0*(\d{1,3})$").unwrap();
+    let counted =
+        Regex::new(r"(?i)(rep|replicate|run|r|inj|injection|tr|br|t|time|tp|day|d)$").unwrap();
+    let mut groups: BTreeMap<String, BTreeMap<String, u32>> = BTreeMap::new();
+    for (file, stem) in stems {
+        if let Some(c) = trail.captures(stem) {
+            if let Ok(n) = c[2].parse::<u32>() {
+                groups
+                    .entry(c[1].to_ascii_lowercase())
+                    .or_default()
+                    .insert(file.clone(), n);
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    for (series, members) in groups {
+        let numbers: BTreeSet<u32> = members.values().copied().collect();
+        let (Some(&first), Some(&last)) = (numbers.first(), numbers.last()) else {
+            continue;
+        };
+        let repeats = members.len() - numbers.len();
+        let repeats_ok = if reruns {
+            repeats as f64 <= 0.2 * numbers.len() as f64
+        } else {
+            repeats == 0
+        };
+        let contiguous = repeats_ok && first <= 1 && (last - first + 1) as usize == numbers.len();
+        if members.len() >= 5 && contiguous && !counted.is_match(&series) {
+            for (file, n) in members {
+                out.insert(file, (series.clone(), n));
+            }
+        }
+    }
+    out
+}
+
+/// SDRF term for a label-free label written as free text.
+fn normalized_label(value: &str) -> Option<&'static str> {
+    let v = value.trim().to_ascii_lowercase();
+    matches!(
+        v.as_str(),
+        "label free"
+            | "label-free"
+            | "label free sample"
+            | "label-free sample"
+            | "label-free quantification"
+            | "label free quantification"
+            | "lfq"
+    )
+    .then_some("NT=label free sample;AC=MS:1002038")
+}
+
+/// Acquisition method named in the protocol text: data-dependent or
+/// data-independent, only when the text names one and not the other.
+fn acquisition_from_text(facts: &ProjectFacts) -> Option<(&'static str, String)> {
+    let t = format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
+    let dda = Regex::new(
+        r"data[- ]dependent|\bdda\b|\btop[- ]?\d{1,2}\b|\d{1,2} most (intense|abundant)|most intense (precursor|ion|peptide)s?|dynamic exclusion",
+    )
+    .unwrap();
+    let dia = Regex::new(r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef").unwrap();
+    match (dda.find(&t), dia.find(&t)) {
+        (Some(m), None) => Some((
+            "NT=data-dependent acquisition;AC=PRIDE:0000627",
+            format!("protocol text '{}'", m.as_str()),
+        )),
+        (None, Some(m)) => Some((
+            "NT=Data-independent acquisition;AC=PRIDE:0000450",
+            format!("protocol text '{}'", m.as_str()),
+        )),
+        _ => None,
+    }
+}
+
+/// SDRF instrument term from the PRIDE project record (`name|accession`).
+fn instrument_term(fact: &str) -> Option<String> {
+    let accession = fact.split('|').nth(1)?.trim();
+    accession
+        .starts_with("MS:")
+        .then(|| format!("NT={};AC={accession}", name_of(fact)))
 }
 
 fn technical_replicate_number(file: &str) -> Option<String> {
@@ -395,22 +589,35 @@ fn technical_replicate_number(file: &str) -> Option<String> {
     re.captures(file).map(|c| c[1].to_string())
 }
 
+/// Peptide or protein fractionation named in the protocol text. Word
+/// boundaries keep out subcellular `subfractions`.
 fn mentions_fractionation(facts: &ProjectFacts) -> bool {
     let t = format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
-    [
-        "fractionat",
-        "fractions",
-        "high ph",
-        "high-ph",
-        "scx",
-        "strong cation exchange",
-        "offgel",
-        "sds-page bands",
-        "gel bands",
-        "gel slices",
-    ]
-    .iter()
-    .any(|k| t.contains(k))
+    Regex::new(
+        r"\bfractionat|\bfractions\b|high[- ]ph|\bscx\b|strong cation exchange|offgel|sds-page bands|gel bands|gel slices",
+    )
+    .unwrap()
+    .is_match(&t)
+}
+
+/// True when no labeling word occurs in the project record or the data file
+/// names. On the corpus the curated label is then label free in 0.99 of the
+/// projects (3433/3456 even, 3372/3395 odd accessions). Word boundaries keep
+/// `modifications` from matching `icat`.
+fn no_labeling_words(facts: &ProjectFacts, files: &[String]) -> bool {
+    let re = Regex::new(
+        r"(?i)tmt|itraq|silac|dimethyl|\b18o\b|\b15n\b|\b13c\b|heavy|isotop|label|\btag|plex\b|reporter|\bicat\b|\bicpl\b|metabolic|spike",
+    )
+    .unwrap();
+    let text = format!(
+        "{} {} {} {} {}",
+        facts.title,
+        facts.description,
+        facts.sample_protocol,
+        facts.data_protocol,
+        facts.quantification_methods.join(" ")
+    );
+    !re.is_match(&text) && !files.iter().any(|f| re.is_match(f))
 }
 
 fn mentions_technical_replicates(facts: &ProjectFacts) -> bool {
@@ -448,6 +655,41 @@ pub(crate) fn project_to_templates(
     let reg = registry();
     let facts = &ctx.facts;
     let mut issues = Vec::new();
+    // SCIEX `.wiff.scan` files are part of the `.wiff` acquisition, not runs.
+    let data_col = headers.iter().position(|h| h == "comment[data file]");
+    let listed: BTreeSet<String> = data_col
+        .map(|j| rows.iter().map(|r| r[j].to_ascii_lowercase()).collect())
+        .unwrap_or_default();
+    let rows: Vec<Vec<String>> = rows
+        .iter()
+        .filter(|r| {
+            data_col.is_none_or(|j| {
+                let lower = r[j].to_ascii_lowercase();
+                !lower
+                    .strip_suffix(".scan")
+                    .is_some_and(|primary| listed.contains(primary))
+            })
+        })
+        .cloned()
+        .collect();
+    if listed.len() > rows.len() {
+        issues.push(issue(
+            "comment[data file]",
+            "template_companion_rows_removed",
+            format!(
+                "{} rows of companion files (.wiff.scan) removed; the .wiff row describes the run",
+                listed.len() - rows.len()
+            ),
+        ));
+    }
+    let (project_rows, multiplex_expanded) =
+        match crate::template_multiplex::expand_multiplex_rows(headers, &rows, facts) {
+            Some((expanded, expansion_issues)) => {
+                issues.extend(expansion_issues);
+                (expanded, true)
+            }
+            None => (rows.clone(), false),
+        };
     let columns = reg.columns_for(&ctx.templates);
     let (mods, mod_sources) = dataset_modifications(facts);
 
@@ -458,7 +700,7 @@ pub(crate) fn project_to_templates(
             .iter()
             .enumerate()
             .filter(|(_, h)| h.as_str() == name)
-            .any(|(j, _)| rows.iter().any(|r| !is_missing(&r[j])))
+            .any(|(j, _)| project_rows.iter().any(|r| !is_missing(&r[j])))
     };
     let mut names: Vec<String> = Vec::new();
     for c in &columns {
@@ -519,13 +761,88 @@ pub(crate) fn project_to_templates(
     let dissociation = dissociation(facts);
     let fractionated = mentions_fractionation(facts);
     let tech_reps = mentions_technical_replicates(facts);
+    let acquisition = acquisition_from_text(facts);
+    let files: Vec<String> = data_col
+        .map(|j| project_rows.iter().map(|r| r[j].clone()).collect())
+        .unwrap_or_default();
+    let series = fraction_series(&files, fractionated);
+    let wells = well_fractions(&files, fractionated);
+    let label_free_by_absence = no_labeling_words(facts, &files);
+    // One PRIDE instrument: it applies to every run. On the corpus this is
+    // the curated instrument or a model of the same family in 0.78 of the
+    // projects; several instruments give no value.
+    let instrument = match facts.instruments.as_slice() {
+        [one] => instrument_term(one),
+        _ => None,
+    };
+    let cell_line_text = format!(
+        "{}\n{}\n{}\n{}",
+        facts.title, facts.description, facts.sample_protocol, facts.abstracts
+    );
+    // Per-data-file values from depositor and supplementary tables.
+    let mut table: HashMap<(String, String), (String, String)> = HashMap::new();
+    for v in &evidence.metadata_scaffold.row_values {
+        table.insert(
+            (v.data_file.to_ascii_lowercase(), v.field.clone()),
+            (v.value.trim().to_string(), v.source.clone()),
+        );
+    }
+    let table_value = |file: &str, field: &str| {
+        table
+            .get(&(file.to_ascii_lowercase(), field.to_string()))
+            .filter(|(v, _)| !is_missing(v))
+    };
+    let text_cell_lines = crate::template_cell_lines::text_cell_lines(&cell_line_text);
+    let cell_line_col = headers
+        .iter()
+        .position(|h| h == "characteristics[cell line]");
+    // Fractions of one series are one sample: every row of the series takes
+    // the source name of its first fraction (per label channel).
+    let source_col = headers.iter().position(|h| h == "source name");
+    let label_col = headers.iter().position(|h| h == "comment[label]");
+    let mut series_source: BTreeMap<(String, String), (u32, String)> = BTreeMap::new();
+    if let (Some(dj), Some(sj)) = (data_col, source_col) {
+        for r in &project_rows {
+            if let Some((name, n)) = series.get(&r[dj]) {
+                let label = label_col.map(|l| r[l].clone()).unwrap_or_default();
+                let entry = series_source
+                    .entry((name.clone(), label))
+                    .or_insert((*n, r[sj].clone()));
+                if *n < entry.0 {
+                    *entry = (*n, r[sj].clone());
+                }
+            }
+        }
+    }
 
     let mut filled: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut out_rows = Vec::with_capacity(rows.len());
-    for row in rows {
+    let mut out_rows = Vec::with_capacity(project_rows.len());
+    for row in &project_rows {
         let data_file = source_index("comment[data file]")
             .map(|j| row[j].clone())
             .unwrap_or_default();
+        // Cell line of the row: the value in the SDRF draft, else a
+        // depositor table value, else the one cell line that the file name
+        // and the project text both name.
+        let existing_cell_line = cell_line_col
+            .map(|j| row[j].clone())
+            .filter(|v| !is_missing(v));
+        let table_cell_line = table_value(&data_file, "cell_line");
+        let (cell_line, cell_line_source) = match (&existing_cell_line, table_cell_line) {
+            (Some(v), _) => (
+                crate::template_cell_lines::lookup(v),
+                format!("Cellosaurus entry of the cell line value '{v}'"),
+            ),
+            (None, Some((v, _))) => (
+                crate::template_cell_lines::lookup(v),
+                format!("Cellosaurus entry of the cell line value '{v}'"),
+            ),
+            (None, None) => (
+                crate::template_cell_lines::file_cell_line(&data_file, &text_cell_lines),
+                "cell line named in the data file name and the project text (Cellosaurus)"
+                    .to_string(),
+            ),
+        };
         let mut out = Vec::with_capacity(ordered.len());
         let mut mod_k = 0usize;
         let mut template_k = 0usize;
@@ -553,6 +870,16 @@ pub(crate) fn project_to_templates(
                     value = declarations.get(template_k).cloned().unwrap_or_default();
                     template_k += 1;
                 }
+                "characteristics[organism]"
+                    if facts.organisms.len() >= 2 && mixed_sample_name(&data_file) =>
+                {
+                    if existing != "not applicable" {
+                        set(
+                            "not applicable".into(),
+                            "data file name names a mixed sample (two taxa, or a HYE ratio tag) in a project with several PRIDE organisms".into(),
+                        );
+                    }
+                }
                 "characteristics[organism]" if is_missing(&existing) => {
                     if let Some(v) = &organism {
                         set(v.clone(), "project.organisms".into());
@@ -568,14 +895,102 @@ pub(crate) fn project_to_templates(
                         set(v.clone(), format!("protocol text '{s}'"));
                     }
                 }
+                "comment[instrument]" if is_missing(&existing) => {
+                    if let Some(v) = &instrument {
+                        set(v.clone(), "project.instruments (one instrument)".into());
+                    }
+                }
+                "characteristics[cell line]" if is_missing(&existing) => {
+                    if let Some((v, source)) = table_cell_line {
+                        set(v.clone(), format!("depositor table {source}"));
+                    } else if let Some(c) = cell_line {
+                        set(c.name.clone(), cell_line_source.clone());
+                    }
+                }
+                "characteristics[cellosaurus accession]" if is_missing(&existing) => {
+                    if let Some((v, source)) = table_value(&data_file, "cellosaurus_accession") {
+                        set(v.clone(), format!("depositor table {source}"));
+                    } else if let Some(c) = cell_line {
+                        set(c.accession.clone(), cell_line_source.clone());
+                    }
+                }
+                "comment[cleavage agent details]" if is_missing(&existing) => {
+                    if let Some((v, source)) = table_value(&data_file, "search_cleavage_agent") {
+                        set(v.clone(), format!("search engine settings in {source}"));
+                    }
+                }
+                "characteristics[cellosaurus name]" if is_missing(&existing) => {
+                    if let Some(c) = cell_line {
+                        set(c.name.clone(), cell_line_source.clone());
+                    }
+                }
                 "comment[dissociation method]" if is_missing(&existing) => {
                     if let Some((v, s)) = &dissociation {
                         set(v.clone(), s.clone());
                     }
                 }
+                "source name" => {
+                    if let Some((series_name, _)) = series.get(&data_file) {
+                        let label = label_col.map(|l| row[l].clone()).unwrap_or_default();
+                        if let Some((_, first)) = series_source.get(&(series_name.clone(), label)) {
+                            if *first != existing {
+                                set(
+                                    first.clone(),
+                                    "numbered file series in a fractionated project (one sample per series)".into(),
+                                );
+                            }
+                        }
+                    }
+                }
+                "comment[label]" if is_missing(&existing) => {
+                    if label_free_by_absence {
+                        set(
+                            "NT=label free sample;AC=MS:1002038".into(),
+                            "no labeling word in the project record or data file names".into(),
+                        );
+                    }
+                }
+                "comment[label]" => {
+                    if let Some(term) = normalized_label(&existing) {
+                        if term != existing {
+                            set(term.into(), format!("label text '{existing}'"));
+                        }
+                    }
+                }
+                "comment[proteomics data acquisition method]" if is_missing(&existing) => {
+                    if let Some((v, s)) = &acquisition {
+                        set(v.to_string(), s.clone());
+                    }
+                }
+                "characteristics[biological replicate]" if is_missing(&existing) => {
+                    if let Some(n) = biological_replicate_number(file_stem(&data_file)) {
+                        set(n, "file name biological replicate token".into());
+                    } else {
+                        // Template convention: an integer is required; `1`
+                        // when no source numbers the replicates.
+                        set(
+                            "1".into(),
+                            "no replicate number in sources (template convention)".into(),
+                        );
+                    }
+                }
                 "comment[fraction identifier]" if is_missing(&existing) => {
-                    if let Some(n) = fraction_number(&data_file) {
+                    let table_fraction = table_value(&data_file, "fraction_identifier")
+                        .filter(|(v, _)| v.parse::<u32>().is_ok());
+                    if let Some((v, source)) = table_fraction {
+                        set(v.clone(), format!("depositor table {source}"));
+                    } else if let Some(n) = fraction_number(&data_file) {
                         set(n, "file name fraction token".into());
+                    } else if let Some((_, n)) = series.get(&data_file) {
+                        set(
+                            n.to_string(),
+                            "numbered file series in a fractionated project".into(),
+                        );
+                    } else if let Some(n) = wells.get(&data_file) {
+                        set(
+                            n.to_string(),
+                            "well-like file name token in a fractionated project".into(),
+                        );
                     } else if !fractionated {
                         // ms-proteomics template: `1` for non-fractionated samples.
                         set(
@@ -608,13 +1023,14 @@ pub(crate) fn project_to_templates(
             format!("{column} filled from {source}"),
         ));
     }
+    drop_contradicted_dia_template(&mut ordered, &mut out_rows, &mut issues);
     // The single-cell generator labels multiplexed datasets label free when it
     // has no channel map. Flag the conflict instead of keeping a wrong label.
     let multiplexed = facts.quantification_methods.iter().any(|q| {
         let q = name_of(q).to_ascii_lowercase();
         q.contains("tmt") || q.contains("itraq") || q.contains("silac") || q.contains("metabolic")
     });
-    if multiplexed {
+    if multiplexed && !multiplex_expanded {
         issues.push(ValidationIssue {
             level: "error".into(),
             code: "template_multiplex_label_unresolved".into(),
@@ -629,10 +1045,76 @@ pub(crate) fn project_to_templates(
     (ordered, out_rows, issues)
 }
 
+/// The dia-acquisition template allows one acquisition method: DIA. When the
+/// rows also have other methods (for example DDA library runs), the template
+/// declaration is removed and ms-proteomics applies.
+fn drop_contradicted_dia_template(
+    headers: &mut Vec<String>,
+    rows: &mut [Vec<String>],
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let Some(acq) = headers
+        .iter()
+        .position(|h| h == "comment[proteomics data acquisition method]")
+    else {
+        return;
+    };
+    let Some(dia_decl) = headers.iter().enumerate().position(|(j, h)| {
+        h == "comment[sdrf template]"
+            && rows
+                .first()
+                .is_some_and(|r| r[j].starts_with("NT=dia-acquisition;"))
+    }) else {
+        return;
+    };
+    let other: BTreeSet<String> = rows
+        .iter()
+        .map(|r| r[acq].clone())
+        .filter(|v| !is_missing(v) && !v.to_ascii_lowercase().contains("data-independent"))
+        .collect();
+    if other.is_empty() {
+        return;
+    }
+    headers.remove(dia_decl);
+    for r in rows.iter_mut() {
+        r.remove(dia_decl);
+    }
+    issues.push(issue(
+        "comment[sdrf template]",
+        "template_dia_declaration_removed",
+        format!(
+            "dia-acquisition template not declared: rows also have acquisition method {other:?}"
+        ),
+    ));
+}
+
+/// Templates that an SDRF file declares in its `comment[sdrf template]`
+/// columns (`NT=human;VV=v1.1.0` gives `human`).
+pub(crate) fn declared_templates(headers: &[String], first_row: &[String]) -> Vec<String> {
+    headers
+        .iter()
+        .zip(first_row)
+        .filter(|(h, _)| h.as_str() == "comment[sdrf template]")
+        .filter_map(|(_, v)| {
+            v.split(';')
+                .find_map(|p| p.trim().strip_prefix("NT="))
+                .map(|n| n.trim().to_string())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mixed_sample_names() {
+        assert!(mixed_sample_name("run_Hela200_Ecoli20_frac03.raw"));
+        assert!(mixed_sample_name("HYE110_run_007.wiff"));
+        assert!(!mixed_sample_name("HYE110_DDA_Yeast_run_004.wiff"));
+        assert!(!mixed_sample_name("Ecoli_run_01.raw"));
+    }
 
     #[test]
     fn facts_and_modifications_from_project() {
@@ -689,6 +1171,147 @@ mod tests {
             Some("2")
         );
         assert_eq!(technical_replicate_number("A_rep2.raw"), None);
+    }
+
+    #[test]
+    fn numbered_series_are_fractions_only_in_fractionated_projects() {
+        let files: Vec<String> = (1..=12).map(|n| format!("Ctrl-01-{n:02}.raw")).collect();
+        let series = fraction_series(&files, true);
+        assert_eq!(series["Ctrl-01-03.raw"].1, 3);
+        assert!(fraction_series(&files, false).is_empty());
+        // Replicate or run numbers are not fractions.
+        let reps: Vec<String> = (1..=6).map(|n| format!("A_rep{n}.raw")).collect();
+        assert!(fraction_series(&reps, true).is_empty());
+        // Three files are more often replicates than fractions.
+        let three: Vec<String> = (1..=3).map(|n| format!("S_{n}.raw")).collect();
+        assert!(fraction_series(&three, true).is_empty());
+        // Fractions run again on another day, and a timestamp suffix.
+        let mut rerun: Vec<String> = (1..=8)
+            .filter(|n| *n != 3 && *n != 5)
+            .map(|n| format!("20190219_HCT116_Down_{n}.raw"))
+            .collect();
+        rerun.push("20190510_Hct116_down_3.raw".into());
+        rerun.push("20190510_Hct116_down_4.raw".into());
+        rerun.push("20190219_HCT116_Down_5_20190414173146.raw".into());
+        let series = fraction_series(&rerun, true);
+        assert_eq!(series["20190510_Hct116_down_3.raw"].1, 3);
+        assert_eq!(series["20190219_HCT116_Down_5_20190414173146.raw"].1, 5);
+        assert_eq!(series["20190510_Hct116_down_4.raw"].1, 4);
+        assert_eq!(series["20190219_HCT116_Down_4.raw"].1, 4);
+        // The same number twice without a date: replicates, not one series.
+        let twice: Vec<String> = (1..=6)
+            .flat_map(|n| [format!("A_{n}.raw"), format!("a_{n}.raw")])
+            .collect();
+        assert!(fraction_series(&twice, true).is_empty());
+        // Two full series on two days stay two series.
+        let days: Vec<String> = (1..=6)
+            .flat_map(|n| [format!("20190101_A_{n}.raw"), format!("20190202_A_{n}.raw")])
+            .collect();
+        let series = fraction_series(&days, true);
+        assert_ne!(series["20190101_A_1.raw"].0, series["20190202_A_1.raw"].0);
+        let wells: Vec<String> = (1..=8)
+            .map(|n| format!("C57_Heart_Mito_A{n:02}.raw"))
+            .collect();
+        assert_eq!(well_fractions(&wells, true)["C57_Heart_Mito_A07.raw"], 7);
+        assert!(well_fractions(&wells, false).is_empty());
+        assert!(well_fractions(&wells[1..], true).is_empty());
+    }
+
+    #[test]
+    fn labels_and_acquisition_from_text() {
+        assert_eq!(
+            normalized_label("Label-free quantification"),
+            Some("NT=label free sample;AC=MS:1002038")
+        );
+        assert_eq!(normalized_label("TMT126"), None);
+        let dda = ProjectFacts {
+            data_protocol: "Top 10 method with dynamic exclusion of 30 s".into(),
+            ..Default::default()
+        };
+        assert!(acquisition_from_text(&dda)
+            .unwrap()
+            .0
+            .contains("PRIDE:0000627"));
+        let both = ProjectFacts {
+            data_protocol: "DDA library and DIA runs".into(),
+            ..Default::default()
+        };
+        assert!(acquisition_from_text(&both).is_none());
+        assert_eq!(
+            biological_replicate_number("WT_rep2_F1").as_deref(),
+            Some("2")
+        );
+        assert_eq!(file_stem("a.d.zip"), "a");
+    }
+
+    #[test]
+    fn fractionation_label_and_instrument_rules() {
+        let sub = ProjectFacts {
+            sample_protocol: "envelope and stroma subfractions were purified".into(),
+            ..Default::default()
+        };
+        assert!(!mentions_fractionation(&sub));
+        let hph = ProjectFacts {
+            sample_protocol: "peptides were separated at high pH into 12 fractions".into(),
+            ..Default::default()
+        };
+        assert!(mentions_fractionation(&hph));
+        let files = vec!["WT_1.raw".to_string()];
+        assert!(no_labeling_words(&sub, &files));
+        let mods = ProjectFacts {
+            title: "Histone modifications during mitosis".into(),
+            ..Default::default()
+        };
+        assert!(no_labeling_words(&mods, &files));
+        assert!(!no_labeling_words(&hph, &["WT_TMT10_1.raw".to_string()]));
+        assert_eq!(
+            instrument_term("Q Exactive|MS:1001911").as_deref(),
+            Some("NT=Q Exactive;AC=MS:1001911")
+        );
+        assert!(instrument_term("Q Exactive").is_none());
+    }
+
+    #[test]
+    fn mixed_acquisition_removes_dia_declaration() {
+        let mut headers: Vec<String> = [
+            "comment[proteomics data acquisition method]",
+            "comment[sdrf template]",
+            "comment[sdrf template]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let dia = "NT=Data-independent acquisition;AC=PRIDE:0000450";
+        let dda = "NT=data-dependent acquisition;AC=PRIDE:0000627";
+        let mut rows = vec![
+            vec![
+                dia.into(),
+                "NT=ms-proteomics;VV=v1.1.0".into(),
+                "NT=dia-acquisition;VV=v1.1.0".into(),
+            ],
+            vec![
+                dda.into(),
+                "NT=ms-proteomics;VV=v1.1.0".into(),
+                "NT=dia-acquisition;VV=v1.1.0".into(),
+            ],
+        ];
+        let mut issues = Vec::new();
+        drop_contradicted_dia_template(&mut headers, &mut rows, &mut issues);
+        assert_eq!(headers.len(), 2);
+        assert_eq!(
+            declared_templates(&headers, &rows[0]),
+            vec!["ms-proteomics"]
+        );
+        assert_eq!(issues.len(), 1);
+        // All rows DIA: the declaration stays.
+        let mut headers2 = headers.clone();
+        headers2.push("comment[sdrf template]".into());
+        let mut rows2 = vec![vec![
+            dia.to_string(),
+            "NT=ms-proteomics;VV=v1.1.0".into(),
+            "NT=dia-acquisition;VV=v1.1.0".into(),
+        ]];
+        drop_contradicted_dia_template(&mut headers2, &mut rows2, &mut issues);
+        assert_eq!(headers2.len(), 3);
     }
 
     #[test]

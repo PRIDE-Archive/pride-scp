@@ -21,6 +21,32 @@ def load(name: str):
 
 ARCHIVE = load("list_archive_members")
 ROWS = load("extract_depositor_row_metadata")
+RAW_HEADER = load("raw_header_instruments")
+
+
+class RawHeaderInstrumentTest(unittest.TestCase):
+    @staticmethod
+    def header(*strings: str) -> bytes:
+        return b"\x01\xa1" + "\x00".join(("Finnigan",) + strings).encode("utf-16le")
+
+    def test_method_entry_names_the_exact_model(self):
+        text = RAW_HEADER.header_text(self.header("Thermo EASY-nLC", "LTQ Orbitrap XL MS"))
+        self.assertEqual(
+            RAW_HEADER.header_instrument(text, ["LTQ Orbitrap", "Q Exactive"], RAW_HEADER.MODEL_TERMS),
+            "NT=LTQ Orbitrap XL;AC=MS:1000556",
+        )
+        text = RAW_HEADER.header_text(self.header("Q Exactive HF - Orbitrap MS"))
+        self.assertEqual(
+            RAW_HEADER.header_instrument(text, ["Q Exactive"], RAW_HEADER.MODEL_TERMS),
+            "NT=Q Exactive HF;AC=MS:1002523",
+        )
+
+    def test_no_or_two_models_and_other_vendors_give_nothing(self):
+        two = RAW_HEADER.header_text(self.header("Orbitrap Elite MS", "Q Exactive - Orbitrap MS"))
+        self.assertIsNone(RAW_HEADER.header_instrument(two, [], RAW_HEADER.MODEL_TERMS))
+        none = RAW_HEADER.header_text(self.header("Full MS"))
+        self.assertIsNone(RAW_HEADER.header_instrument(none, [], RAW_HEADER.MODEL_TERMS))
+        self.assertEqual(RAW_HEADER.header_text("Q Exactive MS".encode("utf-16le")), "")
 
 
 class _RangeHandler(http.server.BaseHTTPRequestHandler):
@@ -90,6 +116,27 @@ class ArchiveMemberListingTest(unittest.TestCase):
         names, status, _ = ARCHIVE.local_header_names(url, size, None, False)
         self.assertEqual(names, ["sc/cell1.d/analysis.tdf", "sc/b.raw"])
         self.assertEqual(status, "true")
+
+    def test_http_range_refusal_is_a_bounded_failure(self):
+        class NoRange(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "1")
+                self.end_headers()
+                self.wfile.write(b"x")
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), NoRange)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with self.assertRaisesRegex(RuntimeError, "server did not honor range"):
+            ARCHIVE.fetch_http(f"http://127.0.0.1:{server.server_port}/x", 0, 1, timeout=1, retries=1)
+
+    def test_declared_size_avoids_unbounded_head_request(self):
+        self.assertEqual(ARCHIVE.remote_size("http://127.0.0.1:1/x", 123, timeout=1), 123)
 
     def test_truncated_archive_drops_the_cut_off_unit(self):
         full = zip_bytes(
@@ -195,6 +242,55 @@ class DepositorRowMetadataTest(unittest.TestCase):
         # A single archive-held file is kept for generator-side matching; "-" is blank.
         solo = [r for r in out if r["data_file"] == "solo.raw"]
         self.assertEqual(sorted(r["field"] for r in solo), ["instrument", "label_channels", "proteomics_data_acquisition_method"])
+
+    def test_file_column_by_values_stem_match_and_cellosaurus_join(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = Path(tmp) / "runs.tsv"
+            lines = Path(tmp) / "lines.tsv"
+            # No file name header: the column is found by its values, which
+            # lack the extension and the case of the inventory names.
+            runs.write_text(
+                "Automatic_MS_filename\tCell_line\tOffline fraction\n"
+                "run_a_1\tHeLa\t1\nrun_a_2\tHeLa\t2\nrun_b_1\tBC-1\t1\n"
+            )
+            lines.write_text("model\tCell_line\tIdentifier\nX1\tHeLa\tCVCL_0030\nX2\tBC-1\tCVCL_1079\n")
+            known = {f"run_{n}.raw": f"RUN_{n}.raw" for n in ("a_1", "a_2", "b_1")}
+            out, conflicts = ROWS.extract("PXD000001", [runs, lines], known)
+        self.assertEqual(conflicts, [])
+        got = {(r["data_file"], r["field"]): r["value"] for r in out}
+        self.assertEqual(got[("RUN_a_2.raw", "cell_line")], "HeLa")
+        self.assertEqual(got[("RUN_a_2.raw", "fraction_identifier")], "2")
+        self.assertEqual(got[("RUN_b_1.raw", "cellosaurus_accession")], "CVCL_1079")
+
+    def test_diann_trypsin_rule_gives_cleavage_agent_for_acquisitions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            params = Path(tmp) / "params.tsv"
+            params.write_text("Step\tCommand\nStep 1\tdiann --f x --cut K*,R* --missed-cleavages 1\n")
+            known = {"a.wiff": "a.wiff", "all.zip": "all.zip"}
+            out, _ = ROWS.extract("PXD000001", [params], known)
+        self.assertEqual(
+            [(r["data_file"], r["field"], r["value"]) for r in out],
+            [("a.wiff", "search_cleavage_agent", "NT=Trypsin;AC=MS:1001251")],
+        )
+
+    def test_search_result_tables_are_not_run_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            peptides = Path(tmp) / "peptides.csv"
+            lines = ["Source File,Fraction,Peptide"]
+            lines += [f"a.raw,31,PEP{i}" for i in range(50)] + [f"b.raw,32,PEP{i}" for i in range(50)]
+            peptides.write_text("\n".join(lines) + "\n")
+            runs = Path(tmp) / "runs.csv"
+            runs.write_text("File name,Fraction\na.raw,1\nb.raw,2\n")
+            summary = Path(tmp) / "summary.txt"
+            summary.write_text("Raw file\tFraction\tMS/MS\tMS/MS Identified\na\t2\t9\t5\nb\t2\t9\t5\n")
+            known = {"a.raw": "a.raw", "b.raw": "b.raw"}
+            self.assertEqual(ROWS.extract("PXD000001", [peptides], known)[0], [])
+            self.assertEqual(ROWS.extract("PXD000001", [summary], known)[0], [])
+            groups = Path(tmp) / "experimentalDesignTemplate.txt"
+            groups.write_text("Name\tFraction\tExperiment\na\t1\tctrl\nb\t3\ttreated\n")
+            self.assertEqual(ROWS.extract("PXD000001", [groups], known)[0], [])
+            out, _ = ROWS.extract("PXD000001", [runs], known)
+        self.assertEqual([(r["data_file"], r["value"]) for r in out], [("a.raw", "1"), ("b.raw", "2")])
 
 
 if __name__ == "__main__":

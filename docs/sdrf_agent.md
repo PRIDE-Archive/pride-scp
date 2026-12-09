@@ -15,6 +15,8 @@ accessions.txt
    |  python/stages/01..03                          publication manifest + full texts
    |  python/stages/04 (optional)                   per-publication model annotations
    |  scripts/list_all_archives.sh                  ZIP/RAR/7z member listings
+   |  tools/fetch_depositor_sources.py              PRIDE tables, supplements, abstracts (optional)
+   |  tools/raw_header_instruments.py               instrument of each RAW file (optional)
    |  tools/extract_depositor_row_metadata.py       depositor row tables (optional)
    |  pride-scp sdrf-resolve                        existing curated/submitted SDRFs
    |  pride-scp sdrf-discover-design                author RAW x channel tables
@@ -32,7 +34,7 @@ pride-scp sdrf-agent  ->  <output>/sdrf/<PXD>.sdrf.tsv + evidence/ + review/ + a
 |---|---|---|
 | `--snapshot DIR` | `pride-scp snapshot` | `projects/<PXD>.json`, `files/<PXD>.json`, `sdrf/` |
 | `--publication-manifest TSV` | `python/stages/01..03` | one row per publication with local text/PDF paths |
-| `--annotations-dir DIR` | stage 04, `list_all_archives.sh`, `extract_depositor_row_metadata.py` | `<PXD>/` with annotation JSON, `*.archive_members.tsv`, `*.row_metadata.tsv` |
+| `--annotations-dir DIR` | stage 04, `list_all_archives.sh`, `fetch_depositor_sources.py`, `raw_header_instruments.py`, `extract_depositor_row_metadata.py` | `<PXD>/` with annotation JSON, `*.archive_members.tsv`, `*.row_metadata.tsv`, `*.abstract.evidence.txt` |
 | `--resolved-sdrf-dir DIR` | `pride-scp sdrf-resolve` | `resolved/<PXD>.sdrf.tsv` |
 | `--design-discovery-dir DIR` | `pride-scp sdrf-discover-design` | author design tables per accession |
 | `--explicit-row-mapping-manifest TSV` | curator | optional explicit RAW to sample mappings |
@@ -61,6 +63,11 @@ python3 python/stages/03_resolve_publication_content.py work/pubs_pdf.tsv --outp
 python3 python/stages/04_run_pride_scp_annotations.py work/publication_manifest.tsv \
   --targeted-script python/stages/pride_scp_targeted_ollama.py --all-valid-content --output-dir work
 scripts/list_all_archives.sh accessions.txt data/snapshot work/annotations
+# Optional. Run after the archive listings, so that tables can name archive members.
+python3 tools/fetch_depositor_sources.py --snapshot data/snapshot \
+  --accessions-file accessions.txt --annotations-dir work/annotations
+python3 tools/raw_header_instruments.py --snapshot data/snapshot \
+  --accessions-file accessions.txt --annotations-dir work/annotations
 $B sdrf-resolve --accessions-file accessions.txt --snapshot data/snapshot --output work/sdrf_sources
 $B sdrf-discover-design --accessions-file accessions.txt --snapshot data/snapshot --output work/design
 
@@ -92,17 +99,63 @@ observed TMT reporter channels from deposited RAW files. See
 - a comma-separated list, for example `ms-proteomics,human`: these templates are used.
 
 In template mode, the agent fills cells only from sources and records each
-source as an issue. Sources:
+source as an issue. A rule fills a cell only when the cell is empty and the
+source gives one value. Corpus precision is measured on the even accessions of
+sdrf-annotated-datasets. Sources:
 
 - PRIDE project metadata: organism, only when there is one value; PTMs, when
-  the protocol text names no modification; instruments.
-- File names: fraction and technical replicate tokens.
-- Protocol text: modifications, tolerances, dissociation method.
+  the protocol text names no modification; instrument, only when there is one
+  value; label free, when no labeling word (TMT, iTRAQ, SILAC, label, heavy,
+  and others) occurs in the project record or the data file names (precision
+  0.99).
+- Protocol text: modifications, tolerances, dissociation method, acquisition
+  method (DDA or DIA, only when the text names one; precision 0.97).
+- File names: fraction, biological replicate and technical replicate tokens.
+  In a fractionated project, a numbered file series gives the fraction number
+  and one source name for each series. A cell line in the file name is used
+  only when the project text names the same cell line near the word "cell"
+  (precision 0.88). A numbered series keeps its name when a fraction was run
+  again on another day (date prefix) or has a timestamp suffix. A trailing
+  well-like token (`_A07`) gives the fraction number when the numbers run from
+  1 without gaps (precision 0.87). The Cellosaurus accession and name come from the vendored
+  dictionary `crates/pride-scp-sdrf/templates/cell_lines.json`. To update it,
+  run `scripts/vendor_cell_lines.py` with a Cellosaurus `cellosaurus.txt`.
+- Depositor and publication tables (`tools/fetch_depositor_sources.py`):
+  cell line, Cellosaurus accession and fraction for each data file, and the
+  cleavage agent from a DIA-NN `--cut K*,R*` setting. A table value has
+  priority over the file name rules. Search result tables (many rows per data
+  file, or identification count columns) are not used. A fraction column is
+  used only when one sample has two or more fraction values. On 493 corpus
+  accessions with a publication, 14 have usable tables; all values that a
+  curated SDRF can check agree (fraction 264/264, cell line 33/33, cleavage
+  agent 9/9, odd accessions).
+- Publication abstracts (Europe PMC): added to the project text for the cell
+  line rule.
+- RAW file headers (`tools/raw_header_instruments.py`), for projects with two
+  or more PRIDE instruments: the instrument model of each Thermo RAW file, read
+  from the method entries in the first 64 kB of the file (HTTP range read). The
+  model must be one PSI-MS instrument term
+  (`crates/pride-scp-sdrf/templates/ms_instruments.json`, written by
+  `scripts/vendor_ms_instruments.py`). Agreement with curated SDRFs: 0.73 even,
+  0.62 odd. Many disagreements are curated values that cannot be the model of
+  the file: a generic term ("mass spectrometer"), a family name ("LTQ
+  Orbitrap" when the header says "LTQ Orbitrap Velos"), or an instrument that
+  does not write RAW files (timsTOF, TripleTOF).
+- File names that name two taxa (`Hela60_Ecoli10`), or a mixed-proteome tag
+  (`HYE124`) and no single taxon, give the organism `not applicable` when PRIDE
+  lists two or more organisms: the sample has no single organism. Curated
+  SDRFs instead use one species, or one row for each species.
+- Template conventions: biological replicate `1` when no source numbers the
+  replicates; fraction identifier `1` when the protocol does not name
+  fractionation.
 
 Cells without a source stay `not available`. TMT, iTRAQ and SILAC designs
-give the error `template_multiplex_label_unresolved`, because the channel rows
-need a curator. The validator gets every selected template (one `--template`
-each). The templates are vendored in
+get one row for each channel only when the sources give the plex size. Other
+multiplexed designs give the error `template_multiplex_label_unresolved`,
+because the channel rows need a curator. When the rows have DDA and DIA runs,
+the draft does not declare the `dia-acquisition` template. The validator gets
+the templates that the draft declares (one `--template` each). The templates
+are vendored in
 `crates/pride-scp-sdrf/templates/sdrf_templates.json`. To update them, run
 `scripts/vendor_sdrf_templates.py`.
 

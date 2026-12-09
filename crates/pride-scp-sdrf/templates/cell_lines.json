@@ -1,0 +1,6550 @@
+{
+"source": "Cellosaurus (https://www.cellosaurus.org), CC BY 4.0",
+"cellosaurus_version": "57.0",
+"min_projects": 3,
+"cell_lines": [
+{
+"name": "10E9",
+"accession": "CVCL_C5F4",
+"match": [
+"10E9"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "12C1",
+"accession": "CVCL_C3VV",
+"match": [
+"12C1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "143B",
+"accession": "CVCL_2270",
+"match": [
+"143 B",
+"143B",
+"143b"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "14M",
+"accession": "CVCL_B381",
+"match": [
+"14M"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "16HBE14o-",
+"accession": "CVCL_0112",
+"match": [
+"16-HBE",
+"16-HBE14o",
+"16HBE",
+"16HBE14o-"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "18c",
+"accession": "CVCL_8995",
+"match": [
+"18c"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "1E9",
+"accession": "CVCL_B6MF",
+"match": [
+"1E9"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "22Rv1",
+"accession": "CVCL_1045",
+"match": [
+"22RV1",
+"22Rv-1",
+"22Rv1",
+"22rV1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "3T3-L1",
+"accession": "CVCL_0123",
+"match": [
+"3T3 L1",
+"3T3-L1",
+"3T3L1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "40L",
+"accession": "CVCL_ZJ45",
+"match": [
+"40 L",
+"40L"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "450-80C",
+"accession": "CVCL_F0UI",
+"match": [
+"80C"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "450-90C",
+"accession": "CVCL_F0UJ",
+"match": [
+"90C"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "46C",
+"accession": "CVCL_Y482",
+"match": [
+"46C"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "4C10",
+"accession": "CVCL_F0V5",
+"match": [
+"4C10"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "4E7",
+"accession": "CVCL_0I03",
+"match": [
+"4E7"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "4T1",
+"accession": "CVCL_0125",
+"match": [
+"4T1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "769-P",
+"accession": "CVCL_1050",
+"match": [
+"769-P",
+"769-p",
+"769P"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "786-O",
+"accession": "CVCL_1051",
+"match": [
+"786-O",
+"786-o",
+"786.O",
+"786O"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "A-10",
+"accession": "CVCL_0130",
+"match": [
+"A-10",
+"A10"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "A-2-5",
+"accession": "CVCL_F0WV",
+"match": [
+"A-2-5"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "A-375",
+"accession": "CVCL_0132",
+"match": [
+"A 375",
+"A-375",
+"A375"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "A-431",
+"accession": "CVCL_0037",
+"match": [
+"A-431",
+"A431"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "A-549",
+"accession": "CVCL_0023",
+"match": [
+"A 549",
+"A-549",
+"A549"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "A02-JLO",
+"accession": "CVCL_W875",
+"match": [
+"A02"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "A05",
+"accession": "CVCL_W876",
+"match": [
+"A05"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "A1.1",
+"accession": "CVCL_B0WP",
+"match": [
+"A1.1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "A12",
+"accession": "CVCL_DH60",
+"match": [
+"A12"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "A13",
+"accession": "CVCL_DH61",
+"match": [
+"A13"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "A2.1",
+"accession": "CVCL_E303",
+"match": [
+"A2.1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "A20",
+"accession": "CVCL_1940",
+"match": [
+"A-20",
+"A20"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "A22",
+"accession": "CVCL_A8VJ",
+"match": [
+"A22"
+],
+"species": [
+"Oncorhynchus mykiss (Rainbow trout)"
+]
+},
+{
+"name": "A24",
+"accession": "CVCL_V064",
+"match": [
+"A24"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "A2780",
+"accession": "CVCL_0134",
+"match": [
+"A-2780",
+"A2780"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "A2780-DR",
+"accession": "CVCL_EG64",
+"match": [
+"A2780-DR"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "A2780/C200",
+"accession": "CVCL_F638",
+"match": [
+"C200"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "A2780/C30",
+"accession": "CVCL_F639",
+"match": [
+"C30"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "A2H",
+"accession": "CVCL_4100",
+"match": [
+"A2H"
+],
+"species": [
+"Cricetulus griseus (Chinese hamster)"
+]
+},
+{
+"name": "A3-1",
+"accession": "CVCL_GS33",
+"match": [
+"A3-1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "A549-ACE2",
+"accession": "CVCL_C0Q5",
+"match": [
+"A549-ACE2",
+"A549-Ace2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "A7r5",
+"accession": "CVCL_0137",
+"match": [
+"A7R5",
+"A7r5"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "Aag-2",
+"accession": "CVCL_Z617",
+"match": [
+"Aag-2",
+"Aag2"
+],
+"species": [
+"Aedes aegypti (Yellowfever mosquito)"
+]
+},
+{
+"name": "ACC-LC-48",
+"accession": "CVCL_7018",
+"match": [
+"OT1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "ACHN",
+"accession": "CVCL_1067",
+"match": [
+"ACHN"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "AD-2",
+"accession": "CVCL_B5VA",
+"match": [
+"AD-2"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "AF9",
+"accession": "CVCL_E5S3",
+"match": [
+"AF9"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "alphaTC1",
+"accession": "CVCL_B035",
+"match": [
+"alpha TC1",
+"alpha-TC1",
+"alphaTC1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "AML-1",
+"accession": "CVCL_S481",
+"match": [
+"AML-1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "AML12",
+"accession": "CVCL_0140",
+"match": [
+"AML 12",
+"AML-12",
+"AML12"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "AMO1",
+"accession": "CVCL_1806",
+"match": [
+"AMO-1",
+"AMO1",
+"AMo1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "AND-2",
+"accession": "CVCL_B527",
+"match": [
+"AND-2",
+"AND2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "AND-3",
+"accession": "CVCL_B528",
+"match": [
+"AND-3",
+"AND3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "APC-NT 2E7",
+"accession": "CVCL_VP53",
+"match": [
+"2E7"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "ARP-1",
+"accession": "CVCL_D523",
+"match": [
+"AR-P1",
+"ARP-1",
+"ARP1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "ARPE-19",
+"accession": "CVCL_0145",
+"match": [
+"ARPE-19",
+"ARPE19"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "AS-1",
+"accession": "CVCL_DC71",
+"match": [
+"AS-1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "AsPC-1",
+"accession": "CVCL_0152",
+"match": [
+"ASPC-1",
+"ASPC1",
+"As-PC1",
+"AsPC-1",
+"AsPC1",
+"AsPc-1",
+"AsPc1",
+"Aspc-1",
+"Aspc1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "AT-2",
+"accession": "CVCL_JK53",
+"match": [
+"AT-2"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "AT24",
+"accession": "CVCL_M974",
+"match": [
+"A-T24",
+"AT24"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "ATDC-5",
+"accession": "CVCL_3894",
+"match": [
+"ATDC-5",
+"ATDC5"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "ATS8",
+"accession": "CVCL_A2IP",
+"match": [
+"AT8"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "AtT-20",
+"accession": "CVCL_2300",
+"match": [
+"ATT-20",
+"AtT 20",
+"AtT-20",
+"AtT/20",
+"AtT20"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "B10",
+"accession": "CVCL_E8HQ",
+"match": [
+"B10"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "B16",
+"accession": "CVCL_F936",
+"match": [
+"B-16",
+"B16"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "B16-F1",
+"accession": "CVCL_0158",
+"match": [
+"B16 F1",
+"B16-F1",
+"B16/F1",
+"B16F1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "B16-F10",
+"accession": "CVCL_0159",
+"match": [
+"B16 F10",
+"B16-F10",
+"B16/F10",
+"B16F10"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "B16-FLT3L",
+"accession": "CVCL_IJ12",
+"match": [
+"B16-FLT3L",
+"B16-Flt3l",
+"B16FLT3"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "Ba/F3",
+"accession": "CVCL_0161",
+"match": [
+"BA/F3",
+"BAF3",
+"Ba/F3",
+"BaF3",
+"Baf3"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "BCBL-1",
+"accession": "CVCL_0165",
+"match": [
+"BCBL-1",
+"BCBL1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "BE2-IA10",
+"accession": "CVCL_C4R4",
+"match": [
+"BE2"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "BEAS-2B",
+"accession": "CVCL_0168",
+"match": [
+"BEAS 2B",
+"BEAS-2B",
+"BEAS2B",
+"Beas-2B",
+"Beas2B"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "bEnd.3",
+"accession": "CVCL_0170",
+"match": [
+"BEND-3",
+"BEND3",
+"Bend.3",
+"b.End3",
+"bEND.3",
+"bEnd.3",
+"bEnd3"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "bEnd.5",
+"accession": "CVCL_2252",
+"match": [
+"b.End5",
+"bEND5",
+"bEnd.5"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "BeWo",
+"accession": "CVCL_0044",
+"match": [
+"BeWo"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "BGC-823",
+"accession": "CVCL_3360",
+"match": [
+"BGC-823",
+"BGC823"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "BHK-21",
+"accession": "CVCL_1914",
+"match": [
+"BHK 21",
+"BHK-21",
+"BHK21"
+],
+"species": [
+"Mesocricetus auratus (Golden hamster)"
+]
+},
+{
+"name": "BJAB",
+"accession": "CVCL_5711",
+"match": [
+"BJAB"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "BLaER1",
+"accession": "CVCL_VQ57",
+"match": [
+"BLaER1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Bone marrow macrophage immortalized C57BL/6J",
+"accession": "CVCL_C0MW",
+"match": [
+"C57BL/6J"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "BPH-1",
+"accession": "CVCL_1091",
+"match": [
+"BPH-1",
+"BPH1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "BT-474",
+"accession": "CVCL_0179",
+"match": [
+"BT-474",
+"BT474",
+"Bt-474"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "BT-549",
+"accession": "CVCL_1092",
+"match": [
+"BT 549",
+"BT-549",
+"BT.549",
+"BT549"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "BTI-Tn-5B1-4",
+"accession": "CVCL_C190",
+"match": [
+"Hi-5",
+"Hi5"
+],
+"species": [
+"Trichoplusia ni (Cabbage looper)"
+]
+},
+{
+"name": "BV-173",
+"accession": "CVCL_0181",
+"match": [
+"BV-173",
+"BV173"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "BV-2",
+"accession": "CVCL_0182",
+"match": [
+"BV-2",
+"BV2"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "BxPC-3",
+"accession": "CVCL_0186",
+"match": [
+"BXPC-3",
+"BXPC3",
+"Bx-PC3",
+"BxPC-3",
+"BxPC3",
+"BxPc-3",
+"BxPc3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "BY-2",
+"accession": "CVCL_D5GM",
+"match": [
+"BY-2",
+"BY2"
+],
+"species": [
+"Nicotiana tabacum (Common tobacco)"
+]
+},
+{
+"name": "C-33 A",
+"accession": "CVCL_1094",
+"match": [
+"C-33 A",
+"C-33-A",
+"C-33A",
+"C33-A",
+"C33A",
+"C33a"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "C10",
+"accession": "CVCL_5245",
+"match": [
+"C10"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "C2C12",
+"accession": "CVCL_0188",
+"match": [
+"C2-C12",
+"C2C12",
+"C2c12"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "C3H/10T1/2 clone 8",
+"accession": "CVCL_0190",
+"match": [
+"C3H 10T1/2",
+"C3H-10T1/2",
+"C3H/10T1/2",
+"C3H10T1-2",
+"C3H10T1/2"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "C6/36",
+"accession": "CVCL_Z230",
+"match": [
+"C6-36",
+"C6/36"
+],
+"species": [
+"Aedes albopictus (Asian tiger mosquito)"
+]
+},
+{
+"name": "Caco-2",
+"accession": "CVCL_0025",
+"match": [
+"CACO 2",
+"CACO-2",
+"CACO2",
+"CaCO2",
+"CaCo-2",
+"CaCo2",
+"Caco 2",
+"Caco-2",
+"Caco2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Caki-1",
+"accession": "CVCL_0234",
+"match": [
+"CAKI 1",
+"CAKI-1",
+"CAKI.1",
+"CAKI1",
+"CaKi-1",
+"Caki-1",
+"Caki1",
+"caki-1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "CAL-27",
+"accession": "CVCL_1107",
+"match": [
+"CAL 27",
+"CAL-27",
+"CAL27",
+"Cal 27",
+"Cal-27",
+"Cal27"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "CAL-62",
+"accession": "CVCL_1112",
+"match": [
+"CAL 62",
+"CAL-62",
+"CAL62",
+"Cal 62",
+"Cal-62"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Calu-3",
+"accession": "CVCL_0609",
+"match": [
+"CALU-3",
+"CALU3",
+"CaLu-3",
+"Calu 3",
+"Calu-3",
+"Calu3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Calu-6",
+"accession": "CVCL_0236",
+"match": [
+"CALU-6",
+"CALU6",
+"CaLu-6",
+"Calu 6",
+"Calu-6",
+"Calu.6",
+"Calu6"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Capan-2",
+"accession": "CVCL_0026",
+"match": [
+"CAPAN 2",
+"CAPAN-2",
+"CAPAN2",
+"CaPan-2",
+"Capan 2",
+"Capan-2",
+"Capan2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "CC-1",
+"accession": "CVCL_4141",
+"match": [
+"CC-1"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "CCD-1095Sk",
+"accession": "CVCL_2344",
+"match": [
+"CCD-1095Sk",
+"CCD1095Sk"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "CCD-18Co",
+"accession": "CVCL_2379",
+"match": [
+"CCD18"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "CCR5",
+"accession": "CVCL_V322",
+"match": [
+"CCR5"
+],
+"species": [
+"Muntiacus muntjak (Barking deer)"
+]
+},
+{
+"name": "CCRF-CEM",
+"accession": "CVCL_0207",
+"match": [
+"CCRF-CEM"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "CeCAV1",
+"accession": "CVCL_KR36",
+"match": [
+"CAV1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "CeDLG1",
+"accession": "CVCL_KR39",
+"match": [
+"DLG1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "CFBE41o-",
+"accession": "CVCL_HL93",
+"match": [
+"CFBE41o(-)",
+"CFBE41o-"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "CFPAC-1",
+"accession": "CVCL_1119",
+"match": [
+"CF PAC-1",
+"CF Pac1",
+"CF-PAC1",
+"CF-Pac1",
+"CFPAC-1",
+"CFPAC1",
+"CFPac-1",
+"CFPac1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "CH12F3",
+"accession": "CVCL_E067",
+"match": [
+"CH12F3"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "ChiPSC4",
+"accession": "CVCL_RM97",
+"match": [
+"ChiPS4"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "CHL A-15",
+"accession": "CVCL_UU65",
+"match": [
+"A-15"
+],
+"species": [
+"Cricetulus griseus (Chinese hamster)"
+]
+},
+{
+"name": "CHO AL-AND6",
+"accession": "CVCL_CX63",
+"match": [
+"AND6"
+],
+"species": [
+"Cricetulus griseus (Chinese hamster)",
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "CHO DP-12",
+"accession": "CVCL_8844",
+"match": [
+"CHO DP-12",
+"CHO-DP12"
+],
+"species": [
+"Cricetulus griseus (Chinese hamster)"
+]
+},
+{
+"name": "CHO-AT3-2",
+"accession": "CVCL_DE19",
+"match": [
+"AT3-2"
+],
+"species": [
+"Cricetulus griseus (Chinese hamster)"
+]
+},
+{
+"name": "CHO-DG44",
+"accession": "CVCL_7180",
+"match": [
+"CHO DG-44",
+"CHO DG44",
+"CHO-DG44"
+],
+"species": [
+"Cricetulus griseus (Chinese hamster)"
+]
+},
+{
+"name": "CHO-K1",
+"accession": "CVCL_0214",
+"match": [
+"CHO K1",
+"CHO-K1",
+"CHOK1"
+],
+"species": [
+"Cricetulus griseus (Chinese hamster)"
+]
+},
+{
+"name": "CHO-S",
+"accession": "CVCL_7183",
+"match": [
+"CHO-S"
+],
+"species": [
+"Cricetulus griseus (Chinese hamster)"
+]
+},
+{
+"name": "CL-1",
+"accession": "CVCL_L321",
+"match": [
+"CL-1",
+"CL1"
+],
+"species": [
+"Canis lupus familiaris (Dog)"
+]
+},
+{
+"name": "COLO 205",
+"accession": "CVCL_0218",
+"match": [
+"COLO 205",
+"COLO-205",
+"COLO.205",
+"COLO205",
+"CoLo 205",
+"Colo 205",
+"Colo-205",
+"Colo205"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "COS-7",
+"accession": "CVCL_0224",
+"match": [
+"COS 7",
+"COS-7",
+"COS7",
+"Cos 7",
+"Cos-7",
+"Cos7"
+],
+"species": [
+"Chlorocebus aethiops (Green monkey)"
+]
+},
+{
+"name": "COS-7 1E7",
+"accession": "CVCL_LH58",
+"match": [
+"1E7"
+],
+"species": [
+"Chlorocebus aethiops (Green monkey)"
+]
+},
+{
+"name": "CS1AN",
+"accession": "CVCL_L471",
+"match": [
+"CS1AN"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "CS3BE",
+"accession": "CVCL_F632",
+"match": [
+"CS3BE"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "CT26",
+"accession": "CVCL_7254",
+"match": [
+"CT 26",
+"CT-26",
+"CT26"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "CUTO-28",
+"accession": "CVCL_C8T2",
+"match": [
+"CUTO-28",
+"CUTO28"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "D18",
+"accession": "CVCL_B4KG",
+"match": [
+"D18"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "D283 Med",
+"accession": "CVCL_1155",
+"match": [
+"D-283",
+"D283"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Daoy",
+"accession": "CVCL_1167",
+"match": [
+"Daoy"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Daudi",
+"accession": "CVCL_0008",
+"match": [
+"Daudi"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "DBTRG-05MG",
+"accession": "CVCL_1169",
+"match": [
+"DBTRG-05MG",
+"DBTRG.05MG",
+"DBTRG05MG"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "DC2",
+"accession": "CVCL_6B03",
+"match": [
+"DC2"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "DC2.4",
+"accession": "CVCL_J409",
+"match": [
+"DC 2.4",
+"DC2.4"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "DiFi",
+"accession": "CVCL_6895",
+"match": [
+"DiFi"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "DLD-1",
+"accession": "CVCL_0248",
+"match": [
+"DLD 1",
+"DLD-1",
+"DLD1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "DoHH2",
+"accession": "CVCL_1179",
+"match": [
+"DOHH-2",
+"DOHH2",
+"DoHH-2",
+"DoHH2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Don/a23",
+"accession": "CVCL_K265",
+"match": [
+"A-23",
+"A23",
+"a23"
+],
+"species": [
+"Cricetulus griseus (Chinese hamster)"
+]
+},
+{
+"name": "DP012",
+"accession": "CVCL_C6H4",
+"match": [
+"DP12"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "DT40",
+"accession": "CVCL_0249",
+"match": [
+"DT 40",
+"DT-40",
+"DT40"
+],
+"species": [
+"Gallus gallus (Chicken)"
+]
+},
+{
+"name": "DU145",
+"accession": "CVCL_0105",
+"match": [
+"DU 145",
+"DU-145",
+"DU.145",
+"DU145",
+"DU_145",
+"Du-145"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "EA.hy 926",
+"accession": "CVCL_3901",
+"match": [
+"EA hy 926",
+"EA-hy926",
+"EA. hy 926",
+"EA.Hy926",
+"EA.hy 926",
+"EA.hy926",
+"EAHY-926",
+"EAhy 926",
+"EAhy926",
+"EaHy926",
+"Eahy926"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "EACH-1",
+"accession": "CVCL_E5VA",
+"match": [
+"EACH-1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "EBC-1",
+"accession": "CVCL_2891",
+"match": [
+"EBC-1",
+"EBC1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "ECC-1",
+"accession": "CVCL_7260",
+"match": [
+"ECC-1",
+"ECC1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "EL4",
+"accession": "CVCL_0255",
+"match": [
+"EL 4",
+"EL-4",
+"EL4"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "EndoC-betaH1",
+"accession": "CVCL_L909",
+"match": [
+"EndoC-BH1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "ES-E14TG2a",
+"accession": "CVCL_9108",
+"match": [
+"E14 Tg2a",
+"E14.Tg2a",
+"E14TG2a",
+"E14Tg2a",
+"E14tg2a"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "ES-R1",
+"accession": "CVCL_2167",
+"match": [
+"ES-R1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "Expi293F",
+"accession": "CVCL_D615",
+"match": [
+"Expi293F"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "F4/80",
+"accession": "CVCL_7263",
+"match": [
+"F4/80"
+],
+"species": [
+"Mus musculus (Mouse)",
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "FaDu",
+"accession": "CVCL_1218",
+"match": [
+"FaDu"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "FDC-P1",
+"accession": "CVCL_2039",
+"match": [
+"FDC-P1",
+"FDCP-1",
+"FDCP1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "Flp-In-293",
+"accession": "CVCL_U421",
+"match": [
+"293 Flp-In",
+"Flp-In 293",
+"Flp-In-293"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Flp-In-T-REx-293",
+"accession": "CVCL_U427",
+"match": [
+"Flp-In 293 T-Rex",
+"Flp-In T-REx 293",
+"Flp-In T-REx-293",
+"Flp-In T-Rex HEK293",
+"Flp-In-T-REx 293",
+"Flp-In-T-REx-293",
+"HEK293 Flp-In T-REx"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "FPMI-NL-4",
+"accession": "CVCL_Z498",
+"match": [
+"NL-4"
+],
+"species": [
+"Neodiprion lecontei (Redheaded pine sawfly)"
+]
+},
+{
+"name": "FreeStyle 293-F",
+"accession": "CVCL_D603",
+"match": [
+"FreeStyle 293",
+"FreeStyle293",
+"Freestyle 293"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "FRTL-5 AG1",
+"accession": "CVCL_UG77",
+"match": [
+"AG1"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "G-401",
+"accession": "CVCL_0270",
+"match": [
+"G 401",
+"G-401",
+"G401"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "G1-5",
+"accession": "CVCL_E6K6",
+"match": [
+"G1-5"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "GC-1spg",
+"accession": "CVCL_8872",
+"match": [
+"GC-1",
+"GC-1 spg",
+"GC-1spg",
+"GC1-SPG"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "GC7",
+"accession": "CVCL_5757",
+"match": [
+"GC-7",
+"GC7"
+],
+"species": [
+"Chlorocebus aethiops (Green monkey)"
+]
+},
+{
+"name": "GES-1",
+"accession": "CVCL_EQ22",
+"match": [
+"GES-1",
+"GES1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "GL261",
+"accession": "CVCL_Y003",
+"match": [
+"GL-261",
+"GL261"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "GM12878",
+"accession": "CVCL_7526",
+"match": [
+"HG001"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "GM25256",
+"accession": "CVCL_Y803",
+"match": [
+"WTC-11",
+"WTC11"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "GT1-7",
+"accession": "CVCL_0281",
+"match": [
+"GT1-7"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "H-69",
+"accession": "CVCL_8121",
+"match": [
+"H-69",
+"H69"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "H10 [Rat cardiomyocyte]",
+"accession": "CVCL_W080",
+"match": [
+"H-10"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "H4-II-E",
+"accession": "CVCL_0284",
+"match": [
+"H-4-II-E",
+"H4-II-E",
+"H4IIE"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "h5.2.2",
+"accession": "CVCL_KB89",
+"match": [
+"h5.2.2"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "H9c2(2-1)",
+"accession": "CVCL_0286",
+"match": [
+"H9C2",
+"H9c2"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "HaCaT",
+"accession": "CVCL_0038",
+"match": [
+"HaCaT"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HAD4",
+"accession": "CVCL_C075",
+"match": [
+"HAD 4",
+"HAD4"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HBT-E",
+"accession": "CVCL_M746",
+"match": [
+"16c"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HCC1428",
+"accession": "CVCL_1252",
+"match": [
+"HCC-1428",
+"HCC1428"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HCC1806",
+"accession": "CVCL_1258",
+"match": [
+"HCC-1806",
+"HCC1806",
+"Hcc1806"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HCC1937",
+"accession": "CVCL_0290",
+"match": [
+"HCC-1937",
+"HCC/1937",
+"HCC1937",
+"Hcc1937"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HCC1954",
+"accession": "CVCL_1259",
+"match": [
+"HCC-1954",
+"HCC1954"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HCC44",
+"accession": "CVCL_2060",
+"match": [
+"HCC-44",
+"HCC44"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HCC70",
+"accession": "CVCL_1270",
+"match": [
+"HCC 70",
+"HCC-70",
+"HCC70"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HCC827",
+"accession": "CVCL_2063",
+"match": [
+"HCC 827",
+"HCC-827",
+"HCC827"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HCCLM3",
+"accession": "CVCL_6832",
+"match": [
+"HCC-LM3",
+"HCCLM-3",
+"HCCLM3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "hCMEC/D3",
+"accession": "CVCL_U985",
+"match": [
+"HCMEC/D3",
+"hCMEC/D3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HCRL-ATO10",
+"accession": "CVCL_Z692",
+"match": [
+"AT10"
+],
+"species": [
+"Amyelois transitella (Navel orangeworm moth)"
+]
+},
+{
+"name": "HCRL-ATO20",
+"accession": "CVCL_Z693",
+"match": [
+"AT20"
+],
+"species": [
+"Amyelois transitella (Navel orangeworm moth)"
+]
+},
+{
+"name": "HCT 116",
+"accession": "CVCL_0291",
+"match": [
+"HCT 116",
+"HCT-116",
+"HCT.116",
+"HCT116",
+"HCT116wt",
+"HCT_116"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HCT 15",
+"accession": "CVCL_0292",
+"match": [
+"HCT 15",
+"HCT-15",
+"HCT.15",
+"HCT15"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HCT 8",
+"accession": "CVCL_2478",
+"match": [
+"HCT 8",
+"HCT-8",
+"HCT8"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HEK293",
+"accession": "CVCL_0045",
+"match": [
+"(HEK)293",
+"HEK 293",
+"HEK-293",
+"HEK/293",
+"HEK293",
+"Hek293"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HEK293-A",
+"accession": "CVCL_6910",
+"match": [
+"HEK 293A",
+"HEK-293A",
+"HEK293-A",
+"HEK293A"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HEK293-EBNA",
+"accession": "CVCL_6974",
+"match": [
+"HEK 293 EBNA",
+"HEK 293-EBNA",
+"HEK-293-EBNA",
+"HEK293-EBNA",
+"HEK293EBNA"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HEK293-EBNA1-6E",
+"accession": "CVCL_HF20",
+"match": [
+"HEK 293-6E",
+"HEK293-6E",
+"HEK2936E"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HEK293-F",
+"accession": "CVCL_6642",
+"match": [
+"293 F",
+"293-F",
+"293F",
+"HEK 293-F",
+"HEK-293-F",
+"HEK-293F",
+"HEK293-F",
+"HEK293F"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HEK293-FT",
+"accession": "CVCL_6911",
+"match": [
+"293-FT",
+"293FT",
+"HEK 293FT",
+"HEK-293-FT",
+"HEK-293FT",
+"HEK293-FT",
+"HEK293FT"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HEK293SF",
+"accession": "CVCL_4V94",
+"match": [
+"HEK293-SF",
+"HEK293SF"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HEK293SF-3F6",
+"accession": "CVCL_4V95",
+"match": [
+"HEK 293SF-3F6",
+"HEK293-SF-3F6",
+"HEK293SF-3F6"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HEK293T",
+"accession": "CVCL_0063",
+"match": [
+"293 T",
+"293-T",
+"293T",
+"HEK 293 T",
+"HEK 293T",
+"HEK-293-T",
+"HEK-293T",
+"HEK293T",
+"Hek293T"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HEK293T FBXO7-/-",
+"accession": "CVCL_C7U0",
+"match": [
+"HEK293T FBXO7-/-"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HEK293T FBXO7-/- PSMF1-/-",
+"accession": "CVCL_F4CC",
+"match": [
+"HEK293T FBXO7-/- PSMF1-/-"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HEK293T/17",
+"accession": "CVCL_1926",
+"match": [
+"HEK 293T/17",
+"HEK-293T/17",
+"HEK293T/17"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HeLa",
+"accession": "CVCL_0030",
+"match": [
+"HeLa"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HeLa S3",
+"accession": "CVCL_0058",
+"match": [
+"HELA-S3",
+"HeLa S 3",
+"HeLa S-3",
+"HeLa S3",
+"HeLa s3",
+"HeLa-S3",
+"HeLa.S3",
+"HeLa/S3",
+"HeLaS3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Hep 3B2.1-7",
+"accession": "CVCL_0326",
+"match": [
+"HEP-3B",
+"HEP3B",
+"Hep 3B",
+"Hep-3B",
+"Hep3B"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HEp-2",
+"accession": "CVCL_1906",
+"match": [
+"H.Ep. #2",
+"H.Ep.-2",
+"HEP-2",
+"HEP2",
+"HEp-2",
+"HEp2",
+"Hep 2",
+"Hep-2",
+"Hep2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Hep-G2",
+"accession": "CVCL_0027",
+"match": [
+"HEP G2",
+"HEP-G2",
+"HEPG2",
+"Hep G2",
+"Hep-G2",
+"HepG2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Hep-G2/2.2.15",
+"accession": "CVCL_L855",
+"match": [
+"HepG2.2.15"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Hep-G2/C3A",
+"accession": "CVCL_1098",
+"match": [
+"Hep G2/C3A",
+"Hep-G2/C3A",
+"HepG2/C3A"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Hepa 1-6",
+"accession": "CVCL_0327",
+"match": [
+"HEPA 1-6",
+"Hepa 1-6",
+"Hepa-1-6",
+"Hepa1-6"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "Hepa-1",
+"accession": "CVCL_S550",
+"match": [
+"Hepa 1",
+"Hepa-1",
+"Hepa1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "HepaRG",
+"accession": "CVCL_9720",
+"match": [
+"HepaRG"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HET-1A",
+"accession": "CVCL_3702",
+"match": [
+"HET-1A",
+"HET1A",
+"Het-1A",
+"Het1A"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HFF-1",
+"accession": "CVCL_3285",
+"match": [
+"HFF-1",
+"HFF1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HGC-27",
+"accession": "CVCL_1279",
+"match": [
+"HGC 27",
+"HGC-27",
+"HGC27"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HHL-5",
+"accession": "CVCL_S956",
+"match": [
+"HHL-5",
+"HHL5"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "hIL-15-M110",
+"accession": "CVCL_J686",
+"match": [
+"M110"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "HK2",
+"accession": "CVCL_YE28",
+"match": [
+"HK2"
+],
+"species": [
+"Acipenser baerii (Siberian sturgeon)"
+]
+},
+{
+"name": "HKB-11",
+"accession": "CVCL_3712",
+"match": [
+"HKB-11",
+"HKB11"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HL-1",
+"accession": "CVCL_0303",
+"match": [
+"HL-1",
+"HL1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "HL-60",
+"accession": "CVCL_0002",
+"match": [
+"HL 60",
+"HL-60",
+"HL.60",
+"HL60"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HMC-1",
+"accession": "CVCL_0003",
+"match": [
+"HMC-1",
+"HMC1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HMC-1.1",
+"accession": "CVCL_H206",
+"match": [
+"HMC-1.1",
+"HMC-1_1",
+"HMC1.1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HMC3",
+"accession": "CVCL_II76",
+"match": [
+"HMC3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HMEC-1",
+"accession": "CVCL_0307",
+"match": [
+"HMEC-1",
+"HMEC1",
+"Hmec-1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HMY-2",
+"accession": "CVCL_D850",
+"match": [
+"HMY-2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HMy2.C1R",
+"accession": "CVCL_3714",
+"match": [
+"C1R",
+"HMy2.C1R"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HNT-34",
+"accession": "CVCL_2071",
+"match": [
+"HNT-34",
+"HNT34"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HPAF-II",
+"accession": "CVCL_0313",
+"match": [
+"HPAF-II"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HPDE",
+"accession": "CVCL_4376",
+"match": [
+"HPDE"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HPDE6c7",
+"accession": "CVCL_0P38",
+"match": [
+"H6C7",
+"H6c7"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Hs 578T",
+"accession": "CVCL_0332",
+"match": [
+"HS 578T",
+"HS-578-T",
+"HS-578T",
+"HS578T",
+"Hs 578.T",
+"Hs 578T",
+"Hs-578-T",
+"Hs-578T",
+"Hs578T",
+"Hs578t",
+"Hs_578t"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HS-5",
+"accession": "CVCL_3720",
+"match": [
+"HS-5",
+"HS5"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HT-1080",
+"accession": "CVCL_0317",
+"match": [
+"HT 1080",
+"HT-1080",
+"HT1080",
+"Ht-1080"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HT-29",
+"accession": "CVCL_0320",
+"match": [
+"HT 29",
+"HT-29",
+"HT29"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HT22",
+"accession": "CVCL_0321",
+"match": [
+"HT-22",
+"HT22"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "hTERT-RPE1",
+"accession": "CVCL_4388",
+"match": [
+"RPE-1",
+"RPE1",
+"RPE1-hTERT",
+"RPE1-hTert",
+"hTERT RPE-1",
+"hTERT RPE1",
+"hTERT-RPE-1",
+"hTERT-RPE1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HTR-8",
+"accession": "CVCL_D728",
+"match": [
+"HTR-8",
+"HTR8"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HTR-8/SVneo",
+"accession": "CVCL_7162",
+"match": [
+"HTR-8/SV neo",
+"HTR-8/SV-neo",
+"HTR-8/SVneo",
+"HTR8/SVneo"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HuCC-T1",
+"accession": "CVCL_0324",
+"match": [
+"HUCC-T1",
+"HUCCT-1",
+"HUCCT1",
+"HuCC-T1",
+"HuCCT-1",
+"HuCCT1",
+"HuccT1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "HUDEP-2",
+"accession": "CVCL_VI06",
+"match": [
+"HUDEP-2",
+"HUDEP2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Huh-7",
+"accession": "CVCL_0336",
+"match": [
+"HUH-7",
+"HUH7",
+"HuH-7",
+"HuH7",
+"Huh-7",
+"Huh7"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Huh-7.5",
+"accession": "CVCL_7927",
+"match": [
+"Huh 7.5",
+"Huh-7.5",
+"Huh7.5"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Huh-7.5.1",
+"accession": "CVCL_E049",
+"match": [
+"Huh 7.5.1",
+"Huh-7.5.1",
+"Huh7.5.1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "iAND-4",
+"accession": "CVCL_K225",
+"match": [
+"AND-4"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "IB-RS-2",
+"accession": "CVCL_4528",
+"match": [
+"IB-RS-2",
+"IB-RS2",
+"IBRS-2",
+"IBRS2"
+],
+"species": [
+"Sus scrofa (Pig)"
+]
+},
+{
+"name": "ID 16421 iPSC",
+"accession": "CVCL_A4MK",
+"match": [
+"Control3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "ID 16424 iPSC",
+"accession": "CVCL_A4MM",
+"match": [
+"Control2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "ID8",
+"accession": "CVCL_IU14",
+"match": [
+"ID8"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "IGR-37",
+"accession": "CVCL_2075",
+"match": [
+"IGR 37",
+"IGR-37",
+"IGR37",
+"IgR-37"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "IMR-32",
+"accession": "CVCL_0346",
+"match": [
+"IMR 32",
+"IMR-32",
+"IMR32"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "IMR-5",
+"accession": "CVCL_1306",
+"match": [
+"IMR 5",
+"IMR-5",
+"IMR5"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "IMR-90",
+"accession": "CVCL_0347",
+"match": [
+"IMR 90",
+"IMR-90",
+"IMR90"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "IN-1",
+"accession": "CVCL_W473",
+"match": [
+"IN-1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "IN24",
+"accession": "CVCL_F501",
+"match": [
+"IN24"
+],
+"species": [
+"Gallus gallus (Chicken)"
+]
+},
+{
+"name": "INA-6",
+"accession": "CVCL_5209",
+"match": [
+"INA-6",
+"INA6"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "INS-1",
+"accession": "CVCL_0352",
+"match": [
+"INS-1",
+"INS1"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "INS-1 832/13",
+"accession": "CVCL_7226",
+"match": [
+"INS-1 (832/13)",
+"INS-1 832/13",
+"INS1 832/13"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "INS-1E",
+"accession": "CVCL_0351",
+"match": [
+"INS-1E",
+"INS1-E",
+"INS1E"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "INS-2",
+"accession": "CVCL_J993",
+"match": [
+"INS-2",
+"INS2"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "IPEC-J2",
+"accession": "CVCL_2246",
+"match": [
+"IPEC-J2",
+"IPECJ2"
+],
+"species": [
+"Sus scrofa (Pig)"
+]
+},
+{
+"name": "Ishikawa",
+"accession": "CVCL_2529",
+"match": [
+"Ishikawa"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "iSLK",
+"accession": "CVCL_B6YU",
+"match": [
+"iSLK"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "IVA12",
+"accession": "CVCL_G223",
+"match": [
+"IVA12"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "J774",
+"accession": "CVCL_4692",
+"match": [
+"J-774",
+"J774"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "J774A1",
+"accession": "CVCL_0358",
+"match": [
+"J 774A.1",
+"J-774A.1",
+"J774 A.1",
+"J774 A1",
+"J774.A1",
+"J774A.1",
+"J774A1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "JEG-3",
+"accession": "CVCL_0363",
+"match": [
+"JEG-3",
+"JEG3",
+"Jeg-3",
+"Jeg3",
+"jeg3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "JeKo-1",
+"accession": "CVCL_1865",
+"match": [
+"JEKO-1",
+"JEKO1",
+"JeKo 1",
+"JeKo-1",
+"Jeko-1",
+"Jeko1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "JHU001i",
+"accession": "CVCL_JT24",
+"match": [
+"P001"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "JHU185i",
+"accession": "CVCL_JU59",
+"match": [
+"P185"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "JHU210i",
+"accession": "CVCL_JU81",
+"match": [
+"P210"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "JM2",
+"accession": "CVCL_3384",
+"match": [
+"JM2"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "Jurkat",
+"accession": "CVCL_0065",
+"match": [
+"Jurkat"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Jurkat E6.1",
+"accession": "CVCL_0367",
+"match": [
+"E6-1",
+"JURKAT E-6.1",
+"JURKAT E-61",
+"Jurkat E6",
+"Jurkat E6-1",
+"Jurkat E6.1",
+"Jurkat-E6",
+"JurkatE6-1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "JVM-13",
+"accession": "CVCL_1318",
+"match": [
+"JVM 13",
+"JVM-13",
+"JVM13"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "K-562",
+"accession": "CVCL_0004",
+"match": [
+"K 562",
+"K-562",
+"K.562",
+"K562"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Kasumi-1",
+"accession": "CVCL_0589",
+"match": [
+"KASUMI-1",
+"KASUMI1",
+"Kasumi 1",
+"Kasumi-1",
+"Kasumi1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "KB N10",
+"accession": "CVCL_C4YP",
+"match": [
+"N10"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "KBM-7",
+"accession": "CVCL_A426",
+"match": [
+"KBM-7",
+"KBM7"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Kc167",
+"accession": "CVCL_Z834",
+"match": [
+"KC167",
+"Kc 167",
+"Kc(167)",
+"Kc-167",
+"Kc167"
+],
+"species": [
+"Drosophila melanogaster (Fruit fly)"
+]
+},
+{
+"name": "Kelly",
+"accession": "CVCL_2092",
+"match": [
+"Kelly"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "KM12",
+"accession": "CVCL_1331",
+"match": [
+"KM-12",
+"KM.12",
+"KM12"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "KM12-C",
+"accession": "CVCL_9547",
+"match": [
+"KM-12C",
+"KM12 C",
+"KM12-C",
+"KM12C",
+"KM12c",
+"Km12C"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "KM12-SM",
+"accession": "CVCL_9548",
+"match": [
+"KM12 SM",
+"KM12-SM",
+"KM12SM"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "KMS-11",
+"accession": "CVCL_2989",
+"match": [
+"KMS-11",
+"KMS11",
+"kms 11",
+"kms11"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "KMS-34-SCC2",
+"accession": "CVCL_A5SB",
+"match": [
+"SCC2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "KP-4",
+"accession": "CVCL_1338",
+"match": [
+"KP 4",
+"KP-4",
+"KP4"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "KYSE-150",
+"accession": "CVCL_1348",
+"match": [
+"KYSE 150",
+"KYSE-150",
+"KYSE150",
+"Kyse150"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "KYSE-70",
+"accession": "CVCL_1356",
+"match": [
+"KYSE 70",
+"KYSE-70",
+"KYSE70",
+"Kyse70"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "L-02",
+"accession": "CVCL_6926",
+"match": [
+"L-02",
+"L02"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "L10",
+"accession": "CVCL_D7AW",
+"match": [
+"L10"
+],
+"species": [
+"Mus musculus (Mouse)",
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "L100",
+"accession": "CVCL_0C34",
+"match": [
+"L100"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "LAPC-4",
+"accession": "CVCL_4744",
+"match": [
+"LAPC-4",
+"LAPC4"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "LHCN-M2",
+"accession": "CVCL_8890",
+"match": [
+"LHCN-M2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "LIM2405",
+"accession": "CVCL_4437",
+"match": [
+"LIM 2405",
+"LIM-2405",
+"LIM2405"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "LL/2 (LLC1)",
+"accession": "CVCL_4358",
+"match": [
+"LLC1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "LLC-MK2",
+"accession": "CVCL_3009",
+"match": [
+"LLC-MK-2",
+"LLC-MK2",
+"LLCMK2",
+"LLcMK2",
+"Llc-Mk2"
+],
+"species": [
+"Macaca mulatta (Rhesus macaque)"
+]
+},
+{
+"name": "LLC-PK1",
+"accession": "CVCL_0391",
+"match": [
+"LLC PK-1",
+"LLC PK1",
+"LLC-PK(1)",
+"LLC-PK-1",
+"LLC-PK1",
+"LLCPK1",
+"LLc-PK1"
+],
+"species": [
+"Sus scrofa (Pig)"
+]
+},
+{
+"name": "LM2",
+"accession": "CVCL_5V02",
+"match": [
+"LM2"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "LM3",
+"accession": "CVCL_D269",
+"match": [
+"LM3"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "LN-229",
+"accession": "CVCL_0393",
+"match": [
+"LN 229",
+"LN-229",
+"LN229"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "LNCaP",
+"accession": "CVCL_0395",
+"match": [
+"LNCaP"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "LNCaP C4",
+"accession": "CVCL_4783",
+"match": [
+"LNCaP C4",
+"LNCaP-C4",
+"LNCaPC4"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "LNCaP C4-2",
+"accession": "CVCL_4782",
+"match": [
+"LNCaP C4-2",
+"LNCaP-C4-2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "LNCaP C4-2B",
+"accession": "CVCL_4784",
+"match": [
+"C4-2 B",
+"C4-2B"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "LO #2",
+"accession": "CVCL_C7SD",
+"match": [
+"LO #2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "LoVo",
+"accession": "CVCL_0399",
+"match": [
+"LoVo"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "LS174T",
+"accession": "CVCL_1384",
+"match": [
+"LS 174 T",
+"LS 174T",
+"LS-174-T",
+"LS-174T",
+"LS174T",
+"LS174t",
+"Ls-174-T",
+"Ls-174T",
+"Ls174T"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "LUMCi013-A",
+"accession": "CVCL_YD60",
+"match": [
+"L01"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "LX-2",
+"accession": "CVCL_5792",
+"match": [
+"LX-2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "M 111",
+"accession": "CVCL_J757",
+"match": [
+"M 111",
+"M111"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "mAb N12",
+"accession": "CVCL_C8K8",
+"match": [
+"N12"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "Marcus",
+"accession": "CVCL_3019",
+"match": [
+"Marcus"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MC-38",
+"accession": "CVCL_B288",
+"match": [
+"MC-38",
+"MC38"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "MC3T3",
+"accession": "CVCL_0D74",
+"match": [
+"MC-3T3",
+"MC3T3"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "MC3T3-E1",
+"accession": "CVCL_0409",
+"match": [
+"MC 3T3-E1",
+"MC-3T3-E1",
+"MC3T3-E1",
+"MC3T3E1",
+"Mc3T3-E1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "MCF-10A",
+"accession": "CVCL_0598",
+"match": [
+"MCF 10A",
+"MCF-10A",
+"MCF.10A",
+"MCF10-A",
+"MCF10A",
+"MCF10a"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MCF-7",
+"accession": "CVCL_0031",
+"match": [
+"MCF 7",
+"MCF-7",
+"MCF.7",
+"MCF7",
+"MCF7/WT"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MCF7-LTED",
+"accession": "CVCL_YX84",
+"match": [
+"MCF7 LTED",
+"MCF7-LTED"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MDA-MB-231",
+"accession": "CVCL_0062",
+"match": [
+"MB231",
+"MDA MB 231",
+"MDA MB231",
+"MDA Mb231",
+"MDA-231",
+"MDA-MB 231",
+"MDA-MB-231",
+"MDA-MB231",
+"MDA.MB.231",
+"MDA231",
+"MDAMB-231",
+"MDAMB231",
+"MDA_MB_231"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MDA-MB-231br",
+"accession": "CVCL_A0YY",
+"match": [
+"MDA-MB-231br"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MDA-MB-361",
+"accession": "CVCL_0620",
+"match": [
+"MDA MB 361",
+"MDA-MB 361",
+"MDA-MB-361",
+"MDA-MB361",
+"MDAMB361"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MDA-MB-436",
+"accession": "CVCL_0623",
+"match": [
+"MDA MB 436",
+"MDA-MB-436",
+"MDA-MB436",
+"MDA-Mb-436",
+"MDAMB436",
+"MDA_MB_436"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MDA-MB-453",
+"accession": "CVCL_0418",
+"match": [
+"MDA MB 453",
+"MDA-MB 453",
+"MDA-MB-453",
+"MDA-MB453",
+"MDAMB453"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MDA-MB-468",
+"accession": "CVCL_0419",
+"match": [
+"MDA-MB 468",
+"MDA-MB-468",
+"MDA-MB468",
+"MDAMB468"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MDCK",
+"accession": "CVCL_0422",
+"match": [
+"MDCK"
+],
+"species": [
+"Canis lupus familiaris (Dog)"
+]
+},
+{
+"name": "MEC-1",
+"accession": "CVCL_1870",
+"match": [
+"MEC-1",
+"MEC1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MEG-01",
+"accession": "CVCL_0425",
+"match": [
+"MEG-01",
+"MEG01",
+"Meg-01",
+"Meg01"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Mel202",
+"accession": "CVCL_C301",
+"match": [
+"MEL202",
+"Mel 202",
+"Mel-202",
+"Mel202",
+"mel-202"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MeT-5A",
+"accession": "CVCL_3749",
+"match": [
+"MET5A",
+"MeT 5A",
+"MeT-5A",
+"MeT5A",
+"Met5A"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MFM-223",
+"accession": "CVCL_1408",
+"match": [
+"MFM-223",
+"MFM223"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MG-63",
+"accession": "CVCL_0426",
+"match": [
+"M-G63",
+"MG-63",
+"MG63"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MG0",
+"accession": "CVCL_E2UY",
+"match": [
+"MG0"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "MHCC97-H",
+"accession": "CVCL_4972",
+"match": [
+"MHCC 97-H",
+"MHCC-97H",
+"MHCC97-H",
+"MHCC97H"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MHCC97-L",
+"accession": "CVCL_4973",
+"match": [
+"MHCC 97-L",
+"MHCC97-L",
+"MHCC97L"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "mHypoE-36",
+"accession": "CVCL_A0SI",
+"match": [
+"N-36",
+"N36"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "MIA PaCa-2",
+"accession": "CVCL_0428",
+"match": [
+"MIA PaCa-2",
+"MIA PaCa2",
+"MIA Paca2",
+"MIA-PACA-2",
+"MIA-Pa-Ca-2",
+"MIA-PaCa-2",
+"MIAPACA-2",
+"MIAPACA2",
+"MIAPaCa-2",
+"MIAPaCa2",
+"Mia PACA 2",
+"MiaPaCa-2",
+"MiaPaCa2",
+"MiaPaca.2",
+"Miapaca2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "mIMCD-3",
+"accession": "CVCL_0429",
+"match": [
+"IMCD-3",
+"IMCD3"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "MIN6",
+"accession": "CVCL_0431",
+"match": [
+"MIN-6",
+"MIN6",
+"Min6"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "Mino",
+"accession": "CVCL_1872",
+"match": [
+"Mino"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MKL-1",
+"accession": "CVCL_2600",
+"match": [
+"MKL-1",
+"MKL1",
+"Mkl-1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "ML-2",
+"accession": "CVCL_1418",
+"match": [
+"ML-2",
+"ML2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "ML10",
+"accession": "CVCL_Y283",
+"match": [
+"ML10"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "ML5",
+"accession": "CVCL_D278",
+"match": [
+"ML-5",
+"ML5"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MM.1",
+"accession": "CVCL_5801",
+"match": [
+"MM-1",
+"MM.1",
+"MM1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MM1.S",
+"accession": "CVCL_8792",
+"match": [
+"MM-1S",
+"MM.1S",
+"MM1-S",
+"MM1.S",
+"MM1S"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MM4",
+"accession": "CVCL_S405",
+"match": [
+"MM-4",
+"MM4"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MNT-1",
+"accession": "CVCL_5624",
+"match": [
+"MNT-1",
+"MNT1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MO-3",
+"accession": "CVCL_A0RK",
+"match": [
+"MO-3"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "MO3.13",
+"accession": "CVCL_D357",
+"match": [
+"MO3.13"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MOLM-13",
+"accession": "CVCL_2119",
+"match": [
+"MOLM-13",
+"MOLM13",
+"Molm 13",
+"Molm13"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MOLM-14",
+"accession": "CVCL_7916",
+"match": [
+"MOLM-14",
+"MOLM14",
+"Molm 14",
+"Molm-14",
+"Molm14"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MOLM-16",
+"accession": "CVCL_2120",
+"match": [
+"MOLM-16",
+"MOLM16"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MOLT-4",
+"accession": "CVCL_0013",
+"match": [
+"MOLT 4",
+"MOLT-4",
+"MOLT.4",
+"MOLT4",
+"Molt 4",
+"Molt-4",
+"Molt4"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "mpkCCD",
+"accession": "CVCL_R771",
+"match": [
+"mpkCCD"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "mpkDCT",
+"accession": "CVCL_R773",
+"match": [
+"mpkDCT"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "MR1",
+"accession": "CVCL_8964",
+"match": [
+"MR1"
+],
+"species": [
+"Nothocricetulus migratorius (Gray dwarf hamster)",
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "MRC-5",
+"accession": "CVCL_0440",
+"match": [
+"MRC 5",
+"MRC-5",
+"MRC5"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MT1",
+"accession": "CVCL_E8BN",
+"match": [
+"MT1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MUTZ-3",
+"accession": "CVCL_1433",
+"match": [
+"MUTZ-3",
+"MUTZ3",
+"Mutz-3",
+"Mutz3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "MV4-11",
+"accession": "CVCL_0064",
+"match": [
+"MV 4",
+"MV(4",
+"MV-4-11",
+"MV-4:11",
+"MV4",
+"MV4-11",
+"MV411",
+"MV4:11"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "N/TERT-1",
+"accession": "CVCL_CW92",
+"match": [
+"N/TERT 1",
+"N/TERT-1",
+"N/TERT1",
+"N/Tert-1",
+"NTERT-1",
+"NTert-1",
+"NTert1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "N18TG2 To/3",
+"accession": "CVCL_D5JV",
+"match": [
+"To/3"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "N18TG2 To/4",
+"accession": "CVCL_D5JW",
+"match": [
+"To/4"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "N18TG2 To/5",
+"accession": "CVCL_D5JX",
+"match": [
+"To/5"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "N2aSW",
+"accession": "CVCL_D650",
+"match": [
+"N2A-APPswe",
+"N2a-APPswe"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "NALM-6",
+"accession": "CVCL_0092",
+"match": [
+"NALM 6",
+"NALM-6",
+"NALM6",
+"Nalm 6",
+"Nalm-6",
+"Nalm6"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NB1",
+"accession": "CVCL_1440",
+"match": [
+"NB 1",
+"NB-1",
+"NB1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NB4",
+"accession": "CVCL_0005",
+"match": [
+"NB-4",
+"NB.4",
+"NB4"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCBSi002-A",
+"accession": "CVCL_UL58",
+"match": [
+"AD5"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCE-G 30",
+"accession": "CVCL_N725",
+"match": [
+"G-30",
+"G30"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCH644",
+"accession": "CVCL_X914",
+"match": [
+"NCH644"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCH82",
+"accession": "CVCL_S822",
+"match": [
+"NCH-82",
+"NCH82"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCI-ADR-RES",
+"accession": "CVCL_1452",
+"match": [
+"MCF-7/ADR",
+"MCF-7/Adr",
+"MCF-7/adr",
+"MCF-7ADR",
+"MCF7-ADR",
+"MCF7ADR"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCI-H1155",
+"accession": "CVCL_1456",
+"match": [
+"H-1155",
+"H1155"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCI-H1299",
+"accession": "CVCL_0060",
+"match": [
+"H-1299",
+"H1299"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCI-H1650",
+"accession": "CVCL_1483",
+"match": [
+"H-1650",
+"H1650"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCI-H1792",
+"accession": "CVCL_1495",
+"match": [
+"H-1792",
+"H1792"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCI-H1975",
+"accession": "CVCL_1511",
+"match": [
+"H-1975",
+"H1975",
+"NCI-H1975",
+"NCIH1975"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCI-H1993",
+"accession": "CVCL_1512",
+"match": [
+"H-1993",
+"H1993"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCI-H2228",
+"accession": "CVCL_1543",
+"match": [
+"H-2228",
+"H2228"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCI-H23",
+"accession": "CVCL_1547",
+"match": [
+"H-23",
+"H23",
+"NCI H23",
+"NCI-H23",
+"NCI.H23",
+"NCIH23"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCI-H292",
+"accession": "CVCL_0455",
+"match": [
+"H-292",
+"H292"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCI-H3255",
+"accession": "CVCL_6831",
+"match": [
+"H-3255",
+"H3255"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCI-H358",
+"accession": "CVCL_1559",
+"match": [
+"H-358",
+"H358",
+"NCI-H358",
+"NCIH358"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCI-H441",
+"accession": "CVCL_1561",
+"match": [
+"H-441",
+"H441"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCI-H460",
+"accession": "CVCL_0459",
+"match": [
+"H-460",
+"H460",
+"NCI-H460",
+"NCI.H460",
+"NCIH460"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NCTC clone 929",
+"accession": "CVCL_0462",
+"match": [
+"L 929",
+"L-929",
+"L929"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "Neuro-2a",
+"accession": "CVCL_0470",
+"match": [
+"N-2a",
+"N2A",
+"N2a",
+"NEURO-2A",
+"Neuro 2a",
+"Neuro-2a",
+"Neuro2A",
+"Neuro2a"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "NID-1",
+"accession": "CVCL_WG26",
+"match": [
+"NID-1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NIH 3T3",
+"accession": "CVCL_0594",
+"match": [
+"NIH 3T3",
+"NIH-3T3",
+"NIH/3T3",
+"NIH3T3"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "NIH-3T3-A14",
+"accession": "CVCL_L990",
+"match": [
+"A14"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "NIT-1",
+"accession": "CVCL_3561",
+"match": [
+"NIT-1",
+"NIT1"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "NIT-2",
+"accession": "CVCL_3562",
+"match": [
+"NIT-2"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "NK-92",
+"accession": "CVCL_2142",
+"match": [
+"NK-92",
+"NK92"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NMuMG",
+"accession": "CVCL_0075",
+"match": [
+"NMuMG"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "NOMO-1",
+"accession": "CVCL_1609",
+"match": [
+"NOMO-1",
+"NOMO1",
+"Nomo-1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "NR8383",
+"accession": "CVCL_4396",
+"match": [
+"NR 8383",
+"NR-8383",
+"NR8383"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "NRK-52E",
+"accession": "CVCL_0468",
+"match": [
+"NRK 52E",
+"NRK-52E",
+"NRK52E"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "NS-5",
+"accession": "CVCL_D1HI",
+"match": [
+"NS-5",
+"NS5"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "NSC-34",
+"accession": "CVCL_D356",
+"match": [
+"NSC 34",
+"NSC-34",
+"NSC34"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "NTERA-2",
+"accession": "CVCL_0034",
+"match": [
+"N-Tera-2",
+"NTERA-2",
+"NTERA2",
+"NTera 2",
+"NTera-2",
+"NTera2",
+"Ntera-2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "OCI-AML-2",
+"accession": "CVCL_1619",
+"match": [
+"OCI AML2",
+"OCI-AML-2",
+"OCI-AML2",
+"OCI/AML-2",
+"OCI/AML2",
+"OCIAML-2",
+"OCIAML2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "OCI-AML-3",
+"accession": "CVCL_1844",
+"match": [
+"OCI AML3",
+"OCI-AML-3",
+"OCI-AML3",
+"OCI-Aml-3",
+"OCI/AML-3",
+"OCI/AML3",
+"OCIAML3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "OCI-Ly3",
+"accession": "CVCL_8800",
+"match": [
+"OCI Ly3",
+"OCI-LY-3",
+"OCI-LY3",
+"OCI-Ly 3",
+"OCI-Ly3",
+"OCI-ly3",
+"OCILY-3",
+"OCILY3",
+"Oci-Ly-3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "OECM-1",
+"accession": "CVCL_6782",
+"match": [
+"OEC-M1",
+"OECM-1",
+"OECM1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "OKF6",
+"accession": "CVCL_L222",
+"match": [
+"OK-F6",
+"OKF-6",
+"OKF/6",
+"OKF6"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "OKF6/TERT-1",
+"accession": "CVCL_L224",
+"match": [
+"OKF6 TERT1",
+"OKF6 Tert 1",
+"OKF6-TERT-1",
+"OKF6/TERT-1",
+"OKF6/TERT1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "OMM-2",
+"accession": "CVCL_6940",
+"match": [
+"OMM-2",
+"OMM2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "OMM2.5",
+"accession": "CVCL_C307",
+"match": [
+"OMM2.5",
+"OMM25",
+"OMM2_5",
+"Omm2.5"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "OR6 [Human]",
+"accession": "CVCL_VN30",
+"match": [
+"OR-6"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "ORI1",
+"accession": "CVCL_C1JD",
+"match": [
+"OR11"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "OrydaEmb1",
+"accession": "CVCL_YD81",
+"match": [
+"Cell line 1"
+],
+"species": [
+"Oryzias dancena (Indian ricefish)"
+]
+},
+{
+"name": "OVCAR-3",
+"accession": "CVCL_0465",
+"match": [
+"OVCAR 3",
+"OVCAR-3",
+"OVCAR.3",
+"OVCAR3",
+"Ovcar-3",
+"Ovcar3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "OVCAR-5",
+"accession": "CVCL_1628",
+"match": [
+"OVCAR 5",
+"OVCAR-5",
+"OVCAR.5",
+"OVCAR5",
+"Ovcar5"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "OVCAR-8",
+"accession": "CVCL_1629",
+"match": [
+"OVCAR 8",
+"OVCAR-8",
+"OVCAR.8",
+"OVCAR8",
+"Ovcar8"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "P19",
+"accession": "CVCL_2153",
+"match": [
+"P-19",
+"P19"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "P31/FUJ",
+"accession": "CVCL_1632",
+"match": [
+"P-31:FUJ",
+"P31 FUJ",
+"P31-FUJ",
+"P31/FUJ",
+"P31FUJ"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PAb 420",
+"accession": "CVCL_XK58",
+"match": [
+"L20"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "PANC-1",
+"accession": "CVCL_0480",
+"match": [
+"PANC-1",
+"PANC.1",
+"PANC1",
+"PanC1",
+"Panc 1",
+"Panc-1",
+"Panc1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PaTu 8902",
+"accession": "CVCL_1845",
+"match": [
+"PA-TU-8902",
+"PATU-8902",
+"PATU8902",
+"PaTu 8902",
+"PaTu8902"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PaTu 8988t",
+"accession": "CVCL_1847",
+"match": [
+"PA-TU-8988T",
+"PATU-8988T",
+"PATU8988T",
+"PaTu 8988 T",
+"PaTu 8988t",
+"PaTu-8988t",
+"PaTu8988T",
+"PaTu8988t"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PBS-1",
+"accession": "CVCL_1K16",
+"match": [
+"PBS-1"
+],
+"species": [
+"Gallus gallus (Chicken)"
+]
+},
+{
+"name": "PC-13",
+"accession": "CVCL_B259",
+"match": [
+"PC 13",
+"PC-13",
+"PC13"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PC-3",
+"accession": "CVCL_0035",
+"match": [
+"PC-3",
+"PC.3",
+"PC3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PC-3M",
+"accession": "CVCL_9555",
+"match": [
+"PC-3/M",
+"PC-3M",
+"PC3-M",
+"PC3M",
+"Pc3M"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PC-4",
+"accession": "CVCL_X128",
+"match": [
+"PC-4"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PC-9",
+"accession": "CVCL_B260",
+"match": [
+"PC-9",
+"PC9"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PC12",
+"accession": "CVCL_0481",
+"match": [
+"PC 12",
+"PC-12",
+"PC12"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "PEO1",
+"accession": "CVCL_2686",
+"match": [
+"PEO-1",
+"PEO1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PEO4",
+"accession": "CVCL_2690",
+"match": [
+"PEO-4",
+"PEO4"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PER-106",
+"accession": "CVCL_8904",
+"match": [
+"PER 106",
+"PER-106"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PH-6",
+"accession": "CVCL_UA31",
+"match": [
+"PH-6"
+],
+"species": [
+"Podocnemis expansa (Giant South American river turtle)"
+]
+},
+{
+"name": "PH5",
+"accession": "CVCL_5862",
+"match": [
+"PH-5",
+"PH5"
+],
+"species": [
+"Sus scrofa (Pig)"
+]
+},
+{
+"name": "PhB1",
+"accession": "CVCL_D6FU",
+"match": [
+"PhB1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PK-15",
+"accession": "CVCL_2160",
+"match": [
+"PK (15)",
+"PK 15",
+"PK(15)",
+"PK-15",
+"PK15"
+],
+"species": [
+"Sus scrofa (Pig)"
+]
+},
+{
+"name": "PL-21",
+"accession": "CVCL_2161",
+"match": [
+"PL-21",
+"PL21"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PLA-801C",
+"accession": "CVCL_7109",
+"match": [
+"95C"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PLB-985",
+"accession": "CVCL_2162",
+"match": [
+"PLB 985",
+"PLB-985",
+"PLB985"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PluriStem 129S6",
+"accession": "CVCL_C319",
+"match": [
+"129S6"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "PMJ2-R",
+"accession": "CVCL_5865",
+"match": [
+"PMJ2-R",
+"PMJ2R"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "PNT1A",
+"accession": "CVCL_2163",
+"match": [
+"PNT-1A",
+"PNT1-a",
+"PNT1/A",
+"PNT1A",
+"PNT1a"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "PSB-D",
+"accession": "CVCL_D5H0",
+"match": [
+"PSB-D"
+],
+"species": [
+"Arabidopsis thaliana (Mouse-ear cress)"
+]
+},
+{
+"name": "PSN1",
+"accession": "CVCL_1644",
+"match": [
+"PSN-1",
+"PSN1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "R-3327-AT-2.1",
+"accession": "CVCL_3569",
+"match": [
+"AT-2.1",
+"AT2.1"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "R-3327-AT-4",
+"accession": "CVCL_Y660",
+"match": [
+"AT-4",
+"AT4"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "R-3327-AT-5",
+"accession": "CVCL_Y661",
+"match": [
+"AT-5",
+"AT5"
+],
+"species": [
+"Rattus norvegicus (Rat)"
+]
+},
+{
+"name": "Raji",
+"accession": "CVCL_0511",
+"match": [
+"Raji"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Ramos",
+"accession": "CVCL_0597",
+"match": [
+"Ramos"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "RAW 264",
+"accession": "CVCL_4478",
+"match": [
+"RAW 264",
+"RAW264"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "RAW 264.7",
+"accession": "CVCL_0493",
+"match": [
+"RAW 264.7",
+"RAW-264.7",
+"RAW264.7",
+"RAW2647",
+"Raw 264.7",
+"Raw264.7"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "Rh30",
+"accession": "CVCL_0041",
+"match": [
+"RH-30",
+"RH30",
+"Rh-30",
+"Rh30"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "RL95-2",
+"accession": "CVCL_0505",
+"match": [
+"RL-95-2",
+"RL-952",
+"RL95",
+"RL95-2",
+"RL952",
+"RL95_2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "RPMI-3460/CS1",
+"accession": "CVCL_H245",
+"match": [
+"Cell Suspension-1"
+],
+"species": [
+"Mesocricetus auratus (Golden hamster)"
+]
+},
+{
+"name": "RPMI-7951",
+"accession": "CVCL_1666",
+"match": [
+"RPMI 7951",
+"RPMI-7951",
+"RPMI7951"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "RPMI-8226",
+"accession": "CVCL_0014",
+"match": [
+"RPMI #8226",
+"RPMI 8226",
+"RPMI-8226",
+"RPMI.8226",
+"RPMI8226"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "RPTEC/TERT1",
+"accession": "CVCL_K278",
+"match": [
+"RPTEC TERT1",
+"RPTEC/TERT 1",
+"RPTEC/TERT1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "RS4;11",
+"accession": "CVCL_0093",
+"match": [
+"RS4-11",
+"RS411",
+"RS4:11",
+"RS4;11"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "RT-4",
+"accession": "CVCL_0036",
+"match": [
+"RT-4",
+"RT4"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "RWPE-1",
+"accession": "CVCL_3791",
+"match": [
+"RWPE-1",
+"RWPE1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "S2R+",
+"accession": "CVCL_Z831",
+"match": [
+"S2R+"
+],
+"species": [
+"Drosophila melanogaster (Fruit fly)"
+]
+},
+{
+"name": "SaOS-2",
+"accession": "CVCL_0548",
+"match": [
+"SAOS 2",
+"SAOS-2",
+"SAOS2",
+"SaOS-2",
+"SaOs2",
+"Saos 2",
+"Saos-2",
+"Saos2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SCC-25",
+"accession": "CVCL_1682",
+"match": [
+"SCC 25",
+"SCC-25",
+"SCC25"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Schneider 2",
+"accession": "CVCL_Z232",
+"match": [
+"SCHNEIDER S2",
+"Schneider S2"
+],
+"species": [
+"Drosophila melanogaster (Fruit fly)"
+]
+},
+{
+"name": "Sf21",
+"accession": "CVCL_0518",
+"match": [
+"SF-21",
+"SF21",
+"Sf-21",
+"Sf21"
+],
+"species": [
+"Spodoptera frugiperda (Fall armyworm)"
+]
+},
+{
+"name": "Sf9",
+"accession": "CVCL_0549",
+"match": [
+"SF-9",
+"SF9",
+"Sf 9",
+"Sf-9",
+"Sf9",
+"sf-9",
+"sf9"
+],
+"species": [
+"Spodoptera frugiperda (Fall armyworm)"
+]
+},
+{
+"name": "SGBS",
+"accession": "CVCL_GS28",
+"match": [
+"SGBS"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SGC-7901",
+"accession": "CVCL_0520",
+"match": [
+"SGC 7901",
+"SGC-7901",
+"SGC7901"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SH-SY5Y",
+"accession": "CVCL_0019",
+"match": [
+"SH-SY5Y",
+"SH-Sy5y",
+"SHSY-5Y",
+"SHSY5Y",
+"SY5Y"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SiHa",
+"accession": "CVCL_0032",
+"match": [
+"SiHa"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SJSA-1",
+"accession": "CVCL_1697",
+"match": [
+"SJSA-1",
+"SJSA1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SK-1",
+"accession": "CVCL_JL40",
+"match": [
+"SK-1",
+"SK1"
+],
+"species": [
+"Canis lupus familiaris (Dog)"
+]
+},
+{
+"name": "SK-BR-3",
+"accession": "CVCL_0033",
+"match": [
+"SK-BR-3",
+"SK-BR3",
+"SK-Br-3",
+"SKBR-3",
+"SKBR3",
+"SKBr-3",
+"SKBr3",
+"Sk-Br-3",
+"SkBr3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SK-MEL-103",
+"accession": "CVCL_6069",
+"match": [
+"SK-MEL-103",
+"SK-Mel-103",
+"SKMEL-103",
+"SKMEL103",
+"SkMel103"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SK-MEL-2",
+"accession": "CVCL_0069",
+"match": [
+"SK MEL 2",
+"SK Mel 2",
+"SK-MEL-2",
+"SK-MEL2",
+"SK-Mel 2",
+"SK-Mel-2",
+"SK-mel-2",
+"SK.MEL.2",
+"SKMEL-2",
+"SKMEL2",
+"SKmel2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SK-MEL-28",
+"accession": "CVCL_0526",
+"match": [
+"SK MEL 28",
+"SK MEL-28",
+"SK Mel 28",
+"SK Mel28",
+"SK-MEL 28",
+"SK-MEL-28",
+"SK-MEL28",
+"SK-Mel-28",
+"SK-Mel28",
+"SK.MEL.28",
+"SKMEL-28",
+"SKMEL28",
+"SKMel-28",
+"SKMel28",
+"SKmel28"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SK-N-AS",
+"accession": "CVCL_1700",
+"match": [
+"SK-N-AS"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SK-N-BE(2)",
+"accession": "CVCL_0528",
+"match": [
+"SK-N-BE(2)",
+"SK-N-BE-2",
+"SK-N-BE2",
+"SKNBE(2)",
+"SKNBE-2",
+"SKNBE2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SK-N-BE(2)-C",
+"accession": "CVCL_0529",
+"match": [
+"BE(2)-C",
+"BE(2)C",
+"BE2-C",
+"BE2C",
+"BE2_C",
+"Be(2)C",
+"Be2-C",
+"Be2C"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SK-N-DZ",
+"accession": "CVCL_1701",
+"match": [
+"SK-N-DZ"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SK-N-MC",
+"accession": "CVCL_0530",
+"match": [
+"SK-N-MC"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SK-N-SH",
+"accession": "CVCL_0531",
+"match": [
+"SK-N-SH"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SK-OV-3",
+"accession": "CVCL_0532",
+"match": [
+"SK-OV-3",
+"SK-OV3",
+"SK.OV.3",
+"SKOV-3",
+"SKOV3",
+"Skov3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SL-15",
+"accession": "CVCL_Y285",
+"match": [
+"SL-15"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SNU-475",
+"accession": "CVCL_0497",
+"match": [
+"SNU-475",
+"SNU475"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "ST2",
+"accession": "CVCL_2205",
+"match": [
+"ST-2",
+"ST2"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "STA-NB-10",
+"accession": "CVCL_9885",
+"match": [
+"STA-NB-10",
+"STANB10"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SU-DHL-4",
+"accession": "CVCL_0539",
+"match": [
+"SU-DHL-4",
+"SUDHL-4",
+"SUDHL4",
+"SuDHL 4",
+"Sudhl-4",
+"Sudhl4"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SU-DHL-5",
+"accession": "CVCL_1735",
+"match": [
+"SU-DH-L5",
+"SU-DHL-5",
+"SUDHL-5",
+"SUDHL5",
+"Su-DHL-5",
+"SuDHL 5"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SUIT-2",
+"accession": "CVCL_3172",
+"match": [
+"SUIT 2",
+"SUIT-2",
+"SUIT2",
+"Suit-2",
+"Suit2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SUM1315MO2",
+"accession": "CVCL_5589",
+"match": [
+"SUM 1315",
+"SUM-1315",
+"SUM1315"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SUM149PT",
+"accession": "CVCL_3422",
+"match": [
+"SUM 149",
+"SUM-149",
+"SUM149"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SUM159PT",
+"accession": "CVCL_5423",
+"match": [
+"SUM 159",
+"SUM 159PT",
+"SUM-159",
+"SUM-159-PT",
+"SUM-159PT",
+"SUM159",
+"SUM159PT"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SUP-T1",
+"accession": "CVCL_1714",
+"match": [
+"SUP T-1",
+"SUP T1",
+"SUP-T1",
+"SUPT-1",
+"SUPT1",
+"Sup T-1",
+"Sup T1",
+"Sup-T1",
+"SupT-1",
+"SupT1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SW13",
+"accession": "CVCL_0542",
+"match": [
+"SW 13",
+"SW-13",
+"SW13"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SW1353",
+"accession": "CVCL_0543",
+"match": [
+"SW 1353",
+"SW-1353",
+"SW1353"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SW48",
+"accession": "CVCL_1724",
+"match": [
+"SW 48",
+"SW-48",
+"SW48"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SW480",
+"accession": "CVCL_0546",
+"match": [
+"SW 480",
+"SW-480",
+"SW480"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SW620",
+"accession": "CVCL_0547",
+"match": [
+"SW 620",
+"SW-620",
+"SW.620",
+"SW620",
+"SW_620"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "SW837",
+"accession": "CVCL_1729",
+"match": [
+"SW 837",
+"SW-837",
+"SW837"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "T-47D",
+"accession": "CVCL_0553",
+"match": [
+"T-47-D",
+"T-47D",
+"T47-D",
+"T47D"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "T-REx-293",
+"accession": "CVCL_D585",
+"match": [
+"HEK293-T-REx",
+"HEK293-Trex",
+"T-REx 293",
+"T-REx HEK 293",
+"T-REx-293",
+"T-REx-HEK293",
+"T-REx293",
+"TREx293",
+"TRex-293"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "T24",
+"accession": "CVCL_0554",
+"match": [
+"T 24",
+"T-24",
+"T24"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "T3M-4",
+"accession": "CVCL_4056",
+"match": [
+"PANC-89",
+"Panc 89",
+"Panc-89",
+"Panc89"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "T47D:A18",
+"accession": "CVCL_GY01",
+"match": [
+"A18"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "T98G",
+"accession": "CVCL_0556",
+"match": [
+"T 98 G",
+"T-98G",
+"T98 G",
+"T98-G",
+"T98G"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "TC-71",
+"accession": "CVCL_2213",
+"match": [
+"TC-71",
+"TC71"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "TCam-2",
+"accession": "CVCL_T012",
+"match": [
+"T-CAM2",
+"TCAM-2",
+"TCam 2",
+"TCam-2",
+"TCam2"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "TCPH-MM05",
+"accession": "CVCL_WZ34",
+"match": [
+"MM5"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "THP-1",
+"accession": "CVCL_0006",
+"match": [
+"THP 1",
+"THP-1",
+"THP1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "THP1-Dual",
+"accession": "CVCL_X599",
+"match": [
+"THP1-Dual"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "TIG-3",
+"accession": "CVCL_E939",
+"match": [
+"TIG-3",
+"TIG3",
+"Tig3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "TMD8",
+"accession": "CVCL_A442",
+"match": [
+"TMD-8",
+"TMD8"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "TO-2",
+"accession": "CVCL_R880",
+"match": [
+"TO-2"
+],
+"species": [
+"Oreochromis mossambicus x Oreochromis niloticus (Hybrid tilapia)"
+]
+},
+{
+"name": "TO-37c",
+"accession": "CVCL_R881",
+"match": [
+"TO-37c"
+],
+"species": [
+"Oreochromis mossambicus x Oreochromis niloticus (Hybrid tilapia)"
+]
+},
+{
+"name": "TO14",
+"accession": "CVCL_2734",
+"match": [
+"TO14"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "TPC-1",
+"accession": "CVCL_6298",
+"match": [
+"TPC-1",
+"TPC1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "U-251MG",
+"accession": "CVCL_0021",
+"match": [
+"U-251",
+"U-251 MG",
+"U-251-MG",
+"U-251MG",
+"U-251_MG",
+"U251",
+"U251-MG",
+"U251MG"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "U-2932",
+"accession": "CVCL_1896",
+"match": [
+"U-2932",
+"U2932"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "U-937",
+"accession": "CVCL_0007",
+"match": [
+"U 937",
+"U-937",
+"U937"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "U2OS",
+"accession": "CVCL_0042",
+"match": [
+"U-2 OS",
+"U-2-OS",
+"U-2OS",
+"U2-OS",
+"U2OS"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "UACC-62",
+"accession": "CVCL_1780",
+"match": [
+"UACC 62",
+"UACC-62",
+"UACC.62",
+"UACC62",
+"UACC_62"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "UCSD-AML1",
+"accession": "CVCL_1853",
+"match": [
+"UCSD-AML1",
+"UCSD/AML 1",
+"UCSD/AML-1",
+"UCSD/AML1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "UM-G10",
+"accession": "CVCL_WN43",
+"match": [
+"G10"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "UM-SCC-14C",
+"accession": "CVCL_7721",
+"match": [
+"14C"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "UM-UC-3",
+"accession": "CVCL_1783",
+"match": [
+"UM-UC-3",
+"UM-UC3",
+"UMUC-3",
+"UMUC3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "UMNSAH/DF-1",
+"accession": "CVCL_0570",
+"match": [
+"DF-1",
+"DF1"
+],
+"species": [
+"Gallus gallus (Chicken)"
+]
+},
+{
+"name": "UO-31",
+"accession": "CVCL_1911",
+"match": [
+"UO-31",
+"UO.31",
+"UO31",
+"UO_31"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "USCi001-A",
+"accession": "CVCL_UL45",
+"match": [
+"22C"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "USP-1",
+"accession": "CVCL_Z290",
+"match": [
+"A32"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "UWB1.289",
+"accession": "CVCL_B079",
+"match": [
+"UWB1-289",
+"UWB1.289",
+"UWB1289"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "VCaP",
+"accession": "CVCL_2235",
+"match": [
+"VCaP"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Vero",
+"accession": "CVCL_0059",
+"match": [
+"Vero"
+],
+"species": [
+"Chlorocebus sabaeus (Green monkey)"
+]
+},
+{
+"name": "Vero C1008",
+"accession": "CVCL_0574",
+"match": [
+"VERO E6",
+"Vero E-6",
+"Vero E6",
+"Vero-E6",
+"VeroE6"
+],
+"species": [
+"Chlorocebus sabaeus (Green monkey)"
+]
+},
+{
+"name": "VOLIN",
+"accession": "CVCL_WZ47",
+"match": [
+"VOLIN"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "W6/32",
+"accession": "CVCL_7872",
+"match": [
+"HB95",
+"W6/32"
+],
+"species": [
+"Mus musculus (Mouse)"
+]
+},
+{
+"name": "WAe001-A-27",
+"accession": "CVCL_XD78",
+"match": [
+"KO3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "Wall",
+"accession": "CVCL_A0XA",
+"match": [
+"Wall"
+],
+"species": [
+"Canis lupus familiaris (Dog)"
+]
+},
+{
+"name": "WI-38",
+"accession": "CVCL_0579",
+"match": [
+"WI 38",
+"WI-38",
+"WI38",
+"Wi-38"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "WM115",
+"accession": "CVCL_0040",
+"match": [
+"WM 115",
+"WM-115",
+"WM115"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "WM164",
+"accession": "CVCL_7928",
+"match": [
+"WM 164",
+"WM-164",
+"WM164"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "WM239A",
+"accession": "CVCL_6795",
+"match": [
+"WM 239-A",
+"WM 239A",
+"WM-239-A",
+"WM-239A",
+"WM239A"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "WM266-4",
+"accession": "CVCL_2765",
+"match": [
+"WM 266-4",
+"WM 2664",
+"WM-266-4",
+"WM-2664",
+"WM266",
+"WM266-4",
+"WM2664"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "WPMY-1",
+"accession": "CVCL_3814",
+"match": [
+"WPM-Y.1",
+"WPMY-1",
+"WPMY1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "X1/5",
+"accession": "CVCL_2768",
+"match": [
+"X1/5"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "XG-10",
+"accession": "CVCL_HX11",
+"match": [
+"XG-10",
+"XG10"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "XG-20",
+"accession": "CVCL_HX18",
+"match": [
+"XG-20",
+"XG20"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "XG-3",
+"accession": "CVCL_4799",
+"match": [
+"XG 3",
+"XG-3",
+"XG3"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "XG-4",
+"accession": "CVCL_4800",
+"match": [
+"XG 4",
+"XG-4",
+"XG4"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "XG-5",
+"accession": "CVCL_4801",
+"match": [
+"XG 5",
+"XG-5",
+"XG5"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+},
+{
+"name": "XTC-2",
+"accession": "CVCL_5610",
+"match": [
+"XTC-2"
+],
+"species": [
+"Xenopus laevis (African clawed frog)"
+]
+},
+{
+"name": "ZR-75-1",
+"accession": "CVCL_0588",
+"match": [
+"ZR-75-1",
+"ZR75-1",
+"ZR75.1",
+"ZR751",
+"ZR75_1",
+"Zr-75-1"
+],
+"species": [
+"Homo sapiens (Human)"
+]
+}
+]
+}
