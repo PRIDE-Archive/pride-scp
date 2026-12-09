@@ -4,9 +4,12 @@
 Usage: scripts/vendor_sdrf_templates.py --source PATH_TO_SDRF_TEMPLATES_CHECKOUT
 The latest version of each template (from templates.yaml) is kept with the
 fields that pride-scp needs: layer, parent, exclusions and the column list.
+A column keeps its error-level value patterns (`pattern` and `identifier`
+validators) as `value_patterns`.
 """
 import argparse
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -14,6 +17,32 @@ import yaml
 
 COLUMN_KEYS = ("name", "requirement", "cardinality", "allow_not_available",
                "allow_not_applicable", "default", "ontology_accession")
+
+
+def value_patterns(column):
+    """Error-level value patterns of a column: the `pattern` validators and the
+    `identifier` validators (as the pattern that sdrf-pipelines builds from
+    `charset` and `special_values`)."""
+    out = []
+    for v in column.get("validators") or []:
+        params = v.get("params") or {}
+        if params.get("error_level", "error") != "error":
+            continue
+        if v.get("validator_name") == "pattern" and params.get("pattern"):
+            out.append({"pattern": params["pattern"], "case_sensitive": bool(params.get("case_sensitive", False))})
+        elif v.get("validator_name") == "identifier":
+            charset = params.get("charset", "[A-Za-z0-9_-]")
+            special = "".join(f"|^{re.escape(s)}$" for s in params.get("special_values") or [])
+            out.append({"pattern": f"^{charset}+${special}", "case_sensitive": False})
+    return out
+
+
+def column_entry(column):
+    entry = {k: column[k] for k in COLUMN_KEYS if k in column}
+    patterns = value_patterns(column)
+    if patterns:
+        entry["value_patterns"] = patterns
+    return entry
 
 
 def excludes(value):
@@ -45,7 +74,7 @@ def main():
             "excludes": excludes(data.get("excludes")),
             "requires_layers": [r["layer"] for r in data.get("requires") or [] if isinstance(r, dict) and "layer" in r],
             "description": " ".join((data.get("description") or "").split()),
-            "columns": [{k: c[k] for k in COLUMN_KEYS if k in c} for c in data.get("columns") or []],
+            "columns": [column_entry(c) for c in data.get("columns") or []],
         }
     out = {
         "source": "https://github.com/bigbio/sdrf-templates",

@@ -43,7 +43,13 @@
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[plate]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -55,20 +61,38 @@
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[normalization method]",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[dilution]",
      "ontology_accession": "OBI:0002483",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^((0\\.005|0\\.5|20|40)%|[0-9]+(\\.[0-9]+)?%?|1:[0-9]+)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[lot number]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     }
    ],
    "description": "SDRF template for affinity-based proteomics experiments (Olink, SomaScan, NULISA). This is the base template for all affinity proteomics experiments.",
@@ -140,20 +164,38 @@
      "cardinality": "multiple",
      "name": "comment[sdrf template]",
      "ontology_accession": "PRIDE:0000832",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^(NT=[\\w-]+;VV=v\\d+\\.\\d+\\.\\d+(-[\\w.]+)?|[\\w-]+ v\\d+\\.\\d+\\.\\d+(-[\\w.]+)?)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": false,
      "allow_not_available": true,
      "name": "comment[sdrf annotation tool]",
      "ontology_accession": "PRIDE:0000840",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^(NT=[\\w-]+;VV=v[\\d.]+[\\w.-]*|[\\w-]+ v[\\d.]+[\\w.-]*|manual curation)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[sdrf validation hash]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     }
    ],
    "description": "Base SDRF template with infrastructure columns (identifiers, data files, versioning) inherited by all proteomics templates. This is a construction artifact and cannot be used directly.",
@@ -205,21 +247,39 @@
      "allow_not_available": true,
      "name": "characteristics[passage number]",
      "ontology_accession": "EFO:0007061",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+(-\\d+)?$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[biorepository]",
      "ontology_accession": "NCIT:C48800",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[cell line authentication]",
      "ontology_accession": "PRIDE:0000955",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -315,7 +375,13 @@
      "allow_not_available": true,
      "name": "characteristics[body mass index]",
      "ontology_accession": "EFO:0004340",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -371,7 +437,13 @@
      "allow_not_available": true,
      "name": "characteristics[genotype]",
      "ontology_accession": "EFO:0000513",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     }
    ],
    "description": "SDRF template for clinical study samples with treatment, demographics, and lifestyle metadata. Applicable to any organism. Combine with organism template (human, vertebrates) and technology template (ms-proteomics, affinity-proteomics, or ms-metabolomics).",
@@ -415,7 +487,13 @@
      "allow_not_available": true,
      "name": "comment[collision energy]",
      "ontology_accession": "MS:1000045",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+(\\.\\d+)?%?\\s*(NCE|eV)(;\\d+(\\.\\d+)?%?\\s*(NCE|eV))*$|^stepped\\s+.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -457,14 +535,26 @@
      "allow_not_available": true,
      "name": "comment[crosslinker to protein ratio]",
      "ontology_accession": "PRIDE:0000952",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+:\\d+(\\s+\\w+/\\w+)?$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[quenching reagent]",
      "ontology_accession": "PRIDE:0000953",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     }
    ],
    "description": "SDRF template for crosslinking mass spectrometry (XL-MS) experiments. Extends ms-proteomics with crosslinking-specific columns for data analysis.",
@@ -490,21 +580,39 @@
      "allow_not_available": true,
      "name": "comment[scan window lower limit]",
      "ontology_accession": "MS:1000501",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+(\\.\\d+)?$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[scan window upper limit]",
      "ontology_accession": "MS:1000500",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+(\\.\\d+)?$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[isolation window width]",
      "ontology_accession": "MS:1000792",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+(\\.\\d+)?$"
+      }
+     ]
     }
    ],
    "description": "SDRF template for Data-independent acquisition (DIA) experiments. Extends ms-proteomics with DIA-specific columns.",
@@ -530,7 +638,13 @@
      "allow_not_applicable": false,
      "allow_not_available": false,
      "name": "comment[derivatization]",
-     "requirement": "required"
+     "requirement": "required",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -543,7 +657,13 @@
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[gc column]",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -555,7 +675,13 @@
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[oven program]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     }
    ],
    "description": "SDRF template for GC-MS-based metabolomics experiments. Extends ms-metabolomics with derivatization and GC-specific columns.",
@@ -586,7 +712,13 @@
      "allow_not_available": true,
      "name": "characteristics[age]",
      "ontology_accession": "EFO:0000246",
-     "requirement": "required"
+     "requirement": "required",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^(>=?|<=?)?(\\d+[Yy](\\d+[Mm](\\d+[Ww](\\d+[Dd])?)?)?|\\d+[Mm](\\d+[Ww](\\d+[Dd])?)?|\\d+[Ww](\\d+[Dd])?|\\d+[Dd])(-((\\d+[Yy](\\d+[Mm](\\d+[Ww](\\d+[Dd])?)?)?|\\d+[Mm](\\d+[Ww](\\d+[Dd])?)?|\\d+[Ww](\\d+[Dd])?|\\d+[Dd])))?$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -607,7 +739,13 @@
      "allow_not_available": true,
      "name": "characteristics[individual]",
      "ontology_accession": "EFO:0000542",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[A-Za-z0-9_-]+$|^anonymized$|^pooled$"
+      }
+     ]
     }
    ],
    "description": "Human SDRF template with human-specific sample metadata fields. Must be combined with a technology template (ms-proteomics, affinity-proteomics, or ms-metabolomics).",
@@ -637,7 +775,13 @@
      "allow_not_available": true,
      "name": "characteristics[host subject id]",
      "ontology_accession": "PRIDE:0000680",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[A-Za-z0-9_.-]+$|^anonymized$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -672,7 +816,13 @@
      "allow_not_available": true,
      "name": "characteristics[host age]",
      "ontology_accession": "PRIDE:0000681",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+[YMWDH]$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -686,7 +836,13 @@
      "allow_not_available": true,
      "name": "characteristics[host body-mass index]",
      "ontology_accession": "PRIDE:0000695",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -707,77 +863,143 @@
      "allow_not_available": true,
      "name": "characteristics[ethnicity]",
      "ontology_accession": "PRIDE:0000696",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[host diet]",
      "ontology_accession": "PRIDE:0000689",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[special diet]",
      "ontology_accession": "PRIDE:0000679",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[host last meal]",
      "ontology_accession": "PRIDE:0000690",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[host family relationship]",
      "ontology_accession": "PRIDE:0000691",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[host occupation]",
      "ontology_accession": "PRIDE:0000697",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[gastrointestinal tract disorder]",
      "ontology_accession": "PRIDE:0000677",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[liver disorder]",
      "ontology_accession": "PRIDE:0000678",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[antibiotic treatment]",
      "ontology_accession": "PRIDE:0001000",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[ihmc medication code]",
      "ontology_accession": "PRIDE:0000683",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[host body product]",
      "ontology_accession": "PRIDE:0000686",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -791,14 +1013,26 @@
      "allow_not_available": true,
      "name": "characteristics[perturbation]",
      "ontology_accession": "PRIDE:0000700",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[chemical administration]",
      "ontology_accession": "PRIDE:0000684",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -819,7 +1053,13 @@
      "allow_not_available": true,
      "name": "characteristics[medical history performed]",
      "ontology_accession": "PRIDE:0000698",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -833,14 +1073,26 @@
      "allow_not_available": true,
      "name": "comment[sample storage location]",
      "ontology_accession": "PRIDE:0000709",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[sample storage duration]",
      "ontology_accession": "PRIDE:0000707",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -868,7 +1120,13 @@
      "allow_not_available": true,
      "name": "comment[miscellaneous parameter]",
      "ontology_accession": "PRIDE:0000710",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     }
    ],
    "description": "SDRF template for human gut metaproteomics. Extends metaproteomics with host-associated columns aligned with the GSC MIxS human-gut extension (0016004). Combine with ms-proteomics for MS acquisition columns.",
@@ -904,7 +1162,13 @@
      "allow_not_available": true,
      "name": "characteristics[mhc typing]",
      "ontology_accession": "PRIDE:0000893",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -918,7 +1182,13 @@
      "allow_not_available": true,
      "name": "characteristics[antibody enrichment]",
      "ontology_accession": "PRIDE:0000954",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     }
    ],
    "description": "SDRF template for immunopeptidomics experiments (MHC-bound peptide identification). Works with any organism - combine with appropriate sample template (human for HLA typing, vertebrates for H-2/MHC typing in mouse, etc.).",
@@ -956,7 +1226,13 @@
      "allow_not_available": true,
      "name": "characteristics[genotype]",
      "ontology_accession": "EFO:0000513",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     }
    ],
    "description": "SDRF template for invertebrate samples (Drosophila, C. elegans, insects, etc.). Must be combined with a technology template (ms-proteomics, affinity-proteomics, or ms-metabolomics).",
@@ -982,31 +1258,61 @@
      "allow_not_applicable": false,
      "allow_not_available": false,
      "name": "comment[chromatography type]",
-     "requirement": "required"
+     "requirement": "required",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^(NT=.+;AC=CHMO:\\d{7}|reversed-phase chromatography|hydrophilic interaction chromatography|normal-phase chromatography|ion-exchange chromatography|size-exclusion chromatography)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[chromatography column]",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[mobile phase a]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[mobile phase b]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[gradient]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1031,7 +1337,13 @@
      "allow_not_available": true,
      "name": "characteristics[sample name]",
      "ontology_accession": "PRIDE:0000623",
-     "requirement": "required"
+     "requirement": "required",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[A-Za-z0-9_.-]+$|^anonymized$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1044,7 +1356,13 @@
      "allow_not_applicable": true,
      "name": "characteristics[project name]",
      "ontology_accession": "PRIDE:0000676",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[A-Za-z0-9_.-]+$|^anonymized$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1065,7 +1383,13 @@
      "allow_not_available": true,
      "name": "characteristics[sample collection method]",
      "ontology_accession": "PRIDE:0000997",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1093,28 +1417,52 @@
      "allow_not_available": true,
      "name": "characteristics[ph]",
      "ontology_accession": "PRIDE:0000746",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+(\\.\\d+)?$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[broad-scale environmental context]",
      "ontology_accession": "MIXS:0000012",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[local environmental context]",
      "ontology_accession": "MIXS:0000013",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[sample storage]",
      "ontology_accession": "PRIDE:0000730",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1128,49 +1476,91 @@
      "allow_not_available": true,
      "name": "characteristics[microbiome source]",
      "ontology_accession": "PRIDE:0000986",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[biomass estimation]",
      "ontology_accession": "PRIDE:0000990",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[host contamination]",
      "ontology_accession": "PRIDE:0000991",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[contaminant database]",
      "ontology_accession": "PRIDE:0000992",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[mock community]",
      "ontology_accession": "PRIDE:0000987",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[mock community composition]",
      "ontology_accession": "PRIDE:0000988",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[expected organism list]",
      "ontology_accession": "PRIDE:0000989",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     }
    ],
    "description": "Base SDRF template for metaproteomics experiments (microbial community proteomics). Extends base directly and defines MIxS-aligned sample metadata. When combined with ms-proteomics, sample-metadata columns (organism, disease, cell type) are excluded. Use a child template (human-gut, soil, water) for environment-specific fields.",
@@ -1233,13 +1623,25 @@
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[metabolite assignment file]",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[extraction method]",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1270,19 +1672,37 @@
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[sample preparation batch]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[lc batch]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[acquisition date]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1338,31 +1758,61 @@
      "allow_not_available": true,
      "name": "comment[collision energy]",
      "ontology_accession": "MS:1000045",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+(\\.\\d+)?%?\\s*(NCE|eV)(;\\d+(\\.\\d+)?%?\\s*(NCE|eV))*$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[raw data file md5]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[a-fA-F0-9]{32}$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[processed data file]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[processed data file md5]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[a-fA-F0-9]{32}$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[metabolite assignment file md5]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[a-fA-F0-9]{32}$"
+      }
+     ]
     }
    ],
    "description": "Base SDRF template for mass spectrometry-based metabolomics. This is the parent template for LC-MS and GC-MS metabolomics experiments.",
@@ -1434,7 +1884,13 @@
      "allow_not_available": true,
      "name": "comment[collision energy]",
      "ontology_accession": "MS:1000045",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+(\\.\\d+)?%?\\s*(NCE|eV)(;\\d+(\\.\\d+)?%?\\s*(NCE|eV))*$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1490,40 +1946,76 @@
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[sample preparation batch]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[lc batch]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[acquisition date]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": false,
      "allow_not_available": true,
      "name": "comment[number of MS1 spectra]",
      "ontology_accession": "MS:4000059",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": true,
+       "pattern": "^(0|[1-9][0-9]*)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": false,
      "allow_not_available": true,
      "name": "comment[number of MS2 spectra]",
      "ontology_accession": "MS:4000060",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": true,
+       "pattern": "^(0|[1-9][0-9]*)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": false,
      "allow_not_available": true,
      "name": "comment[chromatography duration]",
      "ontology_accession": "MS:4000053",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": true,
+       "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)? s$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1544,42 +2036,78 @@
      "allow_not_available": true,
      "name": "comment[ms min charge]",
      "ontology_accession": "PRIDE:0000472",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[ms max charge]",
      "ontology_accession": "PRIDE:0000473",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[ms min rt]",
      "ontology_accession": "PRIDE:0000474",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[ms max rt]",
      "ontology_accession": "PRIDE:0000475",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[ms min im]",
      "ontology_accession": "PRIDE:0000841",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[ms max im]",
      "ontology_accession": "PRIDE:0000842",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1635,7 +2163,13 @@
      "allow_not_available": true,
      "name": "comment[elution conditions]",
      "ontology_accession": "OBI:0302905",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     }
    ],
    "description": "Base SDRF template for mass spectrometry-based proteomics. This is the minimum valid template for any MS experiment.",
@@ -1712,14 +2246,26 @@
      "allow_not_available": true,
      "name": "characteristics[clinical data]",
      "ontology_accession": "EFO:0030083",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[clinical history]",
      "ontology_accession": "EFO:0000352",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1740,7 +2286,13 @@
      "allow_not_available": true,
      "name": "characteristics[mitotic rate]",
      "ontology_accession": "NCIT:C62401",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d]+(/\\d+\\s*HPF)?$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1754,14 +2306,26 @@
      "allow_not_available": true,
      "name": "characteristics[ann arbor stage]",
      "ontology_accession": "NCIT:C16282",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^(I|II|III|IV)[AB]?[ES]?$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[gleason score]",
      "ontology_accession": "NCIT:C28091",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+(\\+\\d+)?$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1803,14 +2367,26 @@
      "allow_not_available": true,
      "name": "characteristics[strain or breed]",
      "ontology_accession": "GENO:0000112",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[growth condition]",
      "ontology_accession": "EFO:0000523",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "name": "characteristics[treatment]",
@@ -1866,7 +2442,13 @@
      "allow_not_available": false,
      "name": "characteristics[biological replicate]",
      "ontology_accession": "MS:1001809",
-     "requirement": "required"
+     "requirement": "required",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+$|^pooled$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1937,7 +2519,13 @@
      "cardinality": "multiple",
      "name": "characteristics[spiked compound]",
      "ontology_accession": "PRIDE:0000496",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^CT=.+(;(QY|PS|AC|CN|CV|SP)=.+)*$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -1975,7 +2563,13 @@
      "allow_not_available": false,
      "name": "characteristics[cell identifier]",
      "ontology_accession": "EFO:0010197",
-     "requirement": "required"
+     "requirement": "required",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[A-Za-z0-9_.-]+$|^carrier$|^reference$|^empty$"
+      }
+     ]
     },
     {
      "name": "comment[sample preparation batch]",
@@ -1986,42 +2580,78 @@
      "allow_not_available": true,
      "name": "characteristics[cells per well]",
      "ontology_accession": "UO:0000317",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[carrier channel]",
      "ontology_accession": "PRIDE:0000901",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[reference channel]",
      "ontology_accession": "PRIDE:0000899",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[forward scatter]",
      "ontology_accession": "PRIDE:0000937",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[side scatter]",
      "ontology_accession": "PRIDE:0000938",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[enrichment marker]",
      "ontology_accession": "PRIDE:0000940",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2049,14 +2679,26 @@
      "allow_not_available": true,
      "name": "characteristics[spatial coordinates]",
      "ontology_accession": "PRIDE:0000939",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^X=[\\d.]+;Y=[\\d.]+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[tissue section]",
      "ontology_accession": "NCIT:C158415",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2077,21 +2719,39 @@
      "allow_not_available": true,
      "name": "comment[microfluidics chip type]",
      "ontology_accession": "PRIDE:0000983",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[lcm microscope model]",
      "ontology_accession": "PRIDE:0000984",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[nanopots chip version]",
      "ontology_accession": "PRIDE:0000985",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     }
    ],
    "description": "SDRF template for single-cell proteomics (SCP) experiments. Works with any organism - combine with appropriate sample template (human, vertebrates, invertebrates, or plants). Aligned with Nature Methods SCP guidelines (Gatto et al., 2023).",
@@ -2152,14 +2812,26 @@
      "allow_not_available": true,
      "name": "characteristics[soil type method]",
      "ontology_accession": "PRIDE:0001009",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[current land use]",
      "ontology_accession": "PRIDE:0000713",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2194,7 +2866,13 @@
      "allow_not_available": true,
      "name": "characteristics[crop rotation]",
      "ontology_accession": "PRIDE:0000718",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2243,7 +2921,13 @@
      "allow_not_available": true,
      "name": "comment[horizon method]",
      "ontology_accession": "PRIDE:0000725",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2257,42 +2941,78 @@
      "allow_not_available": true,
      "name": "characteristics[link classification information]",
      "ontology_accession": "PRIDE:0000736",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^(https?:\\/\\/|doi:|PMID:).+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[soil taxonomic local classification]",
      "ontology_accession": "PRIDE:0000738",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[soil local classification method]",
      "ontology_accession": "PRIDE:0000739",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[soil texture]",
      "ontology_accession": "PRIDE:0000744",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[0-9]+(\\.[0-9]+)?( *- *[0-9]+(\\.[0-9]+)?)? *.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[soil texture method]",
      "ontology_accession": "PRIDE:0000745",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[link climate information]",
      "ontology_accession": "PRIDE:0000731",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^(https?:\\/\\/|doi:|PMID:).+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2306,7 +3026,13 @@
      "allow_not_available": true,
      "name": "characteristics[mean seasonal temperature]",
      "ontology_accession": "PRIDE:0000733",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2320,14 +3046,26 @@
      "allow_not_available": true,
      "name": "characteristics[mean seasonal precipitation]",
      "ontology_accession": "PRIDE:0000735",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[pH method]",
      "ontology_accession": "PRIDE:0000747",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2341,14 +3079,26 @@
      "allow_not_available": true,
      "name": "characteristics[total organic carbon]",
      "ontology_accession": "PRIDE:0000749",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+\\s*(mg/kg|g/kg|%)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[total organic carbon method]",
      "ontology_accession": "PRIDE:0000750",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2369,21 +3119,39 @@
      "allow_not_available": true,
      "name": "characteristics[total nitrogen content method]",
      "ontology_accession": "PRIDE:0000752",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[water content]",
      "ontology_accession": "PRIDE:0000727",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+\\s*(g/g|%)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[soil water content method]",
      "ontology_accession": "PRIDE:0000728",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2397,21 +3165,39 @@
      "allow_not_available": true,
      "name": "comment[microbial biomass method]",
      "ontology_accession": "PRIDE:0000754",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[extreme unusual properties of heavy metals]",
      "ontology_accession": "PRIDE:0000756",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[extreme unusual properties of heavy metals method]",
      "ontology_accession": "PRIDE:0000757",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2425,49 +3211,91 @@
      "allow_not_available": true,
      "name": "characteristics[aluminum saturation method]",
      "ontology_accession": "PRIDE:0000759",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[sieving]",
      "ontology_accession": "PRIDE:0000726",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[sample volume or weight for DNA extraction]",
      "ontology_accession": "PRIDE:0000706",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[0-9]+(\\.[0-9]+)?\\s?(g|mg|kg|mL|L)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[pooling of DNA extracts]",
      "ontology_accession": "PRIDE:0000729",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^(yes|no|pooled|not pooled).*$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[storage conditions]",
      "ontology_accession": "PRIDE:0000730",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[link to additional analysis]",
      "ontology_accession": "PRIDE:0000755",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^(https?:\\/\\/|doi:|PMID:).+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[miscellaneous parameter]",
      "ontology_accession": "PRIDE:0000710",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+:.+$"
+      }
+     ]
     }
    ],
    "description": "SDRF template for soil metaproteomics. Extends metaproteomics with soil-specific columns aligned with the GSC MIxS soil extension (0016012). Combine with ms-proteomics for MS acquisition columns.",
@@ -2492,19 +3320,37 @@
      "allow_not_applicable": false,
      "allow_not_available": true,
      "name": "comment[targeted technique]",
-     "requirement": "required"
+     "requirement": "required",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": false,
      "allow_not_available": true,
      "name": "comment[panel name]",
-     "requirement": "required"
+     "requirement": "required",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[lot number]",
-     "requirement": "recommended"
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2516,7 +3362,13 @@
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[plate]",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     }
    ],
    "description": "SDRF template for targeted proteomics experiments that spike in labelled standards (recombinant proteins or peptides) for absolute quantification. Extends ms-proteomics with the spiked-in panel, its production technique and lot.",
@@ -2591,7 +3443,13 @@
      "allow_not_available": true,
      "name": "comment[isolation window width]",
      "ontology_accession": "MS:1000792",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+(\\.\\d+)?$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2715,14 +3573,26 @@
      "allow_not_available": true,
      "name": "characteristics[salinity]",
      "ontology_accession": "PRIDE:0000701",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+\\s*(PSU|ppt|g/L)$|^(freshwater|brackish|marine)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[conductivity]",
      "ontology_accession": "PRIDE:0000776",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+\\s*(uS/cm|mS/cm|S/m)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2750,14 +3620,26 @@
      "allow_not_available": true,
      "name": "characteristics[light intensity]",
      "ontology_accession": "PRIDE:0000792",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+\\s*(lux|umol/m2/s)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "characteristics[turbidity]",
      "ontology_accession": "PRIDE:0000827",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+\\s*(NTU|FNU)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2876,7 +3758,13 @@
      "allow_not_available": false,
      "name": "characteristics[alkalinity method]",
      "ontology_accession": "PRIDE:0000761",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[A-Za-z0-9_.-]+$|^anonymized$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2939,7 +3827,13 @@
      "allow_not_available": true,
      "name": "characteristics[atmospheric data]",
      "ontology_accession": "PRIDE:0000765",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -2967,7 +3861,13 @@
      "allow_not_available": true,
      "name": "characteristics[dissolved oxygen]",
      "ontology_accession": "PRIDE:0000788",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+\\s*mg/L$|^(hypoxic|anoxic|oxic)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -3030,7 +3930,13 @@
      "allow_not_available": true,
      "name": "characteristics[carbon nitrogen ratio]",
      "ontology_accession": "PRIDE:0000773",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -3044,7 +3950,13 @@
      "allow_not_available": true,
      "name": "characteristics[n-alkanes]",
      "ontology_accession": "MIXS:0000503",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -3149,7 +4061,13 @@
      "allow_not_available": true,
      "name": "characteristics[phospholipid fatty acid]",
      "ontology_accession": "PRIDE:0000806",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -3168,21 +4086,39 @@
      "allow_not_available": true,
      "name": "comment[sample storage location]",
      "ontology_accession": "PRIDE:0000709",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[sample storage duration]",
      "ontology_accession": "PRIDE:0000707",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[sample volume or weight for DNA extraction]",
      "ontology_accession": "PRIDE:0000706",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[0-9]+(\\.[0-9]+)?\\s?(g|mg|kg|mL|L)$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
@@ -3203,14 +4139,26 @@
      "allow_not_available": true,
      "name": "characteristics[perturbation]",
      "ontology_accession": "PRIDE:0000700",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
     },
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
      "name": "comment[miscellaneous parameter]",
      "ontology_accession": "PRIDE:0000710",
-     "requirement": "optional"
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+:.+$"
+      }
+     ]
     }
    ],
    "description": "SDRF template for aquatic metaproteomics. Extends metaproteomics with water-specific columns aligned with the GSC MIxS water extension (0016014). Combine with ms-proteomics for MS acquisition columns.",

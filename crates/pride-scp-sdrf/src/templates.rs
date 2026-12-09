@@ -26,6 +26,28 @@ pub struct TemplateColumn {
     pub allow_not_applicable: Option<bool>,
     #[serde(default)]
     pub default: Option<serde_json::Value>,
+    /// Error-level value patterns of the validator (`pattern` and
+    /// `identifier` validators). A value must match each of them.
+    #[serde(default)]
+    pub value_patterns: Vec<ValuePattern>,
+}
+
+/// A value pattern in the form of the sdrf-pipelines `pattern` validator: a
+/// Python regular expression that `re.match` applies (anchored at the start).
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct ValuePattern {
+    pub pattern: String,
+    #[serde(default)]
+    pub case_sensitive: bool,
+}
+
+impl ValuePattern {
+    /// The pattern as a Rust regex with the `re.match` anchor, or None when
+    /// the Rust regex syntax does not accept it.
+    pub fn regex(&self) -> Option<regex::Regex> {
+        let flags = if self.case_sensitive { "" } else { "(?i)" };
+        regex::Regex::new(&format!("{flags}^(?:{})", self.pattern)).ok()
+    }
 }
 
 impl TemplateColumn {
@@ -134,6 +156,11 @@ impl TemplateRegistry {
                             }
                             if column.allow_not_available == Some(false) {
                                 existing.allow_not_available = Some(false);
+                            }
+                            for p in &column.value_patterns {
+                                if !existing.value_patterns.contains(p) {
+                                    existing.value_patterns.push(p.clone());
+                                }
                             }
                         }
                         None => out.push(column.clone()),

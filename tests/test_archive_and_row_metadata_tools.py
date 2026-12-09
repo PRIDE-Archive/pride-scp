@@ -45,6 +45,15 @@ class RawHeaderInstrumentTest(unittest.TestCase):
             "NT=Q Exactive HF;AC=MS:1002523",
         )
 
+    def test_instrument_name_line_counts_only_for_a_project_instrument(self):
+        text = RAW_HEADER.header_text(self.header("Orbitrap Exploris 480", "Full MS"))
+        project = ["Orbitrap Exploris 480", "Q Exactive HF"]
+        self.assertEqual(
+            RAW_HEADER.header_instrument(text, project, RAW_HEADER.MODEL_TERMS),
+            "NT=Orbitrap Exploris 480;AC=MS:1003028",
+        )
+        self.assertIsNone(RAW_HEADER.header_instrument(text, ["Q Exactive HF"], RAW_HEADER.MODEL_TERMS))
+
     def test_no_or_two_models_and_other_vendors_give_nothing(self):
         two = RAW_HEADER.header_text(self.header("Orbitrap Elite MS", "Q Exactive - Orbitrap MS"))
         self.assertIsNone(RAW_HEADER.header_instrument(two, [], RAW_HEADER.MODEL_TERMS))
