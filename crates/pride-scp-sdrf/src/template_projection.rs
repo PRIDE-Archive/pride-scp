@@ -361,8 +361,8 @@ fn dataset_modifications(facts: &ProjectFacts) -> (Vec<Modification>, Vec<String
 ///
 /// On the manually curated SDRFs of sdrf-annotated-datasets, the set of a
 /// data file agrees with the curated set (Unimod name and fixed/variable,
-/// labels left out) more often than the protocol text rule; see the
-/// pull request that added this source for the numbers.
+/// labels left out) in 0.59 (even accessions) and 0.51 (odd) of the rows,
+/// against 0.46 and 0.35 for the protocol text rule on the same rows.
 fn search_modifications(
     row_values: &[crate::DepositorRowValue],
 ) -> HashMap<String, (Vec<String>, String)> {
