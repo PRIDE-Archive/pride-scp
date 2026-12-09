@@ -379,9 +379,44 @@ class SearchParametersTest(unittest.TestCase):
     <string>liver</string><string>liver</string></experiments>
   <fractions><short>3</short><short>101</short><short>2</short><short>4</short><short>32767</short></fractions>
 </MaxQuantParams>"""
-        # b: 101 is not in the name. c: no experiment. e: 32767 is "no fraction".
-        self.assertEqual(SEARCH.parse_mqpar_fractions(mqpar), {"a_r03_r1": "3", "d_scx4": "4"})
+        # c: no experiment.
+        self.assertEqual(
+            SEARCH.parse_mqpar_fractions(mqpar),
+            {"a_r03_r1": "3", "b_u01": "101", "d_scx4": "4", "e_5": "32767"},
+        )
         self.assertEqual(SEARCH.parse_mqpar_fractions(MQPAR), {})
+        # b: 101 is not in the name. e: 32767 is "no fraction".
+        self.assertEqual(
+            [SEARCH.named_fraction(f, v) for f, v in SEARCH.parse_mqpar_fractions(mqpar).items()],
+            [True, False, True, False],
+        )
+        # Leading zeros of a long token do not make the match slow.
+        self.assertEqual(SEARCH.name_numbers("x_" + "0" * 20000 + "a"), set())
+        self.assertEqual(SEARCH.name_numbers("x_000_F007"), {"0", "7"})
+
+    def test_conflicting_mqpar_fractions_give_no_value(self):
+        mqpar = """<MaxQuantParams>
+  <filePaths><string>D:\\s_R03.raw</string><string>D:\\t_R05.raw</string></filePaths>
+  <experiments><string>liver</string><string>liver</string></experiments>
+  <fractions><short>{}</short><short>5</short></fractions>
+</MaxQuantParams>"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text('[{"fileName": "s_R03.raw"}, {"fileName": "t_R05.raw"}]')
+            sources = root / "PXD000001" / "sources"
+            sources.mkdir(parents=True)
+            (sources / "search_a_mqpar.xml").write_text(mqpar.format(3))
+            # The second file gives 4 for s_R03: 4 is not in the name, but the
+            # disagreement alone removes the value.
+            (sources / "search_b_mqpar.xml").write_text(mqpar.format(4))
+            (sources / "search_manifest.tsv").write_text(
+                "url\tmember\tfile\tstatus\nu\t\tsearch_a_mqpar.xml\tok\nu\t\tsearch_b_mqpar.xml\tok\n"
+            )
+            SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            out = root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv"
+            rows = list(csv.DictReader(out.read_text().splitlines(), delimiter="\t"))
+        self.assertEqual([(r["data_file"], r["value"]) for r in rows], [("t_R05.raw", "5")])
 
     def test_parameter_files_inside_a_zip_are_read_by_range(self):
         buf = io.BytesIO()

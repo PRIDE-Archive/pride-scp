@@ -174,7 +174,11 @@ def parse_mqpar(text: str, unimod) -> dict[str, str | None]:
 
 def name_numbers(stem: str) -> set[str]:
     """Numbers of the file name tokens (``f03`` and ``scx3`` give ``3``)."""
-    return {m.group(1) for t in re.split(r"[_\-. ]+", stem) if (m := re.fullmatch(r"[a-z]*0*(\d+)", t.lower()))}
+    return {
+        m.group(1).lstrip("0") or "0"
+        for t in re.split(r"[_\-. ]+", stem)
+        if (m := re.fullmatch(r"[a-z]*(\d+)", t.lower()))
+    }
 
 
 def parse_mqpar_fractions(text: str) -> dict[str, str]:
@@ -182,16 +186,8 @@ def parse_mqpar_fractions(text: str) -> dict[str, str]:
 
     Only files with an experiment name give a value. Without an experiment
     the depositor did not set up the experimental design, and the fraction is
-    the MaxQuant default. MaxQuant writes 32767 for "no fraction". The file
-    name must also contain the number as a token (``F3``, ``SCX3``, ``R03``):
-    depositors also use MaxQuant fractions only to control match between
-    runs, and these numbers are not in the file names.
-
-    On the manually curated SDRFs of sdrf-annotated-datasets, the value is the
-    curated fraction in 0.60 (5936/9900 files, even accessions) and 0.41
-    (4356/10636, odd) of the files. In 0.93 and 0.91 of the other files, the
-    curated SDRF gives fraction 1 for every file of the project. The agent
-    uses the value only for a cell without a value.
+    the MaxQuant default. ``named_fraction`` then selects the values that
+    the agent can use.
     """
     root = mqpar_root(text)
     if root is None:
@@ -204,11 +200,26 @@ def parse_mqpar_fractions(text: str) -> dict[str, str]:
     return {
         DATA_EXT.sub("", f).lower(): str(int(fraction))
         for f, fraction, experiment in zip(files, fractions, experiments)
-        if experiment
-        and fraction.isdigit()
-        and 0 < int(fraction) < 32767
-        and str(int(fraction)) in name_numbers(DATA_EXT.sub("", f))
+        if experiment and fraction.isdigit()
     }
+
+
+def named_fraction(data_file: str, fraction: str) -> bool:
+    """True when the mqpar.xml fraction of a data file is a fraction number.
+
+    MaxQuant writes 32767 for "no fraction". The file name must also contain
+    the number as a token (``F3``, ``SCX3``, ``R03``): depositors also use
+    MaxQuant fractions only to control match between runs, and these numbers
+    are not in the file names.
+
+    On the manually curated SDRFs of sdrf-annotated-datasets, the value is the
+    curated fraction in 0.60 (5936/9900 files, even accessions) and 0.41
+    (4356/10636, odd) of the files. In 0.93 and 0.91 of the other files, the
+    curated SDRF gives fraction 1 for every file of the project. The agent
+    uses the value only for a cell without a value.
+    """
+    stem = DATA_EXT.sub("", Path(data_file).name)
+    return 0 < int(fraction) < 32767 and fraction in name_numbers(stem)
 
 
 def parse_summary(text: str, unimod) -> dict[str, str | None]:
@@ -390,6 +401,13 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
             for data_file in names:
                 values[data_file] = {only: "all parameter files of the project"}
     rows = []
+    # The file name check comes after the conflict check: two mqpar.xml files
+    # that give different fractions for one data file give no value.
+    fractions = {
+        data_file: found
+        for data_file, found in fractions.items()
+        if len(found) == 1 and named_fraction(data_file, next(iter(found)))
+    }
     for field, per_file in ((FIELD, values), (FRACTION_FIELD, fractions)):
         for data_file, found in sorted(per_file.items()):
             if len(found) != 1 or "" in found:
