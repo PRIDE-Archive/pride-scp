@@ -10609,6 +10609,30 @@ fn serialized_cleavage_agent_value(value: &str) -> String {
         .unwrap_or_else(|| value.trim().to_string())
 }
 
+/// The value of one cleavage agent cell of a generated row. Template mode
+/// puts trypsin first (`primary_cleavage_first`); the single-cell column set
+/// keeps its output.
+fn generated_cleavage_cell(value: &str, evidence: &DatasetEvidence) -> String {
+    if !evidence.template_context.uses_template_columns() {
+        return serialized_cleavage_agent_value(value);
+    }
+    primary_cleavage_first(serialized_cleavage_agent_values(value))
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| value.trim().to_string())
+}
+
+/// Trypsin first, for a template-mode cell that has space for one enzyme.
+/// On the manually curated SDRFs of sdrf-annotated-datasets whose sample
+/// protocol names Lys-C and trypsin, the curated enzymes are trypsin only in
+/// 0.67 of the projects, both in 0.29 and Lys-C only in 0.02 (even
+/// accessions; odd: 0.66,
+/// 0.31, 0.03).
+fn primary_cleavage_first(mut values: Vec<String>) -> Vec<String> {
+    values.sort_by_key(|v| !v.contains("MS:1001251"));
+    values
+}
+
 fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
     let v = value.trim();
     if cleavage_value_is_likely_lysis_reagent(v) {
@@ -11142,10 +11166,16 @@ fn enrich_existing_sdrf_rows(
                 .or_else(|| concrete_proposal_value(&proposal.cleavage_agent_details))
                 .or_else(|| evidence_no_enzymatic_cleavage.then(|| "not applicable".to_string()))
         };
-        let cleavage_values = cleavage_source
+        let mut cleavage_values = cleavage_source
             .as_deref()
             .map(serialized_cleavage_agent_values)
             .unwrap_or_default();
+        // Template mode only: the single-cell column set keeps its output.
+        if evidence.template_context.uses_template_columns()
+            && cleavage_columns.len() < cleavage_values.len()
+        {
+            cleavage_values = primary_cleavage_first(cleavage_values);
+        }
         if !cleavage_values.is_empty() {
             if cleavage_values.len() == 1 {
                 // Deposited SDRFs occasionally contain duplicate cleavage columns even
@@ -11638,10 +11668,10 @@ fn draft_rows_from_explicit_mappings(
         set(
             &mut row,
             "comment[cleavage agent details]",
-            serialized_cleavage_agent_value(&reserved_or(
-                &proposal.cleavage_agent_details,
-                "not available",
-            )),
+            generated_cleavage_cell(
+                &reserved_or(&proposal.cleavage_agent_details, "not available"),
+                evidence,
+            ),
         );
         let fraction_value = if mapping.fraction_identifier.trim().is_empty() {
             proposal.fraction_identifier.trim()
@@ -12006,10 +12036,10 @@ fn draft_rows_with_explicit_mappings(
         set(
             &mut row,
             "comment[cleavage agent details]",
-            serialized_cleavage_agent_value(&reserved_or(
-                &proposal.cleavage_agent_details,
-                "not available",
-            )),
+            generated_cleavage_cell(
+                &reserved_or(&proposal.cleavage_agent_details, "not available"),
+                evidence,
+            ),
         );
         let fraction_value = proposal.fraction_identifier.trim();
         let fraction_identifier =
@@ -17252,6 +17282,36 @@ mod tests {
             cleavage,
             vec!["NT=Lys-C;AC=MS:1001309", "NT=Trypsin;AC=MS:1001251"]
         );
+
+        // One cleavage column in template mode: trypsin, the enzyme that most
+        // curated files keep when the protocol names Lys-C and trypsin.
+        let mut evidence = evidence;
+        evidence.template_context = TemplateContext {
+            mode: "auto".into(),
+            templates: vec!["ms-proteomics".into()],
+            ..Default::default()
+        };
+        let (headers, rows, _) = enrich_existing_sdrf_rows(
+            &proposal,
+            &evidence,
+            vec![
+                "source name".into(),
+                "comment[data file]".into(),
+                "comment[cleavage agent details]".into(),
+            ],
+            vec![vec![
+                "sample_1".into(),
+                "sample_1.raw".into(),
+                "not available".into(),
+            ]],
+            false,
+        )
+        .unwrap();
+        let j = headers
+            .iter()
+            .position(|h| h == "comment[cleavage agent details]")
+            .unwrap();
+        assert_eq!(rows[0][j], "NT=Trypsin;AC=MS:1001251");
     }
 
     #[test]

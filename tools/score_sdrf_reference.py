@@ -131,6 +131,9 @@ def norm_value(column, value):
             if "=" in part:
                 key, _, val = part.partition("=")
                 pairs[key.strip().upper()] = norm_scalar(val)
+        # Target residues as a set: `TA=N,Q` and `TA=NQ` are the same.
+        if "TA" in pairs:
+            pairs["TA"] = "".join(sorted(set(re.sub(r"[^a-z]", "", pairs["TA"]))))
         # The name is the meaning. Accessions are compared only when both sides have one.
         return ("kv", pairs.get("NT", ""), pairs.get("AC", ""), tuple(sorted(
             (k, val) for k, val in pairs.items() if k not in ("NT", "AC"))))

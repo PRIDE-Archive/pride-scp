@@ -55,6 +55,9 @@ class ScoreSdrfReference(unittest.TestCase):
         self.assertTrue(equal("comment[dissociation method]", "NT=HCD", hcd))
         self.assertFalse(equal("comment[dissociation method]", "NT=CID;AC=MS:1000133", hcd))
         self.assertFalse(equal("comment[label]", "iTRAQ4plex-114", "iTRAQ8plex-114"))
+        mod = "comment[modification parameters]"
+        self.assertTrue(equal(mod, "NT=Deamidated;TA=NQ;MT=Variable", "NT=Deamidated;TA=N,Q;MT=Variable"))
+        self.assertFalse(equal(mod, "NT=Deamidated;TA=N;MT=Variable", "NT=Deamidated;TA=N,Q;MT=Variable"))
         headers = ["comment[label]", "comment[data file]"]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
