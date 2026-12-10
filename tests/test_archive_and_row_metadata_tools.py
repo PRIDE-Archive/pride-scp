@@ -1,5 +1,6 @@
 import argparse
 import csv
+import gzip
 import http.server
 import importlib.util
 import io
@@ -449,6 +450,69 @@ class SearchParametersTest(unittest.TestCase):
             self.assertEqual(len({r["file"] for r in manifest if r["status"] == "ok"}), 2)
             self.assertIn("<other/>", [p.read_text() for p in SEARCH.manifest_sources(sources)])
         self.assertEqual(result["row_values"], 1)
+
+    def test_cleavage_agent_from_maxquant(self):
+        trypsin = "NT=Trypsin;AC=MS:1001251"
+        # Trypsin/P is a search setting: the sample enzyme is trypsin.
+        self.assertEqual(SEARCH.enzyme_value(["Trypsin/P"], "0"), trypsin)
+        self.assertEqual(SEARCH.enzyme_value(["LysC", "Trypsin/P"], "Semispecific"), trypsin)
+        self.assertEqual(SEARCH.enzyme_value(["GluC"], ""), "NT=glutamyl endopeptidase;AC=MS:1001917")
+        self.assertEqual(SEARCH.enzyme_value(["Trypsin/P"], "2"), SEARCH.UNSPECIFIC)
+        # Two enzymes without trypsin, an unknown name, an unknown mode: no value.
+        self.assertIsNone(SEARCH.enzyme_value(["LysC", "AspN"], "0"))
+        self.assertIsNone(SEARCH.enzyme_value(["Trypsin", "MyProtease"], "0"))
+        self.assertIsNone(SEARCH.enzyme_value(["Trypsin"], "4"))
+        mqpar = MQPAR.replace(
+            "<labelMods>", "<enzymes><string>Trypsin/P</string></enzymes><labelMods>"
+        ).replace(
+            "<variableModifications><string>Phospho",
+            "<enzymeMode>2</enzymeMode><variableModifications><string>Phospho",
+        )
+        self.assertEqual(SEARCH.parse_mqpar_enzymes(mqpar), {"a": trypsin, "b": SEARCH.UNSPECIFIC})
+        # No enzyme in a group: no value.
+        self.assertEqual(SEARCH.parse_mqpar_enzymes(MQPAR), {"a": None, "b": None})
+        summary = "Raw file\tEnzyme\tEnzyme mode\na\tTrypsin/P;LysC\tSpecific\nb\t\tSpecific\nTotal\t\t\n"
+        self.assertEqual(SEARCH.parse_summary_enzymes(summary), {"a": trypsin, "b": None})
+        self.assertEqual(SEARCH.parse_summary_enzymes("Raw file\tMS/MS\na\t9\n"), {})
+
+    def test_cleavage_agent_from_mzidentml(self):
+        head = """<MzIdentML><AnalysisProtocolCollection><SpectrumIdentificationProtocol>
+<Enzymes><Enzyme id="e1" semiSpecific="false"><EnzymeName>
+<cvParam cvRef="PSI-MS" accession="MS:1001313" name="Trypsin/P"/></EnzymeName></Enzyme></Enzymes>
+</SpectrumIdentificationProtocol></AnalysisProtocolCollection>
+<DataCollection><Inputs><SpectraData id="s1" location="C:\\data\\run_01.mgf"/>
+<SpectraData id="s2" location="file:/x/run_02.raw"/></Inputs>"""
+        self.assertEqual(SEARCH.parse_mzid(head), ("NT=Trypsin;AC=MS:1001251", ["run_01", "run_02"]))
+        no_enzyme = head.replace('accession="MS:1001313" name="Trypsin/P"', 'accession="MS:1001091" name="NoEnzyme"')
+        self.assertEqual(SEARCH.parse_mzid(no_enzyme)[0], SEARCH.UNSPECIFIC)
+        # An enzyme without a PSI-MS term: no value.
+        self.assertIsNone(SEARCH.parse_mzid(head.replace("<cvParam", "<userParam"))[0])
+        # Read by range up to the end of Inputs, also from a gz file.
+        payload = gzip.compress((head + "<AnalysisData>" + "x" * 5000).encode())
+        url = ArchiveMemberListingTest.serve(self, payload)
+        self.assertIn(b"</Inputs>", SEARCH.read_mzid_head(url, len(payload), True, 1 << 20))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text('[{"fileName": "run_01.raw"}, {"fileName": "run_02.raw"}, {"fileName": "run_03.raw"}]')
+            sources = root / "PXD000001" / "sources"
+            sources.mkdir(parents=True)
+            (sources / "search_a.mzid").write_text(head)
+            (sources / "search_manifest.tsv").write_text("url\tmember\tfile\tstatus\nu\t\tsearch_a.mzid\tok\n")
+            result = SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            out = root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv"
+            rows = list(csv.DictReader(out.read_text().splitlines(), delimiter="\t"))
+        # run_03 is not an input of the search. The search gives one enzyme
+        # for the project: run_03 gets it too.
+        self.assertEqual(
+            [(r["data_file"], r["field"], r["value"], r["source_file"]) for r in rows],
+            [
+                ("run_01.raw", "search_cleavage_agent", "NT=Trypsin;AC=MS:1001251", "search_a.mzid"),
+                ("run_02.raw", "search_cleavage_agent", "NT=Trypsin;AC=MS:1001251", "search_a.mzid"),
+                ("run_03.raw", "search_cleavage_agent", "NT=Trypsin;AC=MS:1001251", "all search files of the project"),
+            ],
+        )
+        self.assertEqual(result["cleavage_values"], 3)
 
     def test_rows_only_for_inventory_files_with_one_set(self):
         with tempfile.TemporaryDirectory() as tmp:

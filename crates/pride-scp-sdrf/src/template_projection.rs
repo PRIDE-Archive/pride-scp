@@ -881,7 +881,7 @@ fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
 /// projects (2309/2411, even accessions) and 0.962 (2413/2508, odd).
 fn dda_by_absence(facts: &ProjectFacts, files: &[String]) -> Option<(&'static str, String)> {
     let re = Regex::new(
-        r"(?i)data[- ]independent|\bdia\b|\bswath\b|dia-?pasef|\bprm\b|parallel reaction|\bsrm\b|\bmrm\b|selected reaction|multiple reaction|targeted|\bmse\b|\bhdmse\b|all[- ]ion|\baif\b|\bwide[- ]?window|\bmsx\b",
+        r"(?i)data[- ]independent|\bdia\b|\bswath\b|dia-?pasef|\bprm\b|parallel reaction|\bsrm\b|\bmrm\b|selected reaction|multiple reaction|targeted|\bmse\b|\bhdmse\b|\ball[- ]ion|\baif\b|\bwide[- ]?window|\bmsx\b",
     )
     .unwrap();
     let text = format!(
@@ -896,6 +896,49 @@ fn dda_by_absence(facts: &ProjectFacts, files: &[String]) -> Option<(&'static st
                 .to_string(),
         )
     })
+}
+
+/// The cleavage agent when the sample and data processing protocols name
+/// exactly one enzyme ("LysC was selected as enzyme"). Two or more enzymes,
+/// or one enzyme without a PSI-MS term here (elastase, proteinase K), give no
+/// value. On the manually curated SDRFs of sdrf-annotated-datasets, the
+/// curated cleavage agents contain this enzyme (Trypsin/P counts as trypsin)
+/// in 0.986 of the projects with one named enzyme (3964/4019, even
+/// accessions) and 0.986 (3959/4017, odd).
+fn protocol_enzyme(facts: &ProjectFacts) -> Option<(&'static str, String)> {
+    const ENZYMES: &[(&str, &str)] = &[
+        (r"\btrypsin\b|\btryptic\b", "NT=Trypsin;AC=MS:1001251"),
+        (
+            r"\blys[- ]?c\b|lysyl endopeptidase",
+            "NT=Lys-C;AC=MS:1001309",
+        ),
+        (
+            r"\bchymotrypsin\b|\bchymotryptic\b",
+            "NT=Chymotrypsin;AC=MS:1001306",
+        ),
+        (
+            r"\bglu[- ]?c\b|\bv8 protease\b|glutamyl endopeptidase",
+            "NT=glutamyl endopeptidase;AC=MS:1001917",
+        ),
+        (r"\basp[- ]?n\b", "NT=Asp-N;AC=MS:1001304"),
+        (r"\barg[- ]?c\b", "NT=Arg-C;AC=MS:1001303"),
+        (r"\blys[- ]?n\b", "NT=Lys-N;AC=MS:1003093"),
+        (r"\bpepsin\b", "NT=PepsinA;AC=MS:1001311"),
+        (r"\belastase\b", ""),
+        (r"\bproteinase k\b", ""),
+    ];
+    let text = format!("{}\n{}", facts.sample_protocol, facts.data_protocol).to_lowercase();
+    let named: Vec<&str> = ENZYMES
+        .iter()
+        .filter(|(re, _)| Regex::new(re).unwrap().is_match(&text))
+        .map(|(_, term)| *term)
+        .collect();
+    match named.as_slice() {
+        [term] if !term.is_empty() => {
+            Some((term, "the protocol text names one enzyme".to_string()))
+        }
+        _ => None,
+    }
 }
 
 fn mentions_technical_replicates(facts: &ProjectFacts) -> bool {
@@ -1073,6 +1116,7 @@ pub(crate) fn project_to_templates(
     let fractionated = mentions_fractionation(facts);
     let tech_reps = mentions_technical_replicates(facts);
     let acquisition = acquisition_from_text(facts);
+    let enzyme = protocol_enzyme(facts);
     let files: Vec<String> = data_col
         .map(|j| project_rows.iter().map(|r| r[j].clone()).collect())
         .unwrap_or_default();
@@ -1267,6 +1311,8 @@ pub(crate) fn project_to_templates(
                 "comment[cleavage agent details]" if is_missing(&existing) => {
                     if let Some((v, source)) = table_value(&data_file, "search_cleavage_agent") {
                         set(v.clone(), format!("search engine settings in {source}"));
+                    } else if let Some((v, source)) = &enzyme {
+                        set(v.to_string(), source.clone());
                     }
                 }
                 "characteristics[cellosaurus name]" if is_missing(&existing) => {
@@ -1898,6 +1944,30 @@ mod tests {
             ..Default::default()
         };
         assert!(dda_by_absence(&prm, &files).is_none());
+        // "small ions" is not the all-ion fragmentation method.
+        let small = ProjectFacts {
+            data_protocol: "only the small ions were used".into(),
+            ..Default::default()
+        };
+        assert!(dda_by_absence(&small, &files).is_some());
+        let lysc = ProjectFacts {
+            data_protocol: "LysC was selected as enzyme. Trypsinized cells were lysed.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            protocol_enzyme(&lysc).map(|e| e.0),
+            Some("NT=Lys-C;AC=MS:1001309")
+        );
+        let two = ProjectFacts {
+            sample_protocol: "digested with Lys-C and trypsin".into(),
+            ..Default::default()
+        };
+        assert!(protocol_enzyme(&two).is_none());
+        let elastase = ProjectFacts {
+            sample_protocol: "digested with elastase".into(),
+            ..Default::default()
+        };
+        assert!(protocol_enzyme(&elastase).is_none());
         assert_eq!(
             instrument_term("Q Exactive|MS:1001911").as_deref(),
             Some("NT=Q Exactive;AC=MS:1001911")

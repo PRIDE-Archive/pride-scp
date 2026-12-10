@@ -18,7 +18,7 @@ accessions.txt
    |  tools/fetch_depositor_sources.py              PRIDE tables, supplements, abstracts (optional)
    |  tools/raw_header_instruments.py               instrument of each RAW file (optional)
    |  tools/extract_depositor_row_metadata.py       depositor row tables (optional)
-   |  tools/fetch_search_parameters.py              MaxQuant search modifications (optional)
+   |  tools/fetch_search_parameters.py              search modifications and enzyme (optional)
    |  pride-scp sdrf-resolve                        existing curated/submitted SDRFs
    |  pride-scp sdrf-discover-design                author RAW x channel tables
    v
@@ -132,6 +132,15 @@ sdrf-annotated-datasets. Sources:
   rows. Most differences are modifications of the search that the curated
   file does not list, for example protein N-terminal acetyl (recall 0.96,
   precision 0.81 even and 0.77 odd).
+- Search engine enzyme (`tools/fetch_search_parameters.py`): the enzymes of
+  `mqpar.xml`, `summary.txt` and the first part of mzIdentML files give the
+  cleavage agent of a data file without a value. `Trypsin/P` gives trypsin.
+  When all search files give one enzyme, the data files that no search file
+  names get it too. Precision 0.968 even and 0.976 odd (data files of 240
+  sampled projects per split).
+- Protocol text enzyme: when the sample and data processing protocols name
+  exactly one enzyme, it is the cleavage agent of the rows without a value
+  (precision 0.986 even and odd).
 - File names: fraction, biological replicate and technical replicate tokens.
   In a fractionated project, a numbered file series gives the fraction number
   and one source name for each series. A cell line in the file name is used
