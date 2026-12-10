@@ -63,6 +63,7 @@ _ITEM = r"[A-Za-z0-9][\w\-./]*"
 CELL_LINE_LIST = re.compile(
     rf"((?:{_ITEM}\s*,\s*)+{_ITEM}\s*,?\s*(?:and|&)\s+{_ITEM})\s+(?:human\s+)?(?:\w+\s+)?(?:cell lines|cells|lines)\b"
 )
+CELL_LINE_SUFFIX = re.compile(r"(?i)\b(?:cell lines|cells|lines)\b")
 USER_AGENT = "pride-scp-fetch-depositor-sources"
 
 
@@ -247,45 +248,72 @@ def listed_cell_lines(project: dict, dictionary: set[str]) -> list[str]:
     must also name a dictionary cell line."""
     text = " ".join(str(project.get(k) or "") for k in ("title", "projectDescription", "sampleProcessingProtocol"))
     found: list[str] = []
-    for match in CELL_LINE_LIST.finditer(text):
+    for suffix in CELL_LINE_SUFFIX.finditer(text):
+        # Search only the current sentence tail. This avoids retrying the
+        # comma-list expression at every possible start in a long text.
+        start = max(text.rfind(mark, 0, suffix.start()) for mark in (".", ";", "\n")) + 1
+        segment = text[max(start, suffix.start() - 4096) : suffix.end()]
+        match = CELL_LINE_LIST.search(segment)
+        if not match:
+            continue
         items = [x.strip() for x in re.split(r",|\band\b|&", match.group(1)) if x.strip()]
         if any(name_key(x) in dictionary for x in items):
             found += [x for x in items if name_key(x) not in dictionary and x not in found]
     return found
 
 
-def cellosaurus_accession(name: str) -> str | None:
-    """Accession of the Cellosaurus entry whose primary name is ``name``."""
+def cellosaurus_accession(name: str) -> tuple[str | None, str]:
+    """Accession and lookup status for the Cellosaurus entry named ``name``."""
     query = urllib.parse.quote(f'id:"{name}"')
-    body, _ = download(f"{CELLOSAURUS_API}?q={query}&fields=id,ac&format=tsv&rows=20", 1 << 20, timeout=60)
-    for line in (body or b"").decode("utf-8", "replace").splitlines():
+    body, status = download(f"{CELLOSAURUS_API}?q={query}&fields=id,ac&format=tsv&rows=20", 1 << 20, timeout=60)
+    if body is None:
+        return None, status
+    for line in body.decode("utf-8", "replace").splitlines():
         cols = line.split("\t")
         if len(cols) >= 2 and cols[0] == name and CELLOSAURUS_AC.fullmatch(cols[1]):
-            return cols[1]
-    return None
+            return cols[1], "ok"
+    return None, "no_match"
 
 
-def write_listed_cell_lines(accession: str, project: dict, known: dict[str, str], acc_dir: Path) -> int:
+def file_matches_cell_line(data_file: str, name: str) -> bool:
+    basename = data_file.rsplit("/", 1)[-1]
+    stem = re.sub(r"(?i)\.(?:raw|wiff2?|mzml|mzxml|d\.zip|d|baf|tdf|tsf)$", "", basename)
+    return re.match(rf"{re.escape(name)}(?=$|[_\-. ])", stem, re.IGNORECASE) is not None
+
+
+def write_listed_cell_lines(
+    accession: str, project: dict, known: dict[str, str], acc_dir: Path
+) -> tuple[int | None, str]:
     """Cell line and Cellosaurus accession of the data files whose name starts
     with a listed cell line (``listed_cell_lines``) that is a Cellosaurus
     primary name. Writes ``<PXD>.listed_cell_line.row_metadata.tsv`` and
-    returns the number of data files.
+    returns ``(number_of_data_files, status)``. A ``lookup_failed`` status
+    preserves an existing output file.
 
     On the manually curated SDRFs of sdrf-annotated-datasets, the curated cell
     line is this name for 53/53 data files (6 projects, even accessions) and
     8/8 (9 projects, odd accessions).
     """
     rows = []
+    lookup_failures: list[str] = []
     for name in listed_cell_lines(project, dictionary_names()):
-        files = [f for f in sorted(known.values()) if name_key(re.split(r"[_\s]", f.rsplit("/", 1)[-1])[0]) == name_key(name)]
-        if not files or not (ac := cellosaurus_accession(name)):
+        files = [f for f in sorted(known.values()) if file_matches_cell_line(f, name)]
+        if not files:
             continue
+        ac, status = cellosaurus_accession(name)
+        if status != "ok":
+            lookup_failures.append(f"{name}:{status}")
+            continue
+        assert ac is not None
         prov = {"source_file": f"Cellosaurus {ac}", "source_sheet": "cell line list in the project text", "source_row": "",
                 "range_end": "", "archive_file": ""}
         for data_file in files:
             rows.append({"accession": accession, "data_file": data_file, "field": "cell_line", "value": name, **prov})
             rows.append({"accession": accession, "data_file": data_file, "field": "cellosaurus_accession", "value": ac, **prov})
     out = acc_dir / f"{accession}.listed_cell_line.row_metadata.tsv"
+    if lookup_failures:
+        status = "lookup_failed:" + "|".join(lookup_failures)
+        return None, status.replace("\n", " ")
     if rows:
         acc_dir.mkdir(parents=True, exist_ok=True)
         with out.open("w", newline="", encoding="utf-8") as handle:
@@ -294,7 +322,7 @@ def write_listed_cell_lines(accession: str, project: dict, known: dict[str, str]
             writer.writerows(rows)
     elif out.exists():
         out.unlink()
-    return len(rows) // 2
+    return len(rows) // 2, "ok" if rows else "no_match"
 
 
 def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.Namespace) -> dict:
@@ -307,12 +335,15 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
     reference_status = "reused" if args.reuse and referenced.exists() else write_referenced_protocol(
         accession, project, snapshot, acc_dir
     )
-    listed = write_listed_cell_lines(accession, project, data_inventory(files_path, acc_dir), acc_dir)
+    listed, listed_status = write_listed_cell_lines(
+        accession, project, data_inventory(files_path, acc_dir), acc_dir
+    )
     if args.reuse and (src_dir / "manifest.tsv").exists():
         return {
             **extract_accession(accession, files_path, acc_dir, args.max_table_mb << 20),
             "referenced": reference_status,
             "listed_cell_line_files": listed,
+            "listed_cell_line_status": listed_status,
         }
     src_dir.mkdir(parents=True, exist_ok=True)
     manifest = []
@@ -355,6 +386,7 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         "abstracts": len(abstracts),
         "referenced": reference_status,
         "listed_cell_line_files": listed,
+        "listed_cell_line_status": listed_status,
     }
 
 

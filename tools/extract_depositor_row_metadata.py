@@ -108,7 +108,7 @@ FIELDS = [
 ]
 BLANK = {"", "-", "n/a", "na"}
 # Sample column of a run table (MaxQuant experimentalDesign "Experiment").
-GROUP_HEADER = re.compile(r"(?i)^\s*(experiment|sample(?: ?name)?)\s*$")
+GROUP_HEADER = re.compile(r"(?i)^\s*(experiment|sample(?: ?name)?|source name)\s*$")
 # Some depositor tables hold long free text (protocols) in one cell.
 csv.field_size_limit(1 << 24)
 

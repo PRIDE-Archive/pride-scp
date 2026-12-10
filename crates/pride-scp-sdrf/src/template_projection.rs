@@ -153,17 +153,6 @@ pub(crate) fn project_facts(project: &Value) -> ProjectFacts {
     }
 }
 
-/// True when `text` names `name` as a whole phrase: no letter, digit or
-/// hyphen just before or after it, in any case.
-fn names_phrase(text: &str, name: &str) -> bool {
-    let (text, name) = (text.to_ascii_lowercase(), name.to_ascii_lowercase());
-    let joined = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-');
-    !name.is_empty()
-        && text.match_indices(&name).any(|(i, m)| {
-            !joined(text[..i].chars().next_back()) && !joined(text[i + m.len()..].chars().next())
-        })
-}
-
 /// The one PRIDE instrument of a project with two or more that the
 /// publication titles name ("... in the Orbitrap Astral Zoom Mass
 /// Spectrometer"). A name inside a longer named name does not count
@@ -177,7 +166,15 @@ fn title_instrument(facts: &ProjectFacts) -> Option<String> {
     let mut named = Vec::new();
     for fact in by_length {
         let name = name_of(fact).to_ascii_lowercase();
-        if names_phrase(&rest, &name) {
+        let standalone = phrase_spans(&rest, &name).any(|(start, end)| {
+            !facts.instruments.iter().any(|longer| {
+                let longer_name = name_of(longer).to_ascii_lowercase();
+                longer_name.len() > name.len()
+                    && phrase_spans_all(&rest, &longer_name)
+                        .any(|(long_start, long_end)| long_start <= start && end <= long_end)
+            })
+        });
+        if standalone {
             named.push(fact);
             rest = rest.replace(&name, " ");
         }
@@ -186,6 +183,18 @@ fn title_instrument(facts: &ProjectFacts) -> Option<String> {
         [one] => instrument_term(one),
         _ => None,
     }
+}
+
+fn phrase_spans<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
+    phrase_spans_all(text, name).filter(move |(start, end)| {
+        let joined = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-');
+        !joined(text[..*start].chars().next_back()) && !joined(text[*end..].chars().next())
+    })
+}
+
+fn phrase_spans_all<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
+    text.match_indices(name)
+        .map(|(start, matched)| (start, start + matched.len()))
 }
 
 /// Parse `--templates` (`single-cell`, `auto` or `name,name,...`).
@@ -2163,6 +2172,23 @@ mod tests {
             ..zoom
         };
         assert!(title_instrument(&suffix).is_none());
+        let embedded_short = ProjectFacts {
+            instruments: vec![
+                "Orbitrap Astral Zoom|MS:1003442".into(),
+                "Orbitrap Astral|MS:1003378".into(),
+            ],
+            references: "Benchmarks on the Orbitrap Astral Zoom-2 prototype.".into(),
+            ..Default::default()
+        };
+        assert!(title_instrument(&embedded_short).is_none());
+        let standalone_short = ProjectFacts {
+            references: "Orbitrap Astral Zoom-2 was compared with the Orbitrap Astral.".into(),
+            ..embedded_short.clone()
+        };
+        assert_eq!(
+            title_instrument(&standalone_short).as_deref(),
+            Some("NT=Orbitrap Astral;AC=MS:1003378")
+        );
         let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
             species_of_strain(&names(&[
