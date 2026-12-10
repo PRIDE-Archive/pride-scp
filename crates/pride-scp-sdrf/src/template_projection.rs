@@ -818,9 +818,18 @@ fn project_name(title: &str) -> Option<String> {
 }
 
 /// Peptide or protein fractionation named in the protocol text. Word
-/// boundaries keep out subcellular `subfractions`.
+/// boundaries keep out subcellular `subfractions`. Clean-up tips (`ZipTip
+/// SCX`, `SCX StageTips`) and quantities (`volume fractions`, `amino acid
+/// fractions`) are not fractionation: on the curated SDRFs of projects whose
+/// only fractionation words are these, the fraction identifier is `1` in all
+/// rows of 5 of 6 projects (even accessions) and 5 of 5 (odd).
 fn mentions_fractionation(facts: &ProjectFacts) -> bool {
     let t = format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
+    let not_sample = Regex::new(
+        r"(?:zip-?tips?|stage-?tips?|spin[- ]?tips?)[\s-]*\(?\s*scx|\bscx[\s-]*(?:stage-?tips?|zip-?tips?|tips?|clean)|(?:volume|amino acid)[\s-]+fractions?\b",
+    )
+    .unwrap();
+    let t = not_sample.replace_all(&t, " ");
     Regex::new(
         r"\bfractionat|\bfractions\b|high[- ]ph|\bscx\b|strong cation exchange|offgel|sds-page bands|gel bands|gel slices",
     )
@@ -828,13 +837,15 @@ fn mentions_fractionation(facts: &ProjectFacts) -> bool {
     .is_match(&t)
 }
 
-/// True when no labeling word occurs in the project record or the data file
-/// names. On the corpus the curated label is then label free in 0.99 of the
-/// projects (3433/3456 even, 3372/3395 odd accessions). Word boundaries keep
-/// `modifications` from matching `icat`.
-fn no_labeling_words(facts: &ProjectFacts, files: &[String]) -> bool {
+/// True when no labeling reagent word occurs in the project record or the
+/// data file names. On the manually curated SDRFs of sdrf-annotated-datasets,
+/// the curated label is then label free in 0.994 of the projects (4578/4605,
+/// even accessions) and 0.995 (4659/4682, odd). Most other projects have
+/// `isotope labeling`. Words such as `label`, `heavy` or `plex` alone do not
+/// name a reagent (`label-free`, `multiplexed`).
+fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     let re = Regex::new(
-        r"(?i)tmt|itraq|silac|dimethyl|\b18o\b|\b15n\b|\b13c\b|heavy|isotop|label|\btag|plex\b|reporter|\bicat\b|\bicpl\b|metabolic|spike",
+        r"(?i)tmt|itraq|silac|dimethyl|\b18o\b|\bh2\s*18o|\b15n\b|\b13c\b|\bicat\b|\bicpl\b|neucode|\blys-?[468]\b|\barg-?(?:6|10)\b|heavy (?:lysine|arginine|amino|isotope|label)|\blabel(?:l)?ed with|isobaric|reporter ion|tandem mass tag|isotop\w*[\s-]+(?:label|coded|tag)|metabolic(?:ally)? label|\bdeuterat",
     )
     .unwrap();
     let text = format!(
@@ -845,7 +856,31 @@ fn no_labeling_words(facts: &ProjectFacts, files: &[String]) -> bool {
         facts.data_protocol,
         facts.quantification_methods.join(" ")
     );
-    !re.is_match(&text) && !files.iter().any(|f| re.is_match(f))
+    !re.is_match(&text) && !files.iter().any(|f| re.is_match(&f.replace('_', " ")))
+}
+
+/// Data-dependent acquisition when the protocol names no acquisition method
+/// and no data-independent or targeted word occurs in the project record or
+/// the data file names. On the manually curated SDRFs of
+/// sdrf-annotated-datasets this is the curated method in 0.958 of the
+/// projects (2309/2411, even accessions) and 0.962 (2413/2508, odd).
+fn dda_by_absence(facts: &ProjectFacts, files: &[String]) -> Option<(&'static str, String)> {
+    let re = Regex::new(
+        r"(?i)data[- ]independent|\bdia\b|\bswath\b|dia-?pasef|\bprm\b|parallel reaction|\bsrm\b|\bmrm\b|selected reaction|multiple reaction|targeted|\bmse\b|\bhdmse\b|all[- ]ion|\baif\b|\bwide[- ]?window|\bmsx\b",
+    )
+    .unwrap();
+    let text = format!(
+        "{} {} {} {}",
+        facts.title, facts.description, facts.sample_protocol, facts.data_protocol
+    );
+    let named = re.is_match(&text) || files.iter().any(|f| re.is_match(&f.replace('_', " ")));
+    (!named).then(|| {
+        (
+            "NT=data-dependent acquisition;AC=PRIDE:0000627",
+            "no data-independent or targeted word in the project record or data file names"
+                .to_string(),
+        )
+    })
 }
 
 fn mentions_technical_replicates(facts: &ProjectFacts) -> bool {
@@ -1028,7 +1063,8 @@ pub(crate) fn project_to_templates(
         .unwrap_or_default();
     let series = fraction_series(&files, fractionated);
     let wells = well_fractions(&files, fractionated);
-    let label_free_by_absence = no_labeling_words(facts, &files);
+    let label_free_by_absence = no_label_reagent(facts, &files);
+    let acquisition = acquisition.or_else(|| dda_by_absence(facts, &files));
     // One PRIDE instrument: it applies to every run. On the corpus this is
     // the curated instrument or a model of the same family in 0.78 of the
     // projects; several instruments give no value.
@@ -1257,7 +1293,8 @@ pub(crate) fn project_to_templates(
                     if label_free_by_absence {
                         set(
                             "NT=label free sample;AC=MS:1002038".into(),
-                            "no labeling word in the project record or data file names".into(),
+                            "no labeling reagent word in the project record or data file names"
+                                .into(),
                         );
                     }
                 }
@@ -1772,14 +1809,33 @@ mod tests {
             ..Default::default()
         };
         assert!(mentions_fractionation(&hph));
-        let files = vec!["WT_1.raw".to_string()];
-        assert!(no_labeling_words(&sub, &files));
-        let mods = ProjectFacts {
-            title: "Histone modifications during mitosis".into(),
+        // Clean-up tips and quantities are not fractionation.
+        let tips = ProjectFacts {
+            sample_protocol: "peptides were cleaned with ZipTip-SCX in 50% volume fractions".into(),
             ..Default::default()
         };
-        assert!(no_labeling_words(&mods, &files));
-        assert!(!no_labeling_words(&hph, &["WT_TMT10_1.raw".to_string()]));
+        assert!(!mentions_fractionation(&tips));
+        let files = vec!["WT_1.raw".to_string()];
+        assert!(no_label_reagent(&sub, &files));
+        let mods = ProjectFacts {
+            title: "Histone modifications during mitosis".into(),
+            description: "Label-free and multiplexed analysis of heavy chains".into(),
+            ..Default::default()
+        };
+        assert!(no_label_reagent(&mods, &files));
+        assert!(!no_label_reagent(&hph, &["WT_TMT10_1.raw".to_string()]));
+        let silac = ProjectFacts {
+            sample_protocol: "cells were grown with heavy lysine (Lys8)".into(),
+            ..Default::default()
+        };
+        assert!(!no_label_reagent(&silac, &files));
+        assert!(dda_by_absence(&mods, &files).is_some());
+        assert!(dda_by_absence(&mods, &["WT_DIA_1.raw".to_string()]).is_none());
+        let prm = ProjectFacts {
+            data_protocol: "targeted PRM assays".into(),
+            ..Default::default()
+        };
+        assert!(dda_by_absence(&prm, &files).is_none());
         assert_eq!(
             instrument_term("Q Exactive|MS:1001911").as_deref(),
             Some("NT=Q Exactive;AC=MS:1001911")
