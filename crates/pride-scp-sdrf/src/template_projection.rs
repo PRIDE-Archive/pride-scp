@@ -842,8 +842,8 @@ fn mentions_fractionation(facts: &ProjectFacts) -> bool {
 
 /// True when no labeling reagent word occurs in the project record or the
 /// data file names. On the manually curated SDRFs of sdrf-annotated-datasets,
-/// the curated label is then label free in 0.994 of the projects (4580/4606,
-/// even accessions) and 0.996 (4660/4680, odd). Most other projects have
+/// the curated label is then label free in 0.994 of the projects (4576/4602,
+/// even accessions) and 0.996 (4656/4676, odd). Most other projects have
 /// `isotope labeling`. Words such as `label`, `heavy` or `plex` alone do not
 /// name a reagent (`label-free`, `multiplexed`). Isotope-coded crosslinkers
 /// (`isotope labelled DSS`, `BS3-d4`) do not label the samples. In file names,
@@ -854,8 +854,12 @@ fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     const REAGENTS: &str = r"tmt|itraq|silac|dimethyl|\bh2\s*18o|\bicat\b|\bicpl\b|neucode|\blys-?[468]\b|\barg-?(?:6|10)\b|heavy[\s-]+(?:lysine|arginine|amino|isotope|label)|\blabel(?:l)?ed with|isobaric|reporter ion|tandem mass tag|isotop\w*[\s-]+(?:label|coded|tag)|metabolic(?:ally)? label|\bdeuterat";
     let re = Regex::new(&format!("(?i){ISOTOPES}|{REAGENTS}")).unwrap();
     let file_re = Regex::new(&format!("(?i){REAGENTS}")).unwrap();
+    // Isotope words attached to a crosslinker name ("isotope labelled
+    // di-succinimidyl suberate", "deuterated crosslinker", "DSS-d12") do
+    // not label the samples. Other words between them ("isotope labeled
+    // lysine and crosslinked") keep the label evidence.
     let crosslinker = Regex::new(
-        r"(?i)(?:isotop\w*[\s-]+(?:label\w*|coded|tag\w*)|deuterat\w*|heavy[\s-]+isotope\w*)[^.;]{0,60}?(?:cross-?link\w*|\bdss\b|\bbs3\b|\bbs\(3\)|dsso|dsbu|\bdsg\b|\bbs2g\b|suberate|succinimidyl)|\b(?:dss|bs3|bs2g|dsg)[\s-]*d\d+\b",
+        r"(?i)(?:isotop\w*[\s-]+(?:label\w*|coded|tag\w*)|deuterat\w*|heavy[\s-]+isotope\w*)[\s-]+\(?[\w-]*(?:suberate|succ\w*imid\w*|cross-?link\w*|dss|bs3|bs\(3\)|dsso|dsbu|dsg|bs2g)|\b(?:dss|bs3|bs2g|dsg)[\s-]*d\d+\b",
     )
     .unwrap();
     let text = format!(
@@ -1873,6 +1877,12 @@ mod tests {
             ..Default::default()
         };
         assert!(no_label_reagent(&crosslink, &files));
+        let labeled_lysine = ProjectFacts {
+            sample_protocol:
+                "cells were grown with isotope labeled lysine and crosslinked with DSS".into(),
+            ..Default::default()
+        };
+        assert!(!no_label_reagent(&labeled_lysine, &files));
         // An isotope symbol in a file name is a sample name; in the text it
         // names a label.
         assert!(no_label_reagent(&mods, &["13C_G1_01.raw".to_string()]));
