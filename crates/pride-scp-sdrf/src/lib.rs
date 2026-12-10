@@ -10609,6 +10609,30 @@ fn serialized_cleavage_agent_value(value: &str) -> String {
         .unwrap_or_else(|| value.trim().to_string())
 }
 
+/// The value of one cleavage agent cell of a generated row. Template mode
+/// puts trypsin first (`primary_cleavage_first`); the single-cell column set
+/// keeps its output.
+fn generated_cleavage_cell(value: &str, evidence: &DatasetEvidence) -> String {
+    if !evidence.template_context.uses_template_columns() {
+        return serialized_cleavage_agent_value(value);
+    }
+    primary_cleavage_first(serialized_cleavage_agent_values(value))
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| value.trim().to_string())
+}
+
+/// Trypsin first, for a template-mode cell that has space for one enzyme.
+/// On the manually curated SDRFs of sdrf-annotated-datasets whose sample
+/// protocol names Lys-C and trypsin, the curated enzymes are trypsin only in
+/// 0.67 of the projects, both in 0.29 and Lys-C only in 0.02 (even
+/// accessions; odd: 0.66,
+/// 0.31, 0.03).
+fn primary_cleavage_first(mut values: Vec<String>) -> Vec<String> {
+    values.sort_by_key(|v| !v.contains("MS:1001251"));
+    values
+}
+
 fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
     let v = value.trim();
     if cleavage_value_is_likely_lysis_reagent(v) {
@@ -11142,10 +11166,16 @@ fn enrich_existing_sdrf_rows(
                 .or_else(|| concrete_proposal_value(&proposal.cleavage_agent_details))
                 .or_else(|| evidence_no_enzymatic_cleavage.then(|| "not applicable".to_string()))
         };
-        let cleavage_values = cleavage_source
+        let mut cleavage_values = cleavage_source
             .as_deref()
             .map(serialized_cleavage_agent_values)
             .unwrap_or_default();
+        // Template mode only: the single-cell column set keeps its output.
+        if evidence.template_context.uses_template_columns()
+            && cleavage_columns.len() < cleavage_values.len()
+        {
+            cleavage_values = primary_cleavage_first(cleavage_values);
+        }
         if !cleavage_values.is_empty() {
             if cleavage_values.len() == 1 {
                 // Deposited SDRFs occasionally contain duplicate cleavage columns even
@@ -11638,10 +11668,10 @@ fn draft_rows_from_explicit_mappings(
         set(
             &mut row,
             "comment[cleavage agent details]",
-            serialized_cleavage_agent_value(&reserved_or(
-                &proposal.cleavage_agent_details,
-                "not available",
-            )),
+            generated_cleavage_cell(
+                &reserved_or(&proposal.cleavage_agent_details, "not available"),
+                evidence,
+            ),
         );
         let fraction_value = if mapping.fraction_identifier.trim().is_empty() {
             proposal.fraction_identifier.trim()
@@ -12006,10 +12036,10 @@ fn draft_rows_with_explicit_mappings(
         set(
             &mut row,
             "comment[cleavage agent details]",
-            serialized_cleavage_agent_value(&reserved_or(
-                &proposal.cleavage_agent_details,
-                "not available",
-            )),
+            generated_cleavage_cell(
+                &reserved_or(&proposal.cleavage_agent_details, "not available"),
+                evidence,
+            ),
         );
         let fraction_value = proposal.fraction_identifier.trim();
         let fraction_identifier =
@@ -17252,6 +17282,36 @@ mod tests {
             cleavage,
             vec!["NT=Lys-C;AC=MS:1001309", "NT=Trypsin;AC=MS:1001251"]
         );
+
+        // One cleavage column in template mode: trypsin, the enzyme that most
+        // curated files keep when the protocol names Lys-C and trypsin.
+        let mut evidence = evidence;
+        evidence.template_context = TemplateContext {
+            mode: "auto".into(),
+            templates: vec!["ms-proteomics".into()],
+            ..Default::default()
+        };
+        let (headers, rows, _) = enrich_existing_sdrf_rows(
+            &proposal,
+            &evidence,
+            vec![
+                "source name".into(),
+                "comment[data file]".into(),
+                "comment[cleavage agent details]".into(),
+            ],
+            vec![vec![
+                "sample_1".into(),
+                "sample_1.raw".into(),
+                "not available".into(),
+            ]],
+            false,
+        )
+        .unwrap();
+        let j = headers
+            .iter()
+            .position(|h| h == "comment[cleavage agent details]")
+            .unwrap();
+        assert_eq!(rows[0][j], "NT=Trypsin;AC=MS:1001251");
     }
 
     #[test]
@@ -20136,6 +20196,96 @@ mod v18_generalization_tests {
         assert!(issues
             .iter()
             .any(|i| i.message.contains("depositor table pride_annotation.xlsx")));
+    }
+
+    #[test]
+    fn template_projection_adds_optional_columns_from_sources() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.template_context = TemplateContext {
+            mode: "auto".into(),
+            templates: vec!["ms-proteomics".into(), "metaproteomics".into()],
+            facts: crate::template_projection::ProjectFacts {
+                title: "Gut metaproteome: a (pilot) study".into(),
+                sample_protocol: "Proteins were reduced with 10 mM DTT and alkylated with \
+                                  iodoacetamide. Peptides were separated by high pH reversed-phase \
+                                  fractionation."
+                    .into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let headers = [
+            "source name",
+            "characteristics[organism]",
+            "comment[data file]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let rows = vec![["s1", "gut metagenome", "a_F1.raw"]
+            .map(String::from)
+            .to_vec()];
+        let (out_headers, out_rows, _) =
+            crate::template_projection::project_to_templates(&headers, &rows, &evidence);
+        let value = |name: &str| {
+            out_headers
+                .iter()
+                .position(|h| h == name)
+                .map(|j| out_rows[0][j].clone())
+        };
+        assert_eq!(
+            value("comment[reduction reagent]").as_deref(),
+            Some("NT=Dithiothreitol (DTT);AC=PRIDE:0000608")
+        );
+        assert_eq!(
+            value("comment[alkylation reagent]").as_deref(),
+            Some("NT=Iodoacetamide (IAA);AC=PRIDE:0000599")
+        );
+        assert_eq!(
+            value("comment[fractionation method]").as_deref(),
+            Some("NT=High-pH reversed-phase chromatography (hpHRP);AC=PRIDE:0000564")
+        );
+        assert_eq!(
+            value("characteristics[project name]").as_deref(),
+            Some("Gut_metaproteome_a_pilot_study")
+        );
+        // No row has a cell line: the optional material type column is not added.
+        assert_eq!(value("characteristics[material type]"), None);
+    }
+
+    #[test]
+    fn source_fills_keep_not_applicable() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.template_context = TemplateContext {
+            mode: "auto".into(),
+            templates: vec!["ms-proteomics".into()],
+            facts: crate::template_projection::ProjectFacts {
+                sample_protocol: "Peptides were fractionated by SCX.".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let headers = [
+            "source name",
+            "comment[fractionation method]",
+            "comment[data file]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let rows = vec![
+            ["s1", "not applicable", "a.raw"].map(String::from).to_vec(),
+            ["s2", "not available", "b.raw"].map(String::from).to_vec(),
+        ];
+        let (h, out, _) =
+            crate::template_projection::project_to_templates(&headers, &rows, &evidence);
+        let j = h
+            .iter()
+            .position(|c| c == "comment[fractionation method]")
+            .unwrap();
+        assert_eq!(out[0][j], "not applicable");
+        assert_eq!(
+            out[1][j],
+            "NT=Strong cation-exchange chromatography (SCX);AC=PRIDE:0000561"
+        );
     }
 
     #[test]
