@@ -845,7 +845,7 @@ fn mentions_fractionation(facts: &ProjectFacts) -> bool {
 /// name a reagent (`label-free`, `multiplexed`).
 fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     let re = Regex::new(
-        r"(?i)tmt|itraq|silac|dimethyl|\b18o\b|\bh2\s*18o|\b15n\b|\b13c\b|\bicat\b|\bicpl\b|neucode|\blys-?[468]\b|\barg-?(?:6|10)\b|heavy (?:lysine|arginine|amino|isotope|label)|\blabel(?:l)?ed with|isobaric|reporter ion|tandem mass tag|isotop\w*[\s-]+(?:label|coded|tag)|metabolic(?:ally)? label|\bdeuterat",
+        r"(?i)tmt|itraq|silac|dimethyl|\b18o\b|\bh2\s*18o|\b15n\b|\b13c\b|\bicat\b|\bicpl\b|neucode|\blys-?[468]\b|\barg-?(?:6|10)\b|heavy[\s-]+(?:lysine|arginine|amino|isotope|label)|\blabel(?:l)?ed with|isobaric|reporter ion|tandem mass tag|isotop\w*[\s-]+(?:label|coded|tag)|metabolic(?:ally)? label|\bdeuterat",
     )
     .unwrap();
     let text = format!(
@@ -1064,7 +1064,12 @@ pub(crate) fn project_to_templates(
     let series = fraction_series(&files, fractionated);
     let wells = well_fractions(&files, fractionated);
     let label_free_by_absence = no_label_reagent(facts, &files);
-    let acquisition = acquisition.or_else(|| dda_by_absence(facts, &files));
+    // The DDA default does not apply when detection declared the DIA template
+    // (its evidence can be a project keyword that `dda_by_absence` does not
+    // read).
+    let declares_dia = ctx.templates.iter().any(|t| t == "dia-acquisition");
+    let acquisition =
+        acquisition.or_else(|| dda_by_absence(facts, &files).filter(|_| !declares_dia));
     // One PRIDE instrument: it applies to every run. On the corpus this is
     // the curated instrument or a model of the same family in 0.78 of the
     // projects; several instruments give no value.
@@ -1829,6 +1834,11 @@ mod tests {
             ..Default::default()
         };
         assert!(!no_label_reagent(&silac, &files));
+        let hyphen = ProjectFacts {
+            sample_protocol: "cells were grown with heavy-lysine and heavy-arginine".into(),
+            ..Default::default()
+        };
+        assert!(!no_label_reagent(&hyphen, &files));
         assert!(dda_by_absence(&mods, &files).is_some());
         assert!(dda_by_absence(&mods, &["WT_DIA_1.raw".to_string()]).is_none());
         let prm = ProjectFacts {
