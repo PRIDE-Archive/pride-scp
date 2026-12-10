@@ -242,10 +242,32 @@ pub fn detect_templates(input: &TemplateDetectionInput) -> TemplateDetection {
     }
 
     // Single-cell has high recall on purpose: a single-cell dataset sent to the
-    // bulk column set loses its single-cell columns.
+    // bulk column set loses its single-cell columns. Cell culture and tissue
+    // dissociation phrases ("single cell suspension", "single cells were
+    // grown", "single cell clones") do not name a single-cell experiment,
+    // unless the same sentence names per-cell handling ("individually",
+    // "separate wells", "each cell").
+    let culture = re(
+        r"single[- ]cells?[\s-]+(?:suspensions?|were (?:grown|cultured|seeded|plated|expanded|embedded|resuspended|obtained|generated)|derived|clones?|colon(?:y|ies)|cloning)|(?:into|to obtain|to generate|to produce|yield(?:ing)?) (?:a )?single[- ]cells?(?: suspension)?\b",
+    );
+    let per_cell = re(
+        r"individual|separate|each cell|per well|one cell|isolated single|single[- ]cell proteom",
+    );
+    let sentence_end = re(r"[.;]\s+");
+    let all_sc = sentence_end
+        .split(&all)
+        .map(|s| {
+            if per_cell.is_match(s) {
+                s.into()
+            } else {
+                culture.replace_all(s, " ")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     if let Some(m) = found(
         r"single-cell|single cell|sc proteomics|single muscle fiber|single fiber|single blastomere|single oocyte|laser capture microdissection|laser microdissection|tims tof scp",
-        &all,
+        &all_sc,
     )
     .or_else(|| found(r"single-cell|single_cell|singlecell", &files))
     {
@@ -395,6 +417,24 @@ mod tests {
             vec!["ms-proteomics", "human", "single-cell", "cell-lines"]
         );
         assert!(templates::registry().selection_problems(&t).is_empty());
+    }
+
+    #[test]
+    fn culture_phrases_are_not_single_cell() {
+        let mouse = |text: &str| json!({"organisms":[{"name":"Mus musculus (mouse)"}],"sampleProcessingProtocol": text});
+        for text in [
+            "Tissue was dissociated and single cells were grown as 3D models.",
+            "Tumors were minced to obtain a single cell suspension.",
+            "Single cell clones were expanded.",
+        ] {
+            assert!(!detect(mouse(text), &[]).contains(&"single-cell".to_string()));
+        }
+        let sorted = mouse("Single cells were sorted into 384-well plates.");
+        assert!(detect(sorted, &[]).contains(&"single-cell".to_string()));
+        let separate = mouse(
+            "Single cells were plated individually into separate wells. Each cell was digested and analyzed separately.",
+        );
+        assert!(detect(separate, &["sample_01.raw"]).contains(&"single-cell".to_string()));
     }
 
     #[test]
