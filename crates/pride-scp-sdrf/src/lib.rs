@@ -780,6 +780,7 @@ fn build_template_context(
     project: &Value,
     files: &Value,
     abstracts: &str,
+    referenced_protocol: &str,
 ) -> TemplateContext {
     let (mode, explicit) = template_projection::parse_template_mode(mode);
     if mode == template_projection::TEMPLATE_MODE_SINGLE_CELL {
@@ -787,6 +788,7 @@ fn build_template_context(
     }
     let mut facts = template_projection::project_facts(project);
     facts.abstracts = abstracts.to_string();
+    facts.referenced_protocol = referenced_protocol.to_string();
     if mode != template_projection::TEMPLATE_MODE_AUTO {
         return TemplateContext {
             mode,
@@ -2528,6 +2530,7 @@ const DEPOSITOR_ROW_FIELDS: &[&str] = &[
     "cell_line",
     "cellosaurus_accession",
     "fraction_identifier",
+    "maxquant_no_fraction",
     "search_cleavage_agent",
     "search_modifications",
 ];
@@ -2679,9 +2682,11 @@ fn attribute_resolved_files_to_depositor_series(
     out
 }
 
-/// Publication abstracts in `<annotations>/<PXD>/*.abstract.evidence.txt`
-/// (written by `tools/fetch_depositor_sources.py`), joined.
-fn publication_abstracts(root: &Path, accession: &str) -> Result<String> {
+/// Text of `<annotations>/<PXD>/*<suffix>` files (written by
+/// `tools/fetch_depositor_sources.py`), joined: publication abstracts
+/// (`.abstract.evidence.txt`) and the protocols of a referenced project
+/// (`.referenced_protocol.txt`).
+fn annotation_text(root: &Path, accession: &str, suffix: &str) -> Result<String> {
     let dir = root.join(accession);
     if !dir.is_dir() {
         return Ok(String::new());
@@ -2691,7 +2696,7 @@ fn publication_abstracts(root: &Path, accession: &str) -> Result<String> {
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".abstract.evidence.txt"))
+                .is_some_and(|n| n.ends_with(suffix))
         })
         .collect::<Vec<_>>();
     paths.sort();
@@ -5819,7 +5824,8 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         &opts.template_mode,
         &project,
         &files,
-        &publication_abstracts(&opts.annotations_dir, accession)?,
+        &annotation_text(&opts.annotations_dir, accession, ".abstract.evidence.txt")?,
+        &annotation_text(&opts.annotations_dir, accession, ".referenced_protocol.txt")?,
     );
 
     Ok(DatasetEvidence {

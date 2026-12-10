@@ -27,6 +27,7 @@ ARCHIVE = load("list_archive_members")
 ROWS = load("extract_depositor_row_metadata")
 RAW_HEADER = load("raw_header_instruments")
 SEARCH = load("fetch_search_parameters")
+DEPOSITOR = load("fetch_depositor_sources")
 
 
 class RawHeaderInstrumentTest(unittest.TestCase):
@@ -474,6 +475,29 @@ class SearchParametersTest(unittest.TestCase):
         summary = "Raw file\tEnzyme\tEnzyme mode\na\tTrypsin/P;LysC\tSpecific\nb\t\tSpecific\nTotal\t\t\n"
         self.assertEqual(SEARCH.parse_summary_enzymes(summary), {"a": trypsin, "b": None})
         self.assertEqual(SEARCH.parse_summary_enzymes("Raw file\tMS/MS\na\t9\n"), {})
+        # summary.txt without a Fraction column: MaxQuant ran without fractions.
+        design = "Raw file\tExperiment\tEnzyme\na\tliver_1\tTrypsin\nb\t\tTrypsin\nliver_1\t\t\nTotal\t\t\n"
+        self.assertEqual(SEARCH.parse_summary_unfractionated(design), {"a"})
+        self.assertEqual(SEARCH.parse_summary_unfractionated("Raw file\tExperiment\tFraction\na\tx\t1\n"), set())
+        self.assertEqual(SEARCH.parse_summary_unfractionated("Raw file\tEnzyme\na\tTrypsin\n"), set())
+
+    def test_referenced_project_is_the_one_other_accession(self):
+        one = {"sampleProcessingProtocol": "Processed as in the project with the ID PXD051640."}
+        self.assertEqual(DEPOSITOR.referenced_accession("PXD063623", one), "PXD051640")
+        one["dataProcessingProtocol"] = "Search as described in the project PXD025097."
+        self.assertEqual(DEPOSITOR.referenced_accession("PXD063623", one), "PXD051640")
+        two = {"sampleProcessingProtocol": "Reanalysis of PXD000001 and PXD000002 (this project: PXD063623)."}
+        self.assertIsNone(DEPOSITOR.referenced_accession("PXD063623", two))
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = Path(tmp) / "snapshot"
+            (snapshot / "projects").mkdir(parents=True)
+            (snapshot / "projects" / "PXD051640.json").write_text(
+                json.dumps({"sampleProcessingProtocol": "Trypsin digestion.", "dataProcessingProtocol": "DDA."})
+            )
+            acc_dir = Path(tmp) / "PXD063623"
+            self.assertEqual(DEPOSITOR.write_referenced_protocol("PXD063623", one, snapshot, acc_dir), "PXD051640:ok")
+            text = (acc_dir / "PXD063623.referenced_protocol.txt").read_text()
+        self.assertIn("Sample processing protocol: Trypsin digestion.", text)
 
     def test_cleavage_agent_from_mzidentml(self):
         head = """<MzIdentML><AnalysisProtocolCollection><SpectrumIdentificationProtocol>
@@ -485,12 +509,19 @@ class SearchParametersTest(unittest.TestCase):
         self.assertEqual(SEARCH.parse_mzid(head), ("NT=Trypsin;AC=MS:1001251", ["run_01", "run_02"]))
         no_enzyme = head.replace('accession="MS:1001313" name="Trypsin/P"', 'accession="MS:1001091" name="NoEnzyme"')
         self.assertEqual(SEARCH.parse_mzid(no_enzyme)[0], SEARCH.UNSPECIFIC)
-        # An enzyme without a PSI-MS term: no value.
-        self.assertIsNone(SEARCH.parse_mzid(head.replace("<cvParam", "<userParam"))[0])
+        # An enzyme without a PSI-MS term: no value, but the spectra stay.
+        self.assertEqual(SEARCH.parse_mzid(head.replace("<cvParam", "<userParam")), (None, ["run_01", "run_02"]))
+        # Namespace prefixes on the protocol tags.
+        prefixed = head.replace("<", "<mzid:").replace("<mzid:/", "</mzid:")
+        self.assertEqual(SEARCH.parse_mzid(prefixed)[0], "NT=Trypsin;AC=MS:1001251")
         # Read by range up to the end of Inputs, also from a gz file.
         payload = gzip.compress((head + "<AnalysisData>" + "x" * 5000).encode())
         url = ArchiveMemberListingTest.serve(self, payload)
         self.assertIn(b"</Inputs>", SEARCH.read_mzid_head(url, len(payload), True, 1 << 20))
+        # A chunk that inflates to more than 1 MB is read to its end.
+        padded = gzip.compress(("<!--" + "x" * (3 << 20) + "-->" + head).encode())
+        url = ArchiveMemberListingTest.serve(self, padded)
+        self.assertIn(b"</Inputs>", SEARCH.read_mzid_head(url, len(padded), True, 1 << 20))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             files = root / "files.json"
@@ -513,6 +544,42 @@ class SearchParametersTest(unittest.TestCase):
             ],
         )
         self.assertEqual(result["cleavage_values"], 3)
+
+    def test_project_enzyme_fills_only_files_that_no_search_names(self):
+        mzid = """<MzIdentML><AnalysisProtocolCollection><Enzymes><Enzyme id="e"><EnzymeName>
+<cvParam accession="MS:1001251" name="Trypsin"/></EnzymeName></Enzyme></Enzymes>
+</AnalysisProtocolCollection><Inputs><SpectraData location="{}.mgf"/></Inputs>"""
+        mqpar = """<MaxQuantParams><filePaths><string>D:\\c.raw</string></filePaths>
+<paramGroupIndices><int>0</int></paramGroupIndices>
+<parameterGroups><parameterGroup></parameterGroup></parameterGroups></MaxQuantParams>"""
+        sources = {
+            "search_a.mzid": mzid.format("a"),
+            # b: the enzyme has no PSI-MS term.
+            "search_b.mzid": mzid.format("b").replace("<cvParam", "<userParam"),
+            # c: mqpar.xml has no enzyme, the mzIdentML file has trypsin.
+            "search_c.mzid": mzid.format("c"),
+            "search_mqpar.xml": mqpar,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text(json.dumps([{"fileName": f"{x}.raw"} for x in "abcd"]))
+            src = root / "PXD000001" / "sources"
+            src.mkdir(parents=True)
+            for name, text in sources.items():
+                (src / name).write_text(text)
+            (src / "search_manifest.tsv").write_text(
+                "url\tmember\tfile\tstatus\n" + "".join(f"u\t\t{n}\tok\n" for n in sources)
+            )
+            SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            out = root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv"
+            rows = list(csv.DictReader(out.read_text().splitlines(), delimiter="\t"))
+        # b is named by a search file without a readable enzyme: no value.
+        # d is named by no search file: the project enzyme.
+        self.assertEqual(
+            [(r["data_file"], r["source_file"]) for r in rows if r["field"] == "search_cleavage_agent"],
+            [("a.raw", "search_a.mzid"), ("c.raw", "search_c.mzid"), ("d.raw", "all search files of the project")],
+        )
 
     def test_rows_only_for_inventory_files_with_one_set(self):
         with tempfile.TemporaryDirectory() as tmp:

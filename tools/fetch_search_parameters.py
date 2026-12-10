@@ -73,6 +73,7 @@ DATA_EXT = re.compile(r"(?i)\.(raw|wiff2?|d|mzml|mzxml)$")
 FIELD = "search_modifications"
 FRACTION_FIELD = "fraction_identifier"
 ENZYME_FIELD = "search_cleavage_agent"
+NO_FRACTION_FIELD = "maxquant_no_fraction"
 # MaxQuant enzyme names -> PSI-MS cleavage agent terms (MS:1001045 children).
 # ``Trypsin/P`` and ``LysC/P`` (no proline rule) give the base enzyme: the
 # curated SDRFs name the enzyme of the sample preparation, and the search
@@ -288,39 +289,65 @@ def parse_summary_enzymes(text: str) -> dict[str, str | None]:
     return out
 
 
+def parse_summary_unfractionated(text: str) -> set[str]:
+    """Raw files (lowercase) that MaxQuant searched without fractions.
+
+    summary.txt has a ``Fraction`` column only when the experimental design
+    has fractions. A raw file with an experiment name in a summary.txt
+    without this column is one unfractionated sample in MaxQuant. The agent
+    uses ``1`` for these files only when the file name and the protocol give
+    no fraction number. On the manually curated SDRFs of
+    sdrf-annotated-datasets (240 sampled projects per split, files without a
+    fraction token), the curated fraction is ``1`` in 0.971 of these files
+    (1563 files, even accessions) and 0.961 (1494, odd). Without an
+    ``Experiment`` column the precision is 0.63 (even): not used.
+    """
+    reader = csv.DictReader(io.StringIO(text), delimiter="\t")
+    fields = set(reader.fieldnames or [])
+    if not {"Raw file", "Experiment"} <= fields or "Fraction" in fields:
+        return set()
+    return {
+        raw.lower()
+        for row in reader
+        if (raw := (row.get("Raw file") or "").strip())
+        and raw.lower() != "total"
+        and (row.get("Experiment") or "").strip()
+    }
+
+
 def parse_mzid(text: str) -> tuple[str | None, list[str]]:
     """Cleavage agent of the search and the stems of the input spectra files,
     from the first part of an mzIdentML file.
 
     The enzyme is the PSI-MS term of ``EnzymeName``. ``semiSpecific`` does not
     change the term. Two or more enzymes follow ``enzyme_value``. An enzyme
-    without a PSI-MS term gives no value.
+    without a PSI-MS term gives no value (the spectra files are still
+    returned, so that the project-wide value does not fill them).
     """
-    end = text.find("</AnalysisProtocolCollection>")
-    protocol = text[:end] if end >= 0 else ""
-    terms = []
+    end = re.search(r"</(?:\w+:)?AnalysisProtocolCollection>", text)
+    protocol = text[: end.start()] if end else ""
+    terms: list[str | None] = []
     for enzyme in re.findall(r"(?s)<(?:\w+:)?Enzyme\b.*?</(?:\w+:)?Enzyme>", protocol):
         params = [
             (re.search(r'accession="(MS:\d+)"', tag), re.search(r'name="([^"]+)"', tag))
             for tag in re.findall(r"<(?:\w+:)?cvParam\b[^>]*>", enzyme)
         ]
         names = [(a.group(1), n.group(1)) for a, n in params if a and n]
-        if not names:
-            return None, []
-        accession, name = names[0]
-        term = sample_enzyme(f"NT={name};AC={accession}")
+        term = sample_enzyme(f"NT={names[0][1]};AC={names[0][0]}") if names else None
         if term not in terms:
             terms.append(term)
-    if "<NoEnzyme" in protocol or re.search(r'accession="MS:1001091"', protocol):
+    if re.search(r"<(?:\w+:)?NoEnzyme\b", protocol) or re.search(r'accession="MS:1001091"', protocol):
         terms = [UNSPECIFIC]
     spectra = [
         DATA_EXT.sub("", re.split(r"[\\/]", loc)[-1]).lower()
         for loc in re.findall(r'<(?:\w+:)?SpectraData\b[^>]*location="([^"]+)"', text)
     ]
     spectra = [re.sub(r"(?i)\.(mgf|mzml|mzxml|ms2|apl)$", "", s) for s in spectra]
+    if None in terms:
+        return None, spectra
     if len(terms) == 1:
         return terms[0], spectra
-    trypsin = next((t for t in terms if t.startswith("NT=Trypsin")), None)
+    trypsin = next((t for t in terms if t and t.startswith("NT=Trypsin")), None)
     return trypsin, spectra
 
 
@@ -453,7 +480,9 @@ def read_member(url: str, method: int, csize: int, offset: int, limit: int) -> b
 def read_mzid_head(url: str, size: int, gz: bool, limit: int) -> bytes:
     """The first part of an mzIdentML file, up to the end of ``Inputs``
     (after the search protocol), in 1 MB range requests. ``limit`` is the
-    largest number of file bytes to read."""
+    largest number of file bytes to read. A gz stream that inflates to more
+    than 4 x ``limit`` before ``Inputs`` raises ``ValueError`` (recorded as
+    an error, not as a truncated head)."""
     inflater = zlib.decompressobj(16 + zlib.MAX_WBITS) if gz else None
     out, offset, end = b"", 0, min(size or limit, limit)
     while offset < end:
@@ -461,7 +490,13 @@ def read_mzid_head(url: str, size: int, gz: bool, limit: int) -> bytes:
         if not chunk:
             break
         offset += len(chunk)
-        out += inflater.decompress(chunk, 64 << 20) if inflater else chunk
+        if inflater is None:
+            out += chunk
+        while inflater is not None and chunk:
+            out += inflater.decompress(chunk, 1 << 20)
+            chunk = inflater.unconsumed_tail
+            if len(out) > 4 * limit:
+                raise ValueError(f"mzIdentML head inflates to more than {4 * limit} bytes")
         if b"</Inputs>" in out or b":Inputs>" in out or (inflater and inflater.eof):
             break
     return out
@@ -556,16 +591,24 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     # Per source kind (0: mqpar.xml, 1: summary.txt): data file -> {value: source}.
     by_kind: list[dict[str, dict[str, str]]] = [{}, {}]
     fractions: dict[str, dict[str, str]] = {}
+    # Data files that MaxQuant searched without fractions (summary.txt).
+    unfractionated: dict[str, dict[str, str]] = {}
     all_sets: set[str | None] = set()
     # Cleavage agents per source kind (0: mqpar.xml, 1: summary.txt, 2: mzIdentML).
     enzymes_by_kind: list[dict[str, dict[str, str]]] = [{}, {}, {}]
     all_enzymes: set[str | None] = set()
+    # Data files that a search file names, with or without a readable enzyme.
+    searched: set[str] = set()
 
     def add_enzymes(kind: int, per_file: dict[str, str | None], source: str) -> None:
         all_enzymes.update(per_file.values())
         for stem, value in per_file.items():
             for data_file in by_stem.get(stem, []):
-                enzymes_by_kind[kind].setdefault(data_file, {})[value or ""] = source
+                searched.add(data_file)
+                # A source without an enzyme for the file does not hide the
+                # enzyme of another source.
+                if value:
+                    enzymes_by_kind[kind].setdefault(data_file, {})[value] = source
 
     for path in manifest_sources(acc_dir / "sources"):
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -583,6 +626,9 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
         elif lower.endswith("summary.txt"):
             kind, per_file = 1, parse_summary(text, unimod)
             add_enzymes(1, parse_summary_enzymes(text), path.name)
+            for stem in parse_summary_unfractionated(text):
+                for data_file in by_stem.get(stem, []):
+                    unfractionated.setdefault(data_file, {"1": path.name})
         else:
             continue
         all_sets.update(per_file.values())
@@ -612,7 +658,8 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
         only = next(iter(named_enzymes))
         for names in by_stem.values():
             for data_file in names:
-                enzymes.setdefault(data_file, {only: "all search files of the project"})
+                if data_file not in searched:
+                    enzymes[data_file] = {only: "all search files of the project"}
     rows = []
     # The file name check comes after the conflict check: two mqpar.xml files
     # that give different fractions for one data file give no value.
@@ -621,7 +668,13 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
         for data_file, found in fractions.items()
         if len(found) == 1 and named_fraction(data_file, next(iter(found)))
     }
-    for field, per_file in ((FIELD, values), (FRACTION_FIELD, fractions), (ENZYME_FIELD, enzymes)):
+    fields = (
+        (FIELD, values),
+        (FRACTION_FIELD, fractions),
+        (ENZYME_FIELD, enzymes),
+        (NO_FRACTION_FIELD, unfractionated),
+    )
+    for field, per_file in fields:
         for data_file, found in sorted(per_file.items()):
             if len(found) != 1 or "" in found:
                 continue  # conflicting values, or a name without a Unimod term

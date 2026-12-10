@@ -138,9 +138,19 @@ sdrf-annotated-datasets. Sources:
   When all search files give one enzyme, the data files that no search file
   names get it too. Precision 0.968 even and 0.976 odd (data files of 240
   sampled projects per split).
+- MaxQuant without fractions (`tools/fetch_search_parameters.py`): a raw file
+  with an experiment name in a `summary.txt` that has an `Experiment` column
+  and no `Fraction` column gets fraction `1`, when the file name and the
+  protocol give no fraction number. Precision 0.971 even (1563 files) and
+  0.961 odd (1494 files), files without a fraction token.
 - Protocol text enzyme: when the sample and data processing protocols name
   exactly one enzyme, it is the cleavage agent of the rows without a value
-  (precision 0.986 even and odd).
+  (precision 0.986 even and odd). When the protocols name no enzyme and the
+  sample processing protocol names one other PRIDE project ("processed as in
+  the project PXD051640"), the protocols of that project give the enzyme
+  (`<PXD>.referenced_protocol.txt`, written by
+  `tools/fetch_depositor_sources.py`). Curated agreement 4/4 even, no odd
+  cases.
 - File names: fraction, biological replicate and technical replicate tokens.
   In a fractionated project, a numbered file series gives the fraction number
   and one source name for each series. A cell line in the file name is used
@@ -187,9 +197,18 @@ sdrf-annotated-datasets. Sources:
   (`HYE124`) and no single taxon, give the organism `not applicable` when PRIDE
   lists two or more organisms: the sample has no single organism. Curated
   SDRFs instead use one species, or one row for each species.
+- Organism of a strain: when PRIDE lists exactly two organisms, a binomial
+  species and a strain of that species (`Escherichia coli` and `Escherichia
+  coli K-12`), the organism is the species. Names of environmental samples
+  and metagenomes are not used. The curated value is the species or the
+  strain in 3/3 even and 4/4 odd projects. It is the species in 2/3 and 2/4.
 - Template conventions: biological replicate `1` when no source numbers the
   replicates; fraction identifier `1` when the protocol does not name
-  fractionation.
+  fractionation. Fractionation words in a sentence about the LC columns only
+  (trap column, analytical column, nano-LC), with no offline method (high pH,
+  SCX, gel, HILIC), do not name fractionation (curated fraction `1` in 852/852
+  rows even and 985/994 odd). The `human-gut` template gives the host
+  organism `Homo sapiens` (precision 0.973 even, 0.986 odd).
 
 Cells without a source stay `not available`. A value that does not match a
 value pattern of its template column (the `pattern` and `identifier`
