@@ -10,6 +10,10 @@ For each accession, this tool downloads into ``<annotations-dir>/<PXD>/``:
 * The Europe PMC abstract of each publication, as
   ``<PXD>.abstract.evidence.txt``. The SDRF agent reads ``*.evidence.txt``
   files as source text.
+* The sample and data processing protocols of the one other PRIDE project
+  that the protocols of the project name ("processed as in the project with
+  the ID PXD051640"), as ``<PXD>.referenced_protocol.txt``. Template mode
+  reads the enzyme from it when the own protocols name no enzyme.
 
 Then it runs ``extract_depositor_row_metadata.py`` on the tables and writes
 ``<PXD>.depositor.row_metadata.tsv``. The data file inventory is the PRIDE
@@ -158,6 +162,45 @@ def supplement_tables(pmcid: str, max_zip: int, max_member: int) -> tuple[list[t
     return out, "ok"
 
 
+PRIDE_PROJECT_API = "https://www.ebi.ac.uk/pride/ws/archive/v3/projects"
+
+
+def referenced_accession(accession: str, project: dict) -> str | None:
+    """The one other PRIDE accession that the sample processing protocol
+    names ("BAT samples were processed as in the project with the ID
+    PXD051640"). The data processing protocol often names a different project
+    for the search only, so it is not used. Two or more accessions usually name
+    reanalysed data: no value."""
+    text = project.get("sampleProcessingProtocol") or ""
+    found = set(re.findall(r"\b(PXD\d{6})\b", text.upper())) - {accession.upper()}
+    return found.pop() if len(found) == 1 else None
+
+
+def write_referenced_protocol(accession: str, project: dict, snapshot: Path, acc_dir: Path) -> str:
+    """Write the protocols of the referenced project as
+    ``<PXD>.referenced_protocol.txt``. The record comes from the snapshot, or
+    else from the PRIDE API. Returns a status."""
+    ref = referenced_accession(accession, project)
+    if ref is None:
+        return "none"
+    local = snapshot / "projects" / f"{ref}.json"
+    if local.is_file():
+        record = json.loads(local.read_text())
+    else:
+        body, status = download(f"{PRIDE_PROJECT_API}/{ref}", 5 << 20, timeout=60)
+        if body is None:
+            return f"{ref}:{status}"
+        record = json.loads(body)
+    acc_dir.mkdir(parents=True, exist_ok=True)
+    (acc_dir / f"{accession}.referenced_protocol.txt").write_text(
+        f"Protocols of {ref}, referenced by the protocol of {accession}.\n"
+        f"Sample processing protocol: {record.get('sampleProcessingProtocol') or ''}\n"
+        f"Data processing protocol: {record.get('dataProcessingProtocol') or ''}\n",
+        encoding="utf-8",
+    )
+    return f"{ref}:ok"
+
+
 def archive_member_names(acc_dir: Path) -> list[str]:
     names = []
     for path in sorted(acc_dir.glob("*.archive_members.tsv")):
@@ -174,8 +217,12 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
     files = json.loads(files_path.read_text())
     acc_dir = root / accession
     src_dir = acc_dir / "sources"
+    referenced = acc_dir / f"{accession}.referenced_protocol.txt"
+    reference_status = "reused" if args.reuse and referenced.exists() else write_referenced_protocol(
+        accession, project, snapshot, acc_dir
+    )
     if args.reuse and (src_dir / "manifest.tsv").exists():
-        return extract_accession(accession, files_path, acc_dir, args.max_table_mb << 20)
+        return {**extract_accession(accession, files_path, acc_dir, args.max_table_mb << 20), "referenced": reference_status}
     src_dir.mkdir(parents=True, exist_ok=True)
     manifest = []
 
@@ -212,7 +259,11 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         writer = csv.DictWriter(handle, fieldnames=["url", "file", "bytes", "status"], delimiter="\t", lineterminator="\n")
         writer.writeheader()
         writer.writerows(manifest)
-    return {**extract_accession(accession, files_path, acc_dir, args.max_table_mb << 20), "abstracts": len(abstracts)}
+    return {
+        **extract_accession(accession, files_path, acc_dir, args.max_table_mb << 20),
+        "abstracts": len(abstracts),
+        "referenced": reference_status,
+    }
 
 
 def extract_accession(accession: str, files_path: Path, acc_dir: Path, max_bytes: int) -> dict:

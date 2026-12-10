@@ -55,6 +55,10 @@ pub(crate) struct ProjectFacts {
     /// Publication abstracts from Europe PMC (annotations directory).
     #[serde(default)]
     pub abstracts: String,
+    /// Sample and data processing protocols of the one other PRIDE project
+    /// that the protocols name (annotations directory).
+    #[serde(default)]
+    pub referenced_protocol: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -134,6 +138,7 @@ pub(crate) fn project_facts(project: &Value) -> ProjectFacts {
         title: text("title"),
         description: text("projectDescription"),
         abstracts: String::new(),
+        referenced_protocol: String::new(),
     }
 }
 
@@ -182,6 +187,31 @@ fn organism_name(fact: &str) -> String {
 fn single<'a>(values: impl Iterator<Item = &'a String>) -> Option<String> {
     let set: BTreeSet<String> = values.map(|v| v.trim().to_string()).collect();
     (set.len() == 1).then(|| set.into_iter().next().unwrap())
+}
+
+/// The species when PRIDE lists a species and one strain of it
+/// (`Polynucleobacter asymbioticus` and `Polynucleobacter asymbioticus
+/// QLW-P1DMWA-1`). The strain is a member of the species, so the species is
+/// true for every sample. On the manually curated SDRFs of
+/// sdrf-annotated-datasets, the curated organism is this species or a strain
+/// of it in 3/3 projects (even accessions) and 4/4 (odd). The curated value
+/// is the species itself in 2/3 and 2/4 (the other projects give the strain).
+fn species_of_strain(names: &[String]) -> Option<String> {
+    let set: BTreeSet<&str> = names.iter().map(|n| n.trim()).collect();
+    let [a, b] = set.into_iter().collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let (species, strain) = if a.len() < b.len() { (a, b) } else { (b, a) };
+    let binomial = Regex::new(r"^[A-Z][a-z]+ [a-z]+$")
+        .unwrap()
+        .is_match(species)
+        && !Regex::new(r"(?i)environmental|sample|uncultured|unidentified|metagenome")
+            .unwrap()
+            .is_match(species);
+    let of_species = strain
+        .to_ascii_lowercase()
+        .starts_with(&format!("{} ", species.to_ascii_lowercase()));
+    (binomial && of_species).then(|| species.to_string())
 }
 
 /// One modification in SDRF key=value form.
@@ -833,11 +863,27 @@ fn mentions_fractionation(facts: &ProjectFacts) -> bool {
     )
     .unwrap();
     let t = not_sample.replace_all(&t, " ");
-    Regex::new(
+    let fraction_word = Regex::new(
         r"\bfractionat|\bfractions\b|high[- ]ph|\bscx\b|strong cation exchange|offgel|sds-page bands|gel bands|gel slices",
     )
-    .unwrap()
-    .is_match(&t)
+    .unwrap();
+    // "Peptides were fractionated using a C18 pre-column hyphenated to an
+    // analytical column": the LC separation of each run, not a sample
+    // fractionation. On the manually curated SDRFs of sdrf-annotated-datasets,
+    // projects whose fractionation words are all in such sentences have
+    // fraction 1 in 852/852 rows (even accessions) and 985/994 (odd).
+    let lc_column = Regex::new(
+        r"pre-?column|trap(?:ping)? column|analytical column|nano-?lc|nano-?flow|\brslc\b|\bhplc column|\buhplc\b",
+    )
+    .unwrap();
+    let offline = Regex::new(
+        r"high[- ]ph|\bscx\b|strong cation|offline|off-line|fractions\b|\bsec\b|size exclusion|gel|\bf\d+\b|concatenat|pooled|combined|hilic|\bsax\b|\bwax\b",
+    )
+    .unwrap();
+    Regex::new(r"(?:[.;])\s+")
+        .unwrap()
+        .split(&t)
+        .any(|s| fraction_word.is_match(s) && !(lc_column.is_match(s) && !offline.is_match(s)))
 }
 
 /// True when no labeling reagent word occurs in the project record or the
@@ -881,7 +927,7 @@ fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
 /// projects (2309/2411, even accessions) and 0.962 (2413/2508, odd).
 fn dda_by_absence(facts: &ProjectFacts, files: &[String]) -> Option<(&'static str, String)> {
     let re = Regex::new(
-        r"(?i)data[- ]independent|\bdia\b|\bswath\b|dia-?pasef|\bprm\b|parallel reaction|\bsrm\b|\bmrm\b|selected reaction|multiple reaction|targeted|\bmse\b|\bhdmse\b|all[- ]ion|\baif\b|\bwide[- ]?window|\bmsx\b",
+        r"(?i)data[- ]independent|\bdia\b|\bswath\b|dia-?pasef|\bprm\b|parallel reaction|\bsrm\b|\bmrm\b|selected reaction|multiple reaction|targeted|\bmse\b|\bhdmse\b|\ball[- ]ion|\baif\b|\bwide[- ]?window|\bmsx\b",
     )
     .unwrap();
     let text = format!(
@@ -896,6 +942,73 @@ fn dda_by_absence(facts: &ProjectFacts, files: &[String]) -> Option<(&'static st
                 .to_string(),
         )
     })
+}
+
+/// The cleavage agent when the sample and data processing protocols name
+/// exactly one enzyme ("LysC was selected as enzyme"). Two or more enzymes,
+/// or one enzyme without a PSI-MS term here (elastase, proteinase K), give no
+/// value. On the manually curated SDRFs of sdrf-annotated-datasets, the
+/// curated cleavage agents contain this enzyme (Trypsin/P counts as trypsin)
+/// in 0.986 of the projects with one named enzyme (3964/4019, even
+/// accessions) and 0.986 (3959/4017, odd).
+fn protocol_enzyme(facts: &ProjectFacts) -> Option<(&'static str, String)> {
+    let own = format!("{}\n{}", facts.sample_protocol, facts.data_protocol);
+    if !named_enzymes(&own).is_empty() {
+        return one_enzyme(&own).map(|t| (t, "the protocol text names one enzyme".to_string()));
+    }
+    // "BAT samples were processed as in the project with the ID PXD051640":
+    // the referenced project's protocols. On the manually curated SDRFs of
+    // sdrf-annotated-datasets, projects whose protocols name no enzyme and
+    // one other accession: the referenced protocols name one enzyme in 5
+    // projects (even accessions), and it is the curated enzyme in 5. There is
+    // no such odd project.
+    one_enzyme(&facts.referenced_protocol).map(|t| {
+        (
+            t,
+            "the protocol of the referenced project names one enzyme".to_string(),
+        )
+    })
+}
+
+const ENZYMES: &[(&str, &str)] = &[
+    (r"\btrypsin\b|\btryptic\b", "NT=Trypsin;AC=MS:1001251"),
+    (
+        r"\blys[- ]?c\b|lysyl endopeptidase",
+        "NT=Lys-C;AC=MS:1001309",
+    ),
+    (
+        r"\bchymotrypsin\b|\bchymotryptic\b",
+        "NT=Chymotrypsin;AC=MS:1001306",
+    ),
+    (
+        r"\bglu[- ]?c\b|\bv8 protease\b|glutamyl endopeptidase",
+        "NT=glutamyl endopeptidase;AC=MS:1001917",
+    ),
+    (r"\basp[- ]?n\b", "NT=Asp-N;AC=MS:1001304"),
+    (r"\barg[- ]?c\b", "NT=Arg-C;AC=MS:1001303"),
+    (r"\blys[- ]?n\b", "NT=Lys-N;AC=MS:1003093"),
+    (r"\bpepsin\b", "NT=PepsinA;AC=MS:1001311"),
+    (r"\belastase\b", ""),
+    (r"\bproteinase k\b", ""),
+];
+
+/// PSI-MS terms of the enzymes that `text` names (empty for an enzyme
+/// without a term here).
+fn named_enzymes(text: &str) -> Vec<&'static str> {
+    let text = text.to_lowercase();
+    ENZYMES
+        .iter()
+        .filter(|(re, _)| Regex::new(re).unwrap().is_match(&text))
+        .map(|(_, term)| *term)
+        .collect()
+}
+
+/// The term when `text` names exactly one enzyme with a term.
+fn one_enzyme(text: &str) -> Option<&'static str> {
+    match named_enzymes(text).as_slice() {
+        [term] if !term.is_empty() => Some(term),
+        _ => None,
+    }
 }
 
 fn mentions_technical_replicates(facts: &ProjectFacts) -> bool {
@@ -1055,14 +1168,20 @@ pub(crate) fn project_to_templates(
         .collect();
 
     // Dataset-level values from project metadata.
-    let organism = single(
-        facts
-            .organisms
-            .iter()
-            .map(|o| organism_name(o))
-            .collect::<Vec<_>>()
-            .iter(),
-    );
+    let organism_names: Vec<String> = facts.organisms.iter().map(|o| organism_name(o)).collect();
+    let organism = single(organism_names.iter()).or_else(|| species_of_strain(&organism_names));
+    // The human-gut template is the template of human gut samples: the host
+    // is human by definition. On the manually curated SDRFs of
+    // sdrf-annotated-datasets of projects that the template detection rule
+    // selects (PRIDE lists human, gut or fecal community words), the curated
+    // host organism is Homo sapiens in 0.973 of the rows (1506/1548, even
+    // accessions) and 0.986 (1310/1328, odd). Most other rows are controls
+    // with `not applicable`.
+    let host_organism = ctx
+        .templates
+        .iter()
+        .any(|t| t == "human-gut")
+        .then_some("Homo sapiens");
     let protocol_text = format!("{}\n{}", facts.data_protocol, facts.sample_protocol);
     let precursor = tolerance(
         &protocol_text,
@@ -1073,6 +1192,7 @@ pub(crate) fn project_to_templates(
     let fractionated = mentions_fractionation(facts);
     let tech_reps = mentions_technical_replicates(facts);
     let acquisition = acquisition_from_text(facts);
+    let enzyme = protocol_enzyme(facts);
     let files: Vec<String> = data_col
         .map(|j| project_rows.iter().map(|r| r[j].clone()).collect())
         .unwrap_or_default();
@@ -1235,6 +1355,11 @@ pub(crate) fn project_to_templates(
                         set(v.clone(), "project.organisms".into());
                     }
                 }
+                "characteristics[host organism]" if is_missing(&existing) => {
+                    if let Some(v) = host_organism {
+                        set(v.into(), "human-gut template (human host)".into());
+                    }
+                }
                 "comment[precursor mass tolerance]" if is_missing(&existing) => {
                     if let Some((v, s)) = &precursor {
                         set(v.clone(), format!("protocol text '{s}'"));
@@ -1267,6 +1392,8 @@ pub(crate) fn project_to_templates(
                 "comment[cleavage agent details]" if is_missing(&existing) => {
                     if let Some((v, source)) = table_value(&data_file, "search_cleavage_agent") {
                         set(v.clone(), format!("search engine settings in {source}"));
+                    } else if let Some((v, source)) = &enzyme {
+                        set(v.to_string(), source.clone());
                     }
                 }
                 "characteristics[cellosaurus name]" if is_missing(&existing) => {
@@ -1360,6 +1487,13 @@ pub(crate) fn project_to_templates(
                         set(
                             n.to_string(),
                             "well-like file name token in a fractionated project".into(),
+                        );
+                    } else if let Some((_, source)) =
+                        table_value(&data_file, "maxquant_no_fraction")
+                    {
+                        set(
+                            "1".into(),
+                            format!("MaxQuant searched the file without fractions ({source})"),
                         );
                     } else if !fractionated {
                         // ms-proteomics template: `1` for non-fractionated samples.
@@ -1898,6 +2032,72 @@ mod tests {
             ..Default::default()
         };
         assert!(dda_by_absence(&prm, &files).is_none());
+        // "small ions" is not the all-ion fragmentation method.
+        let small = ProjectFacts {
+            data_protocol: "only the small ions were used".into(),
+            ..Default::default()
+        };
+        assert!(dda_by_absence(&small, &files).is_some());
+        let lysc = ProjectFacts {
+            data_protocol: "LysC was selected as enzyme. Trypsinized cells were lysed.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            protocol_enzyme(&lysc).map(|e| e.0),
+            Some("NT=Lys-C;AC=MS:1001309")
+        );
+        let two = ProjectFacts {
+            sample_protocol: "digested with Lys-C and trypsin".into(),
+            ..Default::default()
+        };
+        assert!(protocol_enzyme(&two).is_none());
+        let elastase = ProjectFacts {
+            sample_protocol: "digested with elastase".into(),
+            ..Default::default()
+        };
+        assert!(protocol_enzyme(&elastase).is_none());
+        // No enzyme in the own protocols: the referenced project's protocols.
+        let referenced = ProjectFacts {
+            sample_protocol: "Samples were processed as in the project PXD051640.".into(),
+            referenced_protocol: "Trypsin digestion was performed overnight.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            protocol_enzyme(&referenced).map(|e| e.0),
+            Some("NT=Trypsin;AC=MS:1001251")
+        );
+        let own_two = ProjectFacts {
+            sample_protocol: "Lys-C and trypsin digestion as in PXD051640.".into(),
+            referenced_protocol: "Trypsin digestion.".into(),
+            ..Default::default()
+        };
+        assert!(protocol_enzyme(&own_two).is_none());
+        // Fractionation words about the LC columns of each run.
+        let lc = ProjectFacts {
+            sample_protocol: "Peptides were fractionated using a C18 PepMap pre-column hyphenated to an analytical column.".into(),
+            ..Default::default()
+        };
+        assert!(!mentions_fractionation(&lc));
+        let hph = ProjectFacts {
+            sample_protocol: "Peptides were fractionated by high pH on a pre-column.".into(),
+            ..Default::default()
+        };
+        assert!(mentions_fractionation(&hph));
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            species_of_strain(&names(&[
+                "Polynucleobacter asymbioticus",
+                "Polynucleobacter asymbioticus qlw-p1dmwa-1"
+            ]))
+            .as_deref(),
+            Some("Polynucleobacter asymbioticus")
+        );
+        assert!(species_of_strain(&names(&[
+            "Environmental samples",
+            "Environmental samples <eubacteriaceae>"
+        ]))
+        .is_none());
+        assert!(species_of_strain(&names(&["Homo sapiens", "Mus musculus"])).is_none());
         assert_eq!(
             instrument_term("Q Exactive|MS:1001911").as_deref(),
             Some("NT=Q Exactive;AC=MS:1001911")

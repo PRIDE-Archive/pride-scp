@@ -119,6 +119,24 @@ def publication_content_is_compatible(row: dict[str, str]) -> bool:
     return bool(dataset & publication)
 
 
+def accession_in_content(row: dict[str, str], manifest: Path, accession: str) -> bool:
+    """True when the publication text of the row names the accession.
+
+    The data availability statement of a paper names the PRIDE accession of
+    its data. This confirms the crosswalk entry also when the titles share no
+    word ("SMD-IPTL 4-plex yeast and BSA-yeast" and "Selective
+    Maleylation-Directed Isobaric Peptide Termini Labeling").
+    """
+    path = resolve_content_path(first(row, "publication_content_text_path"), manifest)
+    if not is_file(path) or path.suffix.lower() not in PUBLICATION_TEXT_EXTENSIONS:
+        return False
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return re.search(rf"\b{re.escape(accession)}\b", text, re.IGNORECASE) is not None
+
+
 def publication_fallback_candidates(manifest: Path, accession: str) -> list[Path]:
     prefix = accession.strip().lower()
     if not prefix:
@@ -189,7 +207,7 @@ def rewrite_manifest(accessions: set[str], manifest: Path, out: Path) -> dict[st
         if acc not in accessions:
             continue
         counts["rows"] += 1
-        if not publication_content_is_compatible(row):
+        if not publication_content_is_compatible(row) and not accession_in_content(row, manifest, acc):
             row["publication_content_text_path"] = ""
             row["publication_content_path"] = ""
             counts.setdefault("incompatible_publication_rows", 0)
@@ -411,6 +429,16 @@ def self_test() -> None:
         run(args)
         rows = list(csv.DictReader((root / "bundle" / "publication_manifest.tsv").open(), delimiter="\t"))
         assert rows[0]["publication_content_path"] == ""
+        # The same titles, but the text names the accession: the text stays.
+        named = root / "named.txt"
+        named.write_text(f"Data are available via PRIDE with identifier {acc}.")
+        manifest.write_text(
+            "accession\tdataset_title\tpublication_title\tpublication_content_text_path\n"
+            + f"{acc}\tSingle-cell proteomics workflow\tArabidopsis drought response\t{named}\n"
+        )
+        run(args)
+        rows = list(csv.DictReader((root / "bundle" / "publication_manifest.tsv").open(), delimiter="\t"))
+        assert rows[0]["publication_content_text_path"] != ""
 
         annotations = root / "annotations" / acc
         annotations.mkdir(parents=True)

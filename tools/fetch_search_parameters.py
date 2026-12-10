@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Read the searched modifications from MaxQuant files that depositors upload.
+"""Read the searched modifications and the cleavage agent from search engine
+files that depositors upload.
 
 For each accession, this tool looks in the PRIDE file list for MaxQuant
-parameter files: ``mqpar*.xml`` and ``summary.txt``. It
+parameter files (``mqpar*.xml`` and ``summary.txt``) and for mzIdentML files
+(``*.mzid``, ``*.mzid.gz``, only the first part up to ``Inputs``). It
 also looks inside ZIP archives of the project (for example ``txt.zip``) and
 reads only the matching members, through HTTP range requests. The files are
 stored in ``<annotations-dir>/<PXD>/sources/search_*`` and recorded in
 ``sources/search_manifest.tsv``.
 
 Then it writes ``<PXD>.search_params.row_metadata.tsv`` (the columns of
-``extract_depositor_row_metadata.py``) with the fields ``search_modifications``
-and ``fraction_identifier`` for each data file. The modification value is the
+``extract_depositor_row_metadata.py``) with the fields ``search_modifications``,
+``fraction_identifier`` and ``search_cleavage_agent`` for each data file. The
+modification value is the
 list of SDRF modification terms, joined with `` | ``, for example
 ``NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed | NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable``.
 
@@ -24,6 +27,12 @@ Sources, in order of use for one data file:
   columns of the raw file row. Older MaxQuant versions write no ``Fixed
   modifications`` column, and many versions leave it empty although the
   search had fixed modifications; these rows give no value.
+* mzIdentML: the enzyme of the search protocol (``EnzymeName``) for the
+  input spectra files (``SpectraData``). Only the cleavage agent.
+
+The cleavage agent comes from the enzymes of the search (``enzymes`` and
+``enzymeMode`` of mqpar.xml, ``Enzyme`` and ``Enzyme mode`` of summary.txt,
+``EnzymeName`` of mzIdentML), see ``enzyme_value``.
 
 When the parameter files name no data file of the project, and all files of
 the project give the same set, that set applies to every data file. SILAC
@@ -56,9 +65,43 @@ import extract_depositor_row_metadata as rows_tool  # noqa: E402
 
 UNIMOD_JSON = Path(__file__).resolve().parents[1] / "crates/pride-scp-sdrf/templates/unimod.json"
 PARAM_FILE = re.compile(r"(?i)(?:^|/)([^/]*mqpar[^/]*\.xml|summary\.txt)$")
+# mzIdentML: the search protocol (enzymes) and the input spectra files are in
+# the first part of the file. Only this part is read.
+MZID_FILE = re.compile(r"(?i)(?:^|/)[^/]*\.mzid(?:\.gz)?$")
+MZID_HEAD_MB = 16
 DATA_EXT = re.compile(r"(?i)\.(raw|wiff2?|d|mzml|mzxml)$")
 FIELD = "search_modifications"
 FRACTION_FIELD = "fraction_identifier"
+ENZYME_FIELD = "search_cleavage_agent"
+NO_FRACTION_FIELD = "maxquant_no_fraction"
+# MaxQuant enzyme names -> PSI-MS cleavage agent terms (MS:1001045 children).
+# ``Trypsin/P`` and ``LysC/P`` (no proline rule) give the base enzyme: the
+# curated SDRFs name the enzyme of the sample preparation, and the search
+# setting is not a different enzyme (see ``sample_enzyme``).
+MQ_ENZYMES = {
+    "trypsin": "NT=Trypsin;AC=MS:1001251",
+    "trypsin/p": "NT=Trypsin;AC=MS:1001251",
+    "lysc": "NT=Lys-C;AC=MS:1001309",
+    "lys-c": "NT=Lys-C;AC=MS:1001309",
+    "lysc/p": "NT=Lys-C;AC=MS:1001309",
+    "lys-c/p": "NT=Lys-C;AC=MS:1001309",
+    "lysn": "NT=Lys-N;AC=MS:1003093",
+    "argc": "NT=Arg-C;AC=MS:1001303",
+    "arg-c": "NT=Arg-C;AC=MS:1001303",
+    "aspn": "NT=Asp-N;AC=MS:1001304",
+    "asp-n": "NT=Asp-N;AC=MS:1001304",
+    "gluc": "NT=glutamyl endopeptidase;AC=MS:1001917",
+    "glu-c": "NT=glutamyl endopeptidase;AC=MS:1001917",
+    "chymotrypsin": "NT=Chymotrypsin;AC=MS:1001306",
+    "chymotrypsin+": "NT=Chymotrypsin;AC=MS:1001306",
+    "pepsina": "NT=PepsinA;AC=MS:1001311",
+}
+UNSPECIFIC = "NT=unspecific cleavage;AC=MS:1001956"
+# PSI-MS search variants -> the enzyme of the sample preparation.
+SAMPLE_ENZYME = {
+    "MS:1001313": "NT=Trypsin;AC=MS:1001251",
+    "MS:1001310": "NT=Lys-C;AC=MS:1001309",
+}
 # MaxQuant names that differ from the Unimod name.
 ALIASES = {"deamidation": "Deamidated", "glygly": "GG"}
 # Isobaric and SILAC label names. The SDRF gives labels in comment[label].
@@ -170,6 +213,142 @@ def parse_mqpar(text: str, unimod) -> dict[str, str | None]:
         for f, i in zip(files, indices)
         if i < len(sets)
     }
+
+
+def sample_enzyme(term: str) -> str:
+    """The enzyme of the sample preparation for a search engine term."""
+    accession = re.search(r"AC=(MS:\d+)", term)
+    return SAMPLE_ENZYME.get(accession.group(1), term) if accession else term
+
+
+def enzyme_value(names: list[str], mode: str) -> str | None:
+    """SDRF cleavage agent for the enzymes and the enzyme mode of a search.
+
+    ``mode`` is the MaxQuant enzyme mode (``0``/``Specific``,
+    ``1``/``Semispecific``, ``2``/``Unspecific``) or ``""``. An unspecific
+    search gives ``unspecific cleavage``. Two or more enzymes give trypsin
+    when one of them is trypsin (the SDRF cell has space for one enzyme, see
+    ``primary_cleavage_first`` in the agent), else no value. An unknown name
+    gives no value (fail closed).
+    """
+    mode = mode.strip().lower()
+    if mode in ("2", "unspecific"):
+        return UNSPECIFIC
+    if mode not in ("", "0", "1", "specific", "semispecific", "semi-specific"):
+        return None
+    terms = []
+    for name in names:
+        term = MQ_ENZYMES.get(name.strip().lower())
+        if term is None:
+            return None
+        if term not in terms:
+            terms.append(term)
+    if len(terms) == 1:
+        return terms[0]
+    return next((t for t in terms if t.startswith("NT=Trypsin")), None)
+
+
+def parse_mqpar_enzymes(text: str) -> dict[str, str | None]:
+    """Raw file stem (lowercase) -> cleavage agent of its parameter group."""
+    root = mqpar_root(text)
+    if root is None:
+        return {}
+    files = mqpar_files(root)
+    indices = [int(i.text) for i in root.findall("paramGroupIndices/int") if (i.text or "").strip().isdigit()]
+    if len(indices) != len(files):
+        indices = [0] * len(files)
+    groups = root.findall("parameterGroups/parameterGroup") or [root]
+    top_names = strings(root.find("enzymes"))
+    top_mode = (root.findtext("enzymeMode") or "").strip()
+    values = []
+    for group in groups:
+        names = strings(group.find("enzymes")) or top_names
+        mode = (group.findtext("enzymeMode") or top_mode).strip()
+        values.append(enzyme_value(names, mode) if names or mode == "2" else None)
+    return {
+        DATA_EXT.sub("", f).lower(): values[i]
+        for f, i in zip(files, indices)
+        if i < len(values)
+    }
+
+
+def parse_summary_enzymes(text: str) -> dict[str, str | None]:
+    """Raw file (lowercase) -> cleavage agent, from the ``Enzyme`` and
+    ``Enzyme mode`` columns of MaxQuant summary.txt."""
+    reader = csv.DictReader(io.StringIO(text), delimiter="\t")
+    out: dict[str, str | None] = {}
+    if not reader.fieldnames or "Enzyme" not in reader.fieldnames:
+        return out
+    for row in reader:
+        raw = (row.get("Raw file") or "").strip()
+        if not raw or raw.lower() == "total":
+            continue
+        names = split_names(row.get("Enzyme") or "")
+        mode = row.get("Enzyme mode") or ""
+        out[raw.lower()] = enzyme_value(names, mode) if names else None
+    return out
+
+
+def parse_summary_unfractionated(text: str) -> set[str]:
+    """Raw files (lowercase) that MaxQuant searched without fractions.
+
+    summary.txt has a ``Fraction`` column only when the experimental design
+    has fractions. A raw file with an experiment name in a summary.txt
+    without this column is one unfractionated sample in MaxQuant. The agent
+    uses ``1`` for these files only when the file name and the protocol give
+    no fraction number. On the manually curated SDRFs of
+    sdrf-annotated-datasets (240 sampled projects per split, files without a
+    fraction token), the curated fraction is ``1`` in 0.971 of these files
+    (1563 files, even accessions) and 0.961 (1494, odd). Without an
+    ``Experiment`` column the precision is 0.63 (even): not used.
+    """
+    reader = csv.DictReader(io.StringIO(text), delimiter="\t")
+    fields = set(reader.fieldnames or [])
+    if not {"Raw file", "Experiment"} <= fields or "Fraction" in fields:
+        return set()
+    return {
+        raw.lower()
+        for row in reader
+        if (raw := (row.get("Raw file") or "").strip())
+        and raw.lower() != "total"
+        and (row.get("Experiment") or "").strip()
+    }
+
+
+def parse_mzid(text: str) -> tuple[str | None, list[str]]:
+    """Cleavage agent of the search and the stems of the input spectra files,
+    from the first part of an mzIdentML file.
+
+    The enzyme is the PSI-MS term of ``EnzymeName``. ``semiSpecific`` does not
+    change the term. Two or more enzymes follow ``enzyme_value``. An enzyme
+    without a PSI-MS term gives no value (the spectra files are still
+    returned, so that the project-wide value does not fill them).
+    """
+    end = re.search(r"</(?:\w+:)?AnalysisProtocolCollection>", text)
+    protocol = text[: end.start()] if end else ""
+    terms: list[str | None] = []
+    for enzyme in re.findall(r"(?s)<(?:\w+:)?Enzyme\b.*?</(?:\w+:)?Enzyme>", protocol):
+        params = [
+            (re.search(r'accession="(MS:\d+)"', tag), re.search(r'name="([^"]+)"', tag))
+            for tag in re.findall(r"<(?:\w+:)?cvParam\b[^>]*>", enzyme)
+        ]
+        names = [(a.group(1), n.group(1)) for a, n in params if a and n]
+        term = sample_enzyme(f"NT={names[0][1]};AC={names[0][0]}") if names else None
+        if term not in terms:
+            terms.append(term)
+    if re.search(r"<(?:\w+:)?NoEnzyme\b", protocol) or re.search(r'accession="MS:1001091"', protocol):
+        terms = [UNSPECIFIC]
+    spectra = [
+        DATA_EXT.sub("", re.split(r"[\\/]", loc)[-1]).lower()
+        for loc in re.findall(r'<(?:\w+:)?SpectraData\b[^>]*location="([^"]+)"', text)
+    ]
+    spectra = [re.sub(r"(?i)\.(mgf|mzml|mzxml|ms2|apl)$", "", s) for s in spectra]
+    if None in terms:
+        return None, spectra
+    if len(terms) == 1:
+        return terms[0], spectra
+    trypsin = next((t for t in terms if t and t.startswith("NT=Trypsin")), None)
+    return trypsin, spectra
 
 
 def name_numbers(stem: str) -> set[str]:
@@ -298,6 +477,31 @@ def read_member(url: str, method: int, csize: int, offset: int, limit: int) -> b
     return out
 
 
+def read_mzid_head(url: str, size: int, gz: bool, limit: int) -> bytes:
+    """The first part of an mzIdentML file, up to the end of ``Inputs``
+    (after the search protocol), in 1 MB range requests. ``limit`` is the
+    largest number of file bytes to read. A gz stream that inflates to more
+    than 4 x ``limit`` before ``Inputs`` raises ``ValueError`` (recorded as
+    an error, not as a truncated head)."""
+    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS) if gz else None
+    out, offset, end = b"", 0, min(size or limit, limit)
+    while offset < end:
+        chunk = archives.fetch(url, offset, min(1 << 20, end - offset))
+        if not chunk:
+            break
+        offset += len(chunk)
+        if inflater is None:
+            out += chunk
+        while inflater is not None and chunk:
+            out += inflater.decompress(chunk, 1 << 20)
+            chunk = inflater.unconsumed_tail
+            if len(out) > 4 * limit:
+                raise ValueError(f"mzIdentML head inflates to more than {4 * limit} bytes")
+        if b"</Inputs>" in out or b":Inputs>" in out or (inflater and inflater.eof):
+            break
+    return out
+
+
 def file_url(item: dict) -> str:
     urls = [loc.get("value", "") for loc in item.get("publicFileLocations", [])]
     url = next((u for u in urls if u.startswith("ftp://")), "") or next(iter(urls), "")
@@ -314,13 +518,24 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         src_dir.mkdir(parents=True, exist_ok=True)
         manifest = []
         zips = 0
+        mzids = 0
         for item in items:
             name = str(item.get("fileName", ""))
             size = int(item.get("fileSizeBytes") or 0)
             url = file_url(item)
             if not url:
                 continue
-            if PARAM_FILE.search(name) and size <= limit:
+            if MZID_FILE.search(name) and mzids < args.max_mzid:
+                mzids += 1
+                local = src_dir / f"search_{depositor.safe_name(re.sub(r'(?i)\.gz$', '', name))}"
+                try:
+                    body = read_mzid_head(url, size, name.lower().endswith(".gz"), MZID_HEAD_MB << 20)
+                    local.write_bytes(body)
+                    status = "ok"
+                except Exception as err:  # recorded, not fatal
+                    status = f"error:{type(err).__name__}:{err}"
+                manifest.append({"url": url, "member": "", "file": local.name if status == "ok" else "", "status": status})
+            elif PARAM_FILE.search(name) and size <= limit:
                 body, status = depositor.download(url, limit)
                 local = src_dir / f"search_{depositor.safe_name(name)}"
                 if body is not None:
@@ -376,17 +591,44 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     # Per source kind (0: mqpar.xml, 1: summary.txt): data file -> {value: source}.
     by_kind: list[dict[str, dict[str, str]]] = [{}, {}]
     fractions: dict[str, dict[str, str]] = {}
+    # Data files that MaxQuant searched without fractions (summary.txt).
+    unfractionated: dict[str, dict[str, str]] = {}
     all_sets: set[str | None] = set()
+    # Cleavage agents per source kind (0: mqpar.xml, 1: summary.txt, 2: mzIdentML).
+    enzymes_by_kind: list[dict[str, dict[str, str]]] = [{}, {}, {}]
+    all_enzymes: set[str | None] = set()
+    # Data files that a search file names, with or without a readable enzyme.
+    searched: set[str] = set()
+
+    def add_enzymes(kind: int, per_file: dict[str, str | None], source: str) -> None:
+        all_enzymes.update(per_file.values())
+        for stem, value in per_file.items():
+            for data_file in by_stem.get(stem, []):
+                searched.add(data_file)
+                # A source without an enzyme for the file does not hide the
+                # enzyme of another source.
+                if value:
+                    enzymes_by_kind[kind].setdefault(data_file, {})[value] = source
+
     for path in manifest_sources(acc_dir / "sources"):
         text = path.read_text(encoding="utf-8", errors="replace")
         lower = path.name.lower()
+        if lower.endswith(".mzid"):
+            enzyme, spectra = parse_mzid(text)
+            add_enzymes(2, {stem: enzyme for stem in spectra} or {"": enzyme}, path.name)
+            continue
         if lower.endswith(".xml"):
             kind, per_file = 0, parse_mqpar(text, unimod)
+            add_enzymes(0, parse_mqpar_enzymes(text), path.name)
             for stem, value in parse_mqpar_fractions(text).items():
                 for data_file in by_stem.get(stem, []):
                     fractions.setdefault(data_file, {})[value] = path.name
         elif lower.endswith("summary.txt"):
             kind, per_file = 1, parse_summary(text, unimod)
+            add_enzymes(1, parse_summary_enzymes(text), path.name)
+            for stem in parse_summary_unfractionated(text):
+                for data_file in by_stem.get(stem, []):
+                    unfractionated.setdefault(data_file, {"1": path.name})
         else:
             continue
         all_sets.update(per_file.values())
@@ -400,6 +642,24 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
         for names in by_stem.values():
             for data_file in names:
                 values[data_file] = {only: "all parameter files of the project"}
+    # The first source kind that names a data file gives its cleavage agent.
+    # When all search files give one enzyme, it also applies to the data files
+    # that no search file names (runs left out of the search). Search
+    # groups without an enzyme name (and the experiment rows of summary.txt)
+    # give no value and do not count. On the manually curated SDRFs of
+    # sdrf-annotated-datasets (240 sampled projects per split), the curated
+    # cleavage agents contain this value in 0.968 of the data files (10167
+    # files, even accessions) and 0.976 (8197, odd). Per source, even/odd:
+    # mqpar.xml 0.98/0.92, summary.txt 0.97/1.0, mzIdentML 0.88/0.97, one
+    # value for the project 0.97/1.0.
+    enzymes = {**enzymes_by_kind[2], **enzymes_by_kind[1], **enzymes_by_kind[0]}
+    named_enzymes = {value for value in all_enzymes if value}
+    if len(named_enzymes) == 1:
+        only = next(iter(named_enzymes))
+        for names in by_stem.values():
+            for data_file in names:
+                if data_file not in searched:
+                    enzymes[data_file] = {only: "all search files of the project"}
     rows = []
     # The file name check comes after the conflict check: two mqpar.xml files
     # that give different fractions for one data file give no value.
@@ -408,7 +668,13 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
         for data_file, found in fractions.items()
         if len(found) == 1 and named_fraction(data_file, next(iter(found)))
     }
-    for field, per_file in ((FIELD, values), (FRACTION_FIELD, fractions)):
+    fields = (
+        (FIELD, values),
+        (FRACTION_FIELD, fractions),
+        (ENZYME_FIELD, enzymes),
+        (NO_FRACTION_FIELD, unfractionated),
+    )
+    for field, per_file in fields:
         for data_file, found in sorted(per_file.items()):
             if len(found) != 1 or "" in found:
                 continue  # conflicting values, or a name without a Unimod term
@@ -429,6 +695,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
         "accession": accession,
         "row_values": sum(r["field"] == FIELD for r in rows),
         "fraction_values": sum(r["field"] == FRACTION_FIELD for r in rows),
+        "cleavage_values": sum(r["field"] == ENZYME_FIELD for r in rows),
         "sets": len(all_sets),
     }
 
@@ -440,6 +707,7 @@ def main() -> int:
     parser.add_argument("--annotations-dir", required=True, type=Path)
     parser.add_argument("--max-member-mb", type=int, default=5, help="largest parameter file to read")
     parser.add_argument("--max-zips", type=int, default=30, help="ZIP archives to look into, per accession")
+    parser.add_argument("--max-mzid", type=int, default=10, help="mzIdentML files to read, per accession")
     parser.add_argument("--reuse", action="store_true", help="do not download again when sources/search_manifest.tsv exists")
     args = parser.parse_args()
     accessions = [a.strip().upper() for a in args.accessions_file.read_text().split() if a.strip()]
