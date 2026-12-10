@@ -163,6 +163,13 @@ fn is_missing(value: &str) -> bool {
     v.is_empty() || v == "not available" || v == "not applicable"
 }
 
+/// A cell that a source can fill: empty or `not available`. An explicit
+/// `not applicable` stays.
+fn is_unresolved(value: &str) -> bool {
+    let v = value.trim().to_ascii_lowercase();
+    v.is_empty() || v == "not available"
+}
+
 /// Organism name without the NEWT common-name suffix: `Homo sapiens (human)`.
 fn organism_name(fact: &str) -> String {
     let name = name_of(fact);
@@ -771,7 +778,7 @@ const FRACTIONATION_METHODS: &[(&str, &str)] = &[
     ),
     (
         "NT=SDS PAGE;AC=PRIDE:0000568",
-        r"gel (?:bands|slices|pieces)|\bslices?\b[^.;]{0,30}\bgel\b|cut into \d+|excised into \d+|gelc",
+        r"gel (?:bands|slices|pieces)|\bslices?\b[^.;]{0,30}\bgel\b|\b(?:gel|lanes?)\b[^.;]{0,60}\b(?:cut|excised|sliced) into \d+|\b(?:cut|excised|sliced) into \d+[^.;]{0,30}\b(?:gel|bands|slices)\b|gelc",
     ),
 ];
 
@@ -781,7 +788,8 @@ const FRACTIONATION_METHODS: &[(&str, &str)] = &[
 /// On the manually curated SDRFs of sdrf-annotated-datasets (projects with a
 /// curated term), the term is the curated term in: reduction reagent 0.975
 /// (952 projects, even accessions), alkylation reagent 0.988 (891),
-/// fractionation method 0.933 (297).
+/// fractionation method 0.933 (299). Gel cutting gives SDS PAGE only with a
+/// gel, lane, band or slice in the same sentence.
 fn protocol_term(facts: &ProjectFacts, terms: &[(&str, &str)]) -> Option<(String, String)> {
     let text = facts.sample_protocol.to_ascii_lowercase();
     let mut found = BTreeMap::new();
@@ -1313,17 +1321,17 @@ pub(crate) fn project_to_templates(
                         );
                     }
                 }
-                "comment[reduction reagent]" if is_missing(&existing) => {
+                "comment[reduction reagent]" if is_unresolved(&existing) => {
                     if let Some((v, s)) = &reduction {
                         set(v.clone(), format!("sample processing protocol '{s}'"));
                     }
                 }
-                "comment[alkylation reagent]" if is_missing(&existing) => {
+                "comment[alkylation reagent]" if is_unresolved(&existing) => {
                     if let Some((v, s)) = &alkylation {
                         set(v.clone(), format!("sample processing protocol '{s}'"));
                     }
                 }
-                "comment[fractionation method]" if is_missing(&existing) => {
+                "comment[fractionation method]" if is_unresolved(&existing) => {
                     if let Some((v, s)) = &fractionation_method {
                         set(v.clone(), format!("sample processing protocol '{s}'"));
                     }
@@ -1331,7 +1339,7 @@ pub(crate) fn project_to_templates(
                 // Rows with a cell line: on the curated SDRFs, 0.84 of the
                 // rows with a cell line have material type `cell line`
                 // (even accessions; the other rows mostly have `cell`).
-                "characteristics[material type]" if is_missing(&existing) => {
+                "characteristics[material type]" if is_unresolved(&existing) => {
                     if existing_cell_line.is_some()
                         || table_cell_line.is_some()
                         || cell_line.is_some()
@@ -1339,7 +1347,7 @@ pub(crate) fn project_to_templates(
                         set("cell line".into(), "the row has a cell line".into());
                     }
                 }
-                "characteristics[project name]" if is_missing(&existing) => {
+                "characteristics[project name]" if is_unresolved(&existing) => {
                     if let Some(v) = project_name(&facts.title) {
                         set(v, "project.title".into());
                     }
@@ -2003,5 +2011,36 @@ mod tests {
         let (mode, list) = parse_template_mode("ms-proteomics, human");
         assert_eq!(mode, "explicit");
         assert_eq!(list, vec!["ms-proteomics", "human"]);
+    }
+
+    #[test]
+    fn protocol_terms_need_one_term_and_gel_context() {
+        let facts = |text: &str| ProjectFacts {
+            sample_protocol: text.into(),
+            ..Default::default()
+        };
+        let term = |text: &str, terms| protocol_term(&facts(text), terms).map(|(t, _)| t);
+        assert_eq!(
+            term("Reduced with TCEP.", REDUCTION_REAGENTS).as_deref(),
+            Some("NT=Tris(2-carboxyethyl)phosphine (TCEP);AC=PRIDE:0000609")
+        );
+        // Two reagents: no value.
+        assert_eq!(term("Reduced with DTT or TCEP.", REDUCTION_REAGENTS), None);
+        // Tissue cutting is not gel fractionation.
+        assert_eq!(
+            term(
+                "Tissue was cut into 2 mm pieces and digested in solution.",
+                FRACTIONATION_METHODS
+            ),
+            None
+        );
+        assert_eq!(
+            term(
+                "Each gel lane was cut into 12 slices.",
+                FRACTIONATION_METHODS
+            )
+            .as_deref(),
+            Some("NT=SDS PAGE;AC=PRIDE:0000568")
+        );
     }
 }

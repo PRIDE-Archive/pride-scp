@@ -86,9 +86,9 @@ def synonym_class(column, value):
 
 
 def canonical_label(value):
-    """iTRAQ channel labels in one form: `ITRAQ114` and `iTRAQ4plex-114` give
-    `itraq-114`."""
-    return re.sub(r"(?i)\bitraq(?:\s*\d+\s*plex)?[\s_-]*(\d{3})\b", r"itraq-\1", value.strip())
+    """iTRAQ 4-plex channel labels in one form: `ITRAQ114` and
+    `iTRAQ4plex-114` give `itraq-114`. Other plex sizes stay different."""
+    return re.sub(r"(?i)\bitraq(?:\s*4\s*plex)?[\s_-]*(\d{3})\b", r"itraq-\1", value.strip())
 
 
 def read_table(path):

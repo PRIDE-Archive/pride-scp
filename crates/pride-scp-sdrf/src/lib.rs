@@ -20193,6 +20193,42 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn source_fills_keep_not_applicable() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.template_context = TemplateContext {
+            mode: "auto".into(),
+            templates: vec!["ms-proteomics".into()],
+            facts: crate::template_projection::ProjectFacts {
+                sample_protocol: "Peptides were fractionated by SCX.".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let headers = [
+            "source name",
+            "comment[fractionation method]",
+            "comment[data file]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let rows = vec![
+            ["s1", "not applicable", "a.raw"].map(String::from).to_vec(),
+            ["s2", "not available", "b.raw"].map(String::from).to_vec(),
+        ];
+        let (h, out, _) =
+            crate::template_projection::project_to_templates(&headers, &rows, &evidence);
+        let j = h
+            .iter()
+            .position(|c| c == "comment[fractionation method]")
+            .unwrap();
+        assert_eq!(out[0][j], "not applicable");
+        assert_eq!(
+            out[1][j],
+            "NT=Strong cation-exchange chromatography (SCX);AC=PRIDE:0000561"
+        );
+    }
+
+    #[test]
     fn late_rows_get_isolation_and_declared_taxon_identity() {
         let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
         let ev = |id: &str, kind: &str, label: &str, text: &str| EvidenceItem {
