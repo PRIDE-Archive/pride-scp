@@ -32,7 +32,7 @@ pub use scientific_agent::{
 };
 use template_projection::TemplateContext;
 
-pub const SDRF_SPEC_VERSION: &str = "v1.1.0";
+pub const SDRF_SPEC_VERSION: &str = "v2.0.0";
 pub const SINGLE_CELL_TEMPLATE_VERSION: &str = "1.0.0";
 pub const SINGLE_CELL_TEMPLATE_URL: &str =
     "https://github.com/bigbio/sdrf-templates/blob/main/single-cell/1.0.0/single-cell.yaml";

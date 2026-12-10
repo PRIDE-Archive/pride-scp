@@ -1277,8 +1277,10 @@ pub(crate) fn project_to_templates(
                     if let Some(n) = biological_replicate_number(file_stem(&data_file)) {
                         set(n, "file name biological replicate token".into());
                     } else {
-                        // Template convention: an integer is required; `1`
-                        // when no source numbers the replicates.
+                        // Released sdrf-pipelines (0.1.6, 0.1.7) validate with
+                        // templates 1.1.0, where this column is required and
+                        // rejects `not available`. Templates 2.0.0 make it
+                        // recommended; there, `1` stays a value that passes.
                         set(
                             "1".into(),
                             "no replicate number in sources (template convention)".into(),
@@ -1315,6 +1317,9 @@ pub(crate) fn project_to_templates(
                     if let Some(n) = technical_replicate_number(&data_file) {
                         set(n, "file name technical replicate token".into());
                     } else if !tech_reps {
+                        // Each run is the only injection of its sample. When the
+                        // protocol names repeated injections without a file
+                        // name number, the column stays unresolved.
                         set(
                             "1".into(),
                             "no repeated injection in protocol or file names".into(),
@@ -1366,6 +1371,16 @@ pub(crate) fn project_to_templates(
         ));
     }
     drop_empty_columns(&mut ordered, &mut out_rows, &added_optional);
+    // Recommended columns that do not allow `not available` (sample type in
+    // templates 2.0.0, for example) are left out when no source gives a
+    // value. The validator rejects the column with `not available` cells but
+    // accepts it when it is absent.
+    let unresolved_recommended: Vec<String> = columns
+        .iter()
+        .filter(|c| !c.is_required() && c.is_recommended() && c.forbids_not_available())
+        .map(|c| c.name.clone())
+        .collect();
+    drop_empty_columns(&mut ordered, &mut out_rows, &unresolved_recommended);
     drop_contradicted_dia_template(&mut ordered, &mut out_rows, &mut issues);
     if ctx.mode == TEMPLATE_MODE_AUTO {
         drop_unfilled_experiment_templates(&mut ordered, &mut out_rows, &mut issues);
@@ -1444,12 +1459,13 @@ fn drop_contradicted_dia_template(
     ));
 }
 
-/// Removes the `columns` that have no value in any row.
+/// Removes the `columns` that have no value in any row (only empty or
+/// `not available` cells).
 fn drop_empty_columns(headers: &mut Vec<String>, rows: &mut [Vec<String>], columns: &[String]) {
     let keep: Vec<bool> = headers
         .iter()
         .enumerate()
-        .map(|(j, h)| !columns.contains(h) || rows.iter().any(|r| !is_missing(&r[j])))
+        .map(|(j, h)| !columns.contains(h) || rows.iter().any(|r| !is_unresolved(&r[j])))
         .collect();
     let mut k = 0;
     headers.retain(|_| {
@@ -2002,6 +2018,41 @@ mod tests {
             declared_templates(&h, &rows[0]),
             vec!["human", "cell-lines"]
         );
+    }
+
+    #[test]
+    fn unresolved_recommended_columns_are_left_out() {
+        // Templates 2.0.0: sample type is recommended and rejects
+        // `not available`.
+        let reg = registry();
+        let columns = reg.columns_for(&["ms-proteomics".into(), "human".into()]);
+        let sample_type = columns
+            .iter()
+            .find(|c| c.name == "characteristics[sample type]")
+            .unwrap();
+        assert!(sample_type.is_recommended() && sample_type.forbids_not_available());
+        let drop = vec!["characteristics[sample type]".to_string()];
+        let headers = || -> Vec<String> {
+            ["source name", "characteristics[sample type]"]
+                .map(String::from)
+                .to_vec()
+        };
+        let (mut h, mut rows) = (
+            headers(),
+            vec![vec!["s1".to_string(), "not available".to_string()]],
+        );
+        drop_empty_columns(&mut h, &mut rows, &drop);
+        assert_eq!(h, vec!["source name"]);
+        assert_eq!(rows[0], vec!["s1"]);
+        let (mut h, mut rows) = (
+            headers(),
+            vec![
+                vec!["s1".to_string(), "tissue".to_string()],
+                vec!["s2".to_string(), "not available".to_string()],
+            ],
+        );
+        drop_empty_columns(&mut h, &mut rows, &drop);
+        assert_eq!(h, headers());
     }
 
     #[test]

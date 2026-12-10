@@ -228,7 +228,7 @@ impl TemplateRegistry {
         problems
     }
 
-    /// `comment[sdrf template]` value, for example `NT=ms-proteomics;VV=v1.1.0`.
+    /// `comment[sdrf template]` value, for example `NT=ms-proteomics;VV=v2.0.0`.
     pub fn declaration(&self, name: &str) -> Option<String> {
         self.get(name)
             .map(|t| format!("NT={name};VV=v{}", t.version))
@@ -327,8 +327,14 @@ mod tests {
         assert!(!r.selection_problems(&["human".into()]).is_empty());
         assert_eq!(
             r.declaration("ms-proteomics").as_deref(),
-            Some("NT=ms-proteomics;VV=v1.1.0")
+            Some("NT=ms-proteomics;VV=v2.0.0")
         );
+    }
+
+    #[test]
+    fn spec_version_matches_vendored_base_template() {
+        let base = registry().get("base").unwrap().version.clone();
+        assert_eq!(crate::SDRF_SPEC_VERSION, format!("v{base}"));
     }
 
     #[test]
