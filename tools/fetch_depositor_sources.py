@@ -14,6 +14,10 @@ For each accession, this tool downloads into ``<annotations-dir>/<PXD>/``:
   that the protocols of the project name ("processed as in the project with
   the ID PXD051640"), as ``<PXD>.referenced_protocol.txt``. Template mode
   reads the enzyme from it when the own protocols name no enzyme.
+* The cell line and Cellosaurus accession of the data files whose name
+  starts with a cell line from a list in the project text that the vendored
+  dictionary does not have (Cellosaurus API), as
+  ``<PXD>.listed_cell_line.row_metadata.tsv``.
 
 Then it runs ``extract_depositor_row_metadata.py`` on the tables and writes
 ``<PXD>.depositor.row_metadata.tsv``. The data file inventory is the PRIDE
@@ -51,6 +55,14 @@ import extract_depositor_row_metadata as rows_tool  # noqa: E402
 
 TABLE_SUFFIXES = {".xlsx", ".csv", ".tsv", ".txt"}
 EUROPE_PMC = "https://www.ebi.ac.uk/europepmc/webservices/rest"
+CELLOSAURUS_API = "https://api.cellosaurus.org/search/cell-line"
+CELLOSAURUS_AC = re.compile(r"CVCL_[A-Z0-9]{4}")
+CELL_LINES = Path(__file__).resolve().parents[1] / "crates/pride-scp-sdrf/templates/cell_lines.json"
+_ITEM = r"[A-Za-z0-9][\w\-./]*"
+# A list of three or more names before "cell lines" or "cells".
+CELL_LINE_LIST = re.compile(
+    rf"((?:{_ITEM}\s*,\s*)+{_ITEM}\s*,?\s*(?:and|&)\s+{_ITEM})\s+(?:human\s+)?(?:\w+\s+)?(?:cell lines|cells|lines)\b"
+)
 USER_AGENT = "pride-scp-fetch-depositor-sources"
 
 
@@ -211,6 +223,80 @@ def archive_member_names(acc_dir: Path) -> list[str]:
     return names
 
 
+def data_inventory(files_path: Path, acc_dir: Path) -> dict[str, str]:
+    """PRIDE file list plus archive members: lowercase name -> name."""
+    known = rows_tool.inventory(files_path)
+    for member in archive_member_names(acc_dir):
+        known.setdefault(member.lower(), member)
+    return known
+
+
+def name_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def dictionary_names() -> set[str]:
+    """Names and synonyms of the vendored cell line dictionary (name keys)."""
+    entries = json.loads(CELL_LINES.read_text())["cell_lines"]
+    return {name_key(n) for e in entries for n in [e["name"], *e.get("match", [])]}
+
+
+def listed_cell_lines(project: dict, dictionary: set[str]) -> list[str]:
+    """Names in a list of cell lines in the project text ("H3255, 11-18, PC9
+    and H1975 cell lines") that are not in the vendored dictionary. The list
+    must also name a dictionary cell line."""
+    text = " ".join(str(project.get(k) or "") for k in ("title", "projectDescription", "sampleProcessingProtocol"))
+    found: list[str] = []
+    for match in CELL_LINE_LIST.finditer(text):
+        items = [x.strip() for x in re.split(r",|\band\b|&", match.group(1)) if x.strip()]
+        if any(name_key(x) in dictionary for x in items):
+            found += [x for x in items if name_key(x) not in dictionary and x not in found]
+    return found
+
+
+def cellosaurus_accession(name: str) -> str | None:
+    """Accession of the Cellosaurus entry whose primary name is ``name``."""
+    query = urllib.parse.quote(f'id:"{name}"')
+    body, _ = download(f"{CELLOSAURUS_API}?q={query}&fields=id,ac&format=tsv&rows=20", 1 << 20, timeout=60)
+    for line in (body or b"").decode("utf-8", "replace").splitlines():
+        cols = line.split("\t")
+        if len(cols) >= 2 and cols[0] == name and CELLOSAURUS_AC.fullmatch(cols[1]):
+            return cols[1]
+    return None
+
+
+def write_listed_cell_lines(accession: str, project: dict, known: dict[str, str], acc_dir: Path) -> int:
+    """Cell line and Cellosaurus accession of the data files whose name starts
+    with a listed cell line (``listed_cell_lines``) that is a Cellosaurus
+    primary name. Writes ``<PXD>.listed_cell_line.row_metadata.tsv`` and
+    returns the number of data files.
+
+    On the manually curated SDRFs of sdrf-annotated-datasets, the curated cell
+    line is this name for 53/53 data files (6 projects, even accessions) and
+    8/8 (9 projects, odd accessions).
+    """
+    rows = []
+    for name in listed_cell_lines(project, dictionary_names()):
+        files = [f for f in sorted(known.values()) if name_key(re.split(r"[_\s]", f.rsplit("/", 1)[-1])[0]) == name_key(name)]
+        if not files or not (ac := cellosaurus_accession(name)):
+            continue
+        prov = {"source_file": f"Cellosaurus {ac}", "source_sheet": "cell line list in the project text", "source_row": "",
+                "range_end": "", "archive_file": ""}
+        for data_file in files:
+            rows.append({"accession": accession, "data_file": data_file, "field": "cell_line", "value": name, **prov})
+            rows.append({"accession": accession, "data_file": data_file, "field": "cellosaurus_accession", "value": ac, **prov})
+    out = acc_dir / f"{accession}.listed_cell_line.row_metadata.tsv"
+    if rows:
+        acc_dir.mkdir(parents=True, exist_ok=True)
+        with out.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=rows_tool.FIELDS, delimiter="\t", lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+    elif out.exists():
+        out.unlink()
+    return len(rows) // 2
+
+
 def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.Namespace) -> dict:
     project = json.loads((snapshot / "projects" / f"{accession}.json").read_text())
     files_path = snapshot / "files" / f"{accession}.json"
@@ -221,8 +307,13 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
     reference_status = "reused" if args.reuse and referenced.exists() else write_referenced_protocol(
         accession, project, snapshot, acc_dir
     )
+    listed = write_listed_cell_lines(accession, project, data_inventory(files_path, acc_dir), acc_dir)
     if args.reuse and (src_dir / "manifest.tsv").exists():
-        return {**extract_accession(accession, files_path, acc_dir, args.max_table_mb << 20), "referenced": reference_status}
+        return {
+            **extract_accession(accession, files_path, acc_dir, args.max_table_mb << 20),
+            "referenced": reference_status,
+            "listed_cell_line_files": listed,
+        }
     src_dir.mkdir(parents=True, exist_ok=True)
     manifest = []
 
@@ -263,6 +354,7 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         **extract_accession(accession, files_path, acc_dir, args.max_table_mb << 20),
         "abstracts": len(abstracts),
         "referenced": reference_status,
+        "listed_cell_line_files": listed,
     }
 
 
@@ -273,9 +365,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, max_bytes
         p for p in src_dir.iterdir()
         if p.suffix.lower() in TABLE_SUFFIXES and p.name != "manifest.tsv" and p.stat().st_size <= max_bytes
     )
-    known = rows_tool.inventory(files_path)
-    for member in archive_member_names(acc_dir):
-        known.setdefault(member.lower(), member)
+    known = data_inventory(files_path, acc_dir)
     rows, conflicts = rows_tool.extract(accession, tables, known) if tables else ([], [])
     out = acc_dir / f"{accession}.depositor.row_metadata.tsv"
     if rows:

@@ -59,6 +59,9 @@ pub(crate) struct ProjectFacts {
     /// that the protocols name (annotations directory).
     #[serde(default)]
     pub referenced_protocol: String,
+    /// PRIDE reference lines (authors, title, journal) of the publications.
+    #[serde(default)]
+    pub references: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -139,6 +142,49 @@ pub(crate) fn project_facts(project: &Value) -> ProjectFacts {
         description: text("projectDescription"),
         abstracts: String::new(),
         referenced_protocol: String::new(),
+        references: project
+            .get("references")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.get("referenceLine").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+/// True when `text` names `name` as a whole phrase: no letter, digit or
+/// hyphen just before or after it, in any case.
+fn names_phrase(text: &str, name: &str) -> bool {
+    let (text, name) = (text.to_ascii_lowercase(), name.to_ascii_lowercase());
+    let joined = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-');
+    !name.is_empty()
+        && text.match_indices(&name).any(|(i, m)| {
+            !joined(text[..i].chars().next_back()) && !joined(text[i + m.len()..].chars().next())
+        })
+}
+
+/// The one PRIDE instrument of a project with two or more that the
+/// publication titles name ("... in the Orbitrap Astral Zoom Mass
+/// Spectrometer"). A name inside a longer named name does not count
+/// (Orbitrap Astral in Orbitrap Astral Zoom). On the manually curated SDRFs
+/// of sdrf-annotated-datasets, it is the curated instrument of 191/191 data
+/// files (3 projects, even accessions) and 150/150 (4 projects, odd).
+fn title_instrument(facts: &ProjectFacts) -> Option<String> {
+    let mut by_length: Vec<&String> = facts.instruments.iter().collect();
+    by_length.sort_by_key(|f| std::cmp::Reverse(name_of(f).len()));
+    let mut rest = facts.references.to_ascii_lowercase();
+    let mut named = Vec::new();
+    for fact in by_length {
+        let name = name_of(fact).to_ascii_lowercase();
+        if names_phrase(&rest, &name) {
+            named.push(fact);
+            rest = rest.replace(&name, " ");
+        }
+    }
+    match named.as_slice() {
+        [one] => instrument_term(one),
+        _ => None,
     }
 }
 
@@ -1207,9 +1253,16 @@ pub(crate) fn project_to_templates(
         acquisition.or_else(|| dda_by_absence(facts, &files).filter(|_| !declares_dia));
     // One PRIDE instrument: it applies to every run. On the corpus this is
     // the curated instrument or a model of the same family in 0.78 of the
-    // projects; several instruments give no value.
+    // projects. Two or more instruments: the one that the publication title
+    // names (`title_instrument`), else no value.
     let instrument = match facts.instruments.as_slice() {
-        [one] => instrument_term(one),
+        [one] => instrument_term(one).map(|v| (v, "project.instruments (one instrument)")),
+        [_, _, ..] => title_instrument(facts).map(|v| {
+            (
+                v,
+                "the one PRIDE instrument that the publication title names",
+            )
+        }),
         _ => None,
     };
     let cell_line_text = format!(
@@ -1371,8 +1424,8 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "comment[instrument]" if is_missing(&existing) => {
-                    if let Some(v) = &instrument {
-                        set(v.clone(), "project.instruments (one instrument)".into());
+                    if let Some((v, source)) = &instrument {
+                        set(v.clone(), source.to_string());
                     }
                 }
                 "characteristics[cell line]" if is_missing(&existing) => {
@@ -1505,7 +1558,11 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "comment[technical replicate]" if is_missing(&existing) => {
-                    if let Some(n) = technical_replicate_number(&data_file) {
+                    let table_replicate = table_value(&data_file, "technical_replicate")
+                        .filter(|(v, _)| v.parse::<u32>().is_ok_and(|n| n > 0));
+                    if let Some((v, source)) = table_replicate {
+                        set(v.clone(), format!("depositor table {source}"));
+                    } else if let Some(n) = technical_replicate_number(&data_file) {
                         set(n, "file name technical replicate token".into());
                     } else if !tech_reps {
                         // Each run is the only injection of its sample. When the
@@ -2083,6 +2140,29 @@ mod tests {
             ..Default::default()
         };
         assert!(mentions_fractionation(&hph));
+        // Two PRIDE instruments: the one that the publication title names.
+        let zoom = ProjectFacts {
+            instruments: vec![
+                "Orbitrap Astral Zoom|MS:1003442".into(),
+                "Orbitrap Astral|MS:1003378".into(),
+            ],
+            references: "Guzman UH. Proteome Profiling in the Orbitrap Astral Zoom Mass Spectrometer. MCP. 2026".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            title_instrument(&zoom).as_deref(),
+            Some("NT=Orbitrap Astral Zoom;AC=MS:1003442")
+        );
+        let both = ProjectFacts {
+            references: "Orbitrap Astral and Orbitrap Astral Zoom compared.".into(),
+            ..zoom.clone()
+        };
+        assert!(title_instrument(&both).is_none());
+        let suffix = ProjectFacts {
+            references: "Benchmarks on the Orbitrap Astral-2 prototype.".into(),
+            ..zoom
+        };
+        assert!(title_instrument(&suffix).is_none());
         let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
             species_of_strain(&names(&[

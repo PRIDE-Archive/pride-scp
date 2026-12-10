@@ -307,6 +307,28 @@ class DepositorRowMetadataTest(unittest.TestCase):
             out, _ = ROWS.extract("PXD000001", [runs], known)
         self.assertEqual([(r["data_file"], r["value"]) for r in out], [("a.raw", "1"), ("b.raw", "2")])
 
+    def test_sdrf_style_table_gives_technical_replicate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdrf = Path(tmp) / "design.tsv"
+            sdrf.write_text(
+                "source name\tcomment[technical replicate]\tcomment[fraction identifier]\tcomment[data file]\n"
+                "s1\t1\t1\ta.raw\ns1\t2\t1\tb.raw\n"
+            )
+            out, _ = ROWS.extract("PXD000001", [sdrf], {"a.raw": "a.raw", "b.raw": "b.raw"})
+        # One fraction value for the sample: a search setting, not a fraction.
+        self.assertEqual(
+            [(r["data_file"], r["field"], r["value"]) for r in out],
+            [("a.raw", "technical_replicate", "1"), ("b.raw", "technical_replicate", "2")],
+        )
+
+    def test_listed_cell_lines_outside_the_dictionary(self):
+        project = {"projectDescription": "Sites in H3255, 11-18,PC9, and H1975 cell lines were quantified."}
+        dictionary = {DEPOSITOR.name_key(n) for n in ("NCI-H3255", "H3255", "PC-9", "PC9", "NCI-H1975", "H1975")}
+        self.assertEqual(DEPOSITOR.listed_cell_lines(project, dictionary), ["11-18"])
+        # A list without a dictionary cell line gives nothing.
+        other = {"projectDescription": "Tissues from liver, kidney and heart cells."}
+        self.assertEqual(DEPOSITOR.listed_cell_lines(other, dictionary), [])
+
 
 MQPAR = """<?xml version="1.0"?>
 <MaxQuantParams>
