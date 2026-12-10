@@ -698,7 +698,10 @@ fn acquisition_from_text(facts: &ProjectFacts) -> Option<(&'static str, String)>
             format!("protocol text '{}'", m.as_str()),
         )),
         (None, Some(m)) => Some((
-            "NT=Data-independent acquisition;AC=PRIDE:0000450",
+            // Plain text: the `dia-acquisition` 1.1.0 template of released
+            // sdrf-pipelines (0.1.6, 0.1.7) accepts only this exact value;
+            // 2.0.0 also accepts it.
+            "Data-independent acquisition",
             format!("protocol text '{}'", m.as_str()),
         )),
         _ => None,
@@ -839,13 +842,20 @@ fn mentions_fractionation(facts: &ProjectFacts) -> bool {
 
 /// True when no labeling reagent word occurs in the project record or the
 /// data file names. On the manually curated SDRFs of sdrf-annotated-datasets,
-/// the curated label is then label free in 0.994 of the projects (4578/4605,
-/// even accessions) and 0.995 (4659/4682, odd). Most other projects have
+/// the curated label is then label free in 0.994 of the projects (4580/4606,
+/// even accessions) and 0.996 (4660/4680, odd). Most other projects have
 /// `isotope labeling`. Words such as `label`, `heavy` or `plex` alone do not
-/// name a reagent (`label-free`, `multiplexed`).
+/// name a reagent (`label-free`, `multiplexed`). Isotope-coded crosslinkers
+/// (`isotope labelled DSS`, `BS3-d4`) do not label the samples. In file names,
+/// an isotope symbol alone (`13C_G1`) is a sample name more often than a
+/// label.
 fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
-    let re = Regex::new(
-        r"(?i)tmt|itraq|silac|dimethyl|\b18o\b|\bh2\s*18o|\b15n\b|\b13c\b|\bicat\b|\bicpl\b|neucode|\blys-?[468]\b|\barg-?(?:6|10)\b|heavy[\s-]+(?:lysine|arginine|amino|isotope|label)|\blabel(?:l)?ed with|isobaric|reporter ion|tandem mass tag|isotop\w*[\s-]+(?:label|coded|tag)|metabolic(?:ally)? label|\bdeuterat",
+    const ISOTOPES: &str = r"\b18o\b|\b15n\b|\b13c\b";
+    const REAGENTS: &str = r"tmt|itraq|silac|dimethyl|\bh2\s*18o|\bicat\b|\bicpl\b|neucode|\blys-?[468]\b|\barg-?(?:6|10)\b|heavy[\s-]+(?:lysine|arginine|amino|isotope|label)|\blabel(?:l)?ed with|isobaric|reporter ion|tandem mass tag|isotop\w*[\s-]+(?:label|coded|tag)|metabolic(?:ally)? label|\bdeuterat";
+    let re = Regex::new(&format!("(?i){ISOTOPES}|{REAGENTS}")).unwrap();
+    let file_re = Regex::new(&format!("(?i){REAGENTS}")).unwrap();
+    let crosslinker = Regex::new(
+        r"(?i)(?:isotop\w*[\s-]+(?:label\w*|coded|tag\w*)|deuterat\w*|heavy[\s-]+isotope\w*)[^.;]{0,60}?(?:cross-?link\w*|\bdss\b|\bbs3\b|\bbs\(3\)|dsso|dsbu|\bdsg\b|\bbs2g\b|suberate|succinimidyl)|\b(?:dss|bs3|bs2g|dsg)[\s-]*d\d+\b",
     )
     .unwrap();
     let text = format!(
@@ -856,7 +866,8 @@ fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
         facts.data_protocol,
         facts.quantification_methods.join(" ")
     );
-    !re.is_match(&text) && !files.iter().any(|f| re.is_match(&f.replace('_', " ")))
+    let text = crosslinker.replace_all(&text, " ");
+    !re.is_match(&text) && !files.iter().any(|f| file_re.is_match(&f.replace('_', " ")))
 }
 
 /// Data-dependent acquisition when the protocol names no acquisition method
@@ -1855,6 +1866,21 @@ mod tests {
             ..Default::default()
         };
         assert!(!no_label_reagent(&hyphen, &files));
+        // Isotope-coded crosslinkers do not label the samples.
+        let crosslink = ProjectFacts {
+            sample_protocol:
+                "crosslinked with isotope labelled disuccinimidyl suberate (DSS-d0/d12)".into(),
+            ..Default::default()
+        };
+        assert!(no_label_reagent(&crosslink, &files));
+        // An isotope symbol in a file name is a sample name; in the text it
+        // names a label.
+        assert!(no_label_reagent(&mods, &["13C_G1_01.raw".to_string()]));
+        let n15 = ProjectFacts {
+            sample_protocol: "plants were grown on 15N medium".into(),
+            ..Default::default()
+        };
+        assert!(!no_label_reagent(&n15, &files));
         assert!(dda_by_absence(&mods, &files).is_some());
         assert!(dda_by_absence(&mods, &["WT_DIA_1.raw".to_string()]).is_none());
         let prm = ProjectFacts {
