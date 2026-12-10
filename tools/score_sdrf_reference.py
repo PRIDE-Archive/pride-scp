@@ -57,6 +57,39 @@ CORE = [
     "comment[technical replicate]",
 ]
 
+# One meaning with several names and accessions in curated SDRFs. Values of
+# one class are equal.
+SYNONYMS = {
+    "comment[dissociation method]": {
+        "hcd": {
+            "hcd", "beam-type collision-induced dissociation",
+            "higher energy beam-type collision-induced dissociation",
+            "higher energy collisional dissociation", "higher energy collision-induced dissociation",
+            "ms:1000422", "pride:0000590", "ms:1002481",
+        },
+        "cid": {"cid", "collision-induced dissociation", "ms:1000133"},
+        "etd": {"etd", "electron transfer dissociation", "ms:1000598"},
+        "ethcd": {"ethcd", "electron transfer/higher-energy collision dissociation", "ms:1002631"},
+    },
+}
+
+
+def synonym_class(column, value):
+    """Class of a value (by name or accession) in SYNONYMS, else None."""
+    classes = SYNONYMS.get(column)
+    if not classes:
+        return None
+    parts = [p.partition("=")[2] if "=" in p else p for p in value.split(";")]
+    keys = {re.sub(r"\s+", " ", p.strip().lower()) for p in parts if p.strip()}
+    found = {name for name, words in classes.items() if keys & words}
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def canonical_label(value):
+    """iTRAQ channel labels in one form: `ITRAQ114` and `iTRAQ4plex-114` give
+    `itraq-114`."""
+    return re.sub(r"(?i)\bitraq(?:\s*\d+\s*plex)?[\s_-]*(\d{3})\b", r"itraq-\1", value.strip())
+
 
 def read_table(path):
     with open(path, newline="", encoding="utf-8") as handle:
@@ -90,6 +123,8 @@ def norm_value(column, value):
     v = value.strip()
     if column == "comment[file uri]":
         return re.sub(r"^(ftp|https?)://", "", v).lower()
+    if column == LABEL:
+        v = canonical_label(v)
     if "=" in v and re.search(r"(^|;)\s*[A-Z]{2}\s*=", v):
         pairs = {}
         for part in v.split(";"):
@@ -103,6 +138,9 @@ def norm_value(column, value):
 
 
 def values_equal(column, ref, cand):
+    a_class, b_class = synonym_class(column, ref), synonym_class(column, cand)
+    if a_class and b_class:
+        return a_class == b_class
     a, b = norm_value(column, ref), norm_value(column, cand)
     if isinstance(a, str) or isinstance(b, str):
         return a == b

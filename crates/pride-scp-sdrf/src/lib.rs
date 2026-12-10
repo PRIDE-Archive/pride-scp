@@ -20139,6 +20139,60 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn template_projection_adds_optional_columns_from_sources() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.template_context = TemplateContext {
+            mode: "auto".into(),
+            templates: vec!["ms-proteomics".into(), "metaproteomics".into()],
+            facts: crate::template_projection::ProjectFacts {
+                title: "Gut metaproteome: a (pilot) study".into(),
+                sample_protocol: "Proteins were reduced with 10 mM DTT and alkylated with \
+                                  iodoacetamide. Peptides were separated by high pH reversed-phase \
+                                  fractionation."
+                    .into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let headers = [
+            "source name",
+            "characteristics[organism]",
+            "comment[data file]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let rows = vec![["s1", "gut metagenome", "a_F1.raw"]
+            .map(String::from)
+            .to_vec()];
+        let (out_headers, out_rows, _) =
+            crate::template_projection::project_to_templates(&headers, &rows, &evidence);
+        let value = |name: &str| {
+            out_headers
+                .iter()
+                .position(|h| h == name)
+                .map(|j| out_rows[0][j].clone())
+        };
+        assert_eq!(
+            value("comment[reduction reagent]").as_deref(),
+            Some("NT=Dithiothreitol (DTT);AC=PRIDE:0000608")
+        );
+        assert_eq!(
+            value("comment[alkylation reagent]").as_deref(),
+            Some("NT=Iodoacetamide (IAA);AC=PRIDE:0000599")
+        );
+        assert_eq!(
+            value("comment[fractionation method]").as_deref(),
+            Some("NT=High-pH reversed-phase chromatography (hpHRP);AC=PRIDE:0000564")
+        );
+        assert_eq!(
+            value("characteristics[project name]").as_deref(),
+            Some("Gut_metaproteome_a_pilot_study")
+        );
+        // No row has a cell line: the optional material type column is not added.
+        assert_eq!(value("characteristics[material type]"), None);
+    }
+
+    #[test]
     fn late_rows_get_isolation_and_declared_taxon_identity() {
         let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
         let ev = |id: &str, kind: &str, label: &str, text: &str| EvidenceItem {

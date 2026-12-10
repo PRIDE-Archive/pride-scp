@@ -48,6 +48,21 @@ class ScoreSdrfReference(unittest.TestCase):
         self.assertEqual(columns["source name"]["recall"], 0.0)
         self.assertEqual(columns["characteristics[disease]"]["kind"], "missing")
 
+    def test_dissociation_synonyms_and_itraq_label_spellings(self):
+        equal = module.values_equal
+        hcd = "NT=beam-type collision-induced dissociation;AC=MS:1000422"
+        self.assertTrue(equal("comment[dissociation method]", "NT=HCD;AC=PRIDE:0000590", hcd))
+        self.assertTrue(equal("comment[dissociation method]", "NT=HCD", hcd))
+        self.assertFalse(equal("comment[dissociation method]", "NT=CID;AC=MS:1000133", hcd))
+        headers = ["comment[label]", "comment[data file]"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(root / "ref.tsv", headers, [["ITRAQ114", "a.raw"], ["ITRAQ115", "a.raw"]])
+            write(root / "cand.tsv", headers, [["iTRAQ4plex-115", "a.raw"], ["iTRAQ4plex-114", "a.raw"]])
+            result = module.score([root / "ref.tsv"], root / "cand.tsv")
+        self.assertEqual(result["matched_rows"], 2)
+        self.assertEqual(result["columns"]["comment[label]"]["score"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
