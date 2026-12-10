@@ -20253,6 +20253,49 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn declared_dia_template_blocks_dda_default() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.template_context = TemplateContext {
+            // Explicit mode: the declaration stays unless a value contradicts it.
+            mode: "explicit".into(),
+            // Detection found DIA in a project keyword, which the facts do
+            // not have.
+            templates: vec!["ms-proteomics".into(), "dia-acquisition".into()],
+            ..Default::default()
+        };
+        let headers = [
+            "source name",
+            "comment[proteomics data acquisition method]",
+            "comment[data file]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let rows = vec![["s1", "not available", "a.raw"].map(String::from).to_vec()];
+        let (h, out, _) =
+            crate::template_projection::project_to_templates(&headers, &rows, &evidence);
+        let j = h
+            .iter()
+            .position(|c| c == "comment[proteomics data acquisition method]")
+            .unwrap();
+        assert_eq!(out[0][j], "not available");
+        assert!(h
+            .iter()
+            .enumerate()
+            .any(|(k, c)| c == "comment[sdrf template]"
+                && out[0][k].starts_with("NT=dia-acquisition;")));
+
+        // Without the DIA declaration, the DDA default applies.
+        evidence.template_context.templates = vec!["ms-proteomics".into()];
+        let (h, out, _) =
+            crate::template_projection::project_to_templates(&headers, &rows, &evidence);
+        let j = h
+            .iter()
+            .position(|c| c == "comment[proteomics data acquisition method]")
+            .unwrap();
+        assert_eq!(out[0][j], "NT=data-dependent acquisition;AC=PRIDE:0000627");
+    }
+
+    #[test]
     fn source_fills_keep_not_applicable() {
         let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
         evidence.template_context = TemplateContext {
