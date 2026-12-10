@@ -1,5 +1,5 @@
 {
- "commit": "c5f42f61218cf92270985cf642d4926c61a61d82",
+ "commit": "574c9fc456cc7afbf394846ca7830f98dab77d1c",
  "license": "Apache-2.0",
  "source": "https://github.com/bigbio/sdrf-templates",
  "templates": {
@@ -150,7 +150,7 @@
      "allow_not_available": false,
      "name": "comment[technical replicate]",
      "ontology_accession": "MS:1001808",
-     "requirement": "required"
+     "requirement": "recommended"
     },
     {
      "allow_not_applicable": false,
@@ -214,7 +214,7 @@
    "mutually_exclusive_with": [],
    "requires_layers": [],
    "usable_alone": false,
-   "version": "1.1.0"
+   "version": "2.0.0"
   },
   "cell-lines": {
    "columns": [
@@ -733,7 +733,7 @@
    "mutually_exclusive_with": [],
    "requires_layers": [],
    "usable_alone": false,
-   "version": "1.0.0-dev"
+   "version": "1.0.0"
   },
   "human": {
    "columns": [
@@ -1395,7 +1395,7 @@
    "mutually_exclusive_with": [],
    "requires_layers": [],
    "usable_alone": false,
-   "version": "1.0.0-dev"
+   "version": "1.0.0"
   },
   "metaproteomics": {
    "columns": [
@@ -1653,6 +1653,427 @@
     "technology"
    ],
    "usable_alone": false,
+   "version": "1.0.0"
+  },
+  "ms-imaging": {
+   "columns": [
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": false,
+     "name": "technology type",
+     "ontology_accession": "PRIDE:0000663",
+     "requirement": "required",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": false,
+     "name": "characteristics[sample stabilization]",
+     "ontology_accession": "PRIDE:0001076",
+     "requirement": "required",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": false,
+     "name": "comment[matrix]",
+     "ontology_accession": "MS:1000834",
+     "requirement": "required",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": false,
+     "name": "comment[imaging ion source]",
+     "ontology_accession": "MS:1000008",
+     "requirement": "required",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": false,
+     "cardinality": "multiple",
+     "name": "comment[instrument]",
+     "ontology_accession": "MS:1000031",
+     "requirement": "required",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": false,
+     "name": "comment[scan polarity]",
+     "ontology_accession": "MS:1000465",
+     "requirement": "required",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": false,
+     "name": "comment[pixel size x]",
+     "ontology_accession": "PRIDE:0001050",
+     "requirement": "required",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": false,
+     "name": "comment[pixel size y]",
+     "ontology_accession": "PRIDE:0001051",
+     "requirement": "required",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": true,
+     "name": "comment[ms min mz]",
+     "ontology_accession": "PRIDE:0000476",
+     "requirement": "required",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": true,
+     "name": "comment[ms max mz]",
+     "ontology_accession": "PRIDE:0000477",
+     "requirement": "required",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[ms min im]",
+     "ontology_accession": "PRIDE:0000841",
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+$"
+      }
+     ]
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[ms max im]",
+     "ontology_accession": "PRIDE:0000842",
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^[\\d.]+$"
+      }
+     ]
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": true,
+     "name": "comment[ion mobility separation]",
+     "ontology_accession": "MS:1003219",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": false,
+     "name": "comment[scan pattern]",
+     "ontology_accession": "PRIDE:0001055",
+     "requirement": "required",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": false,
+     "name": "comment[ibd binary type]",
+     "ontology_accession": "PRIDE:0001052",
+     "requirement": "required",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": true,
+     "name": "comment[spectrum representation]",
+     "ontology_accession": "MS:1000525",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": false,
+     "name": "comment[analyzer]",
+     "ontology_accession": "MS:1000443",
+     "requirement": "required",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": false,
+     "name": "characteristics[condition]",
+     "ontology_accession": "PRIDE:0001085",
+     "requirement": "recommended"
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": true,
+     "name": "characteristics[analyte class]",
+     "requirement": "recommended",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": false,
+     "name": "characteristics[tissue modification]",
+     "ontology_accession": "PRIDE:0001078",
+     "requirement": "recommended",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[linescan sequence]",
+     "ontology_accession": "PRIDE:0001059",
+     "requirement": "recommended",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[line scan orientation]",
+     "ontology_accession": "PRIDE:0001064",
+     "requirement": "recommended",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[line scan direction]",
+     "ontology_accession": "PRIDE:0001067",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[matrix application method]",
+     "ontology_accession": "MS:1000833",
+     "requirement": "recommended",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": true,
+     "name": "comment[target material]",
+     "ontology_accession": "PRIDE:0001079",
+     "requirement": "recommended",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[section thickness]",
+     "ontology_accession": "PRIDE:0001080",
+     "requirement": "recommended",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[laser shots per spectrum]",
+     "ontology_accession": "PRIDE:0001072",
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+$"
+      }
+     ]
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[laser repetition rate]",
+     "ontology_accession": "PRIDE:0001073",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[laser focus diameter]",
+     "ontology_accession": "MS:1000844",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": true,
+     "name": "comment[tissue section]",
+     "requirement": "recommended",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": true,
+     "name": "comment[optical image file]",
+     "ontology_accession": "PRIDE:0001074",
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "characteristics[sample growth conditions]",
+     "ontology_accession": "EFO:0000001",
+     "requirement": "optional"
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[acquisition date]",
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[mounting method]",
+     "ontology_accession": "PRIDE:0001081",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[washing method]",
+     "ontology_accession": "PRIDE:0001084",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[solvent]",
+     "ontology_accession": "PRIDE:0001075",
+     "requirement": "optional"
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[spray voltage]",
+     "ontology_accession": "PRIDE:0001087",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[solvent flow rate]",
+     "ontology_accession": "PRIDE:0001088",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[primary ion species]",
+     "ontology_accession": "PRIDE:0001090",
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[beam energy]",
+     "ontology_accession": "PRIDE:0001091",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[beam current]",
+     "ontology_accession": "PRIDE:0001092",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[primary ion dose density]",
+     "ontology_accession": "PRIDE:0001093",
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+(\\.\\d+)?([eE][+-]?\\d+)?\\s*ions/cm(2|\\^2|\u00b2)$"
+      }
+     ]
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": true,
+     "name": "comment[resolving power]",
+     "ontology_accession": "MS:1000800",
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^\\d+(\\.\\d+)? at \\d+(\\.\\d+)? m/z$"
+      }
+     ]
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": true,
+     "name": "comment[mass calibration]",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": false,
+     "allow_not_available": true,
+     "name": "comment[spectral alignment]",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "comment[normalization method]",
+     "ontology_accession": "MS:1001484",
+     "requirement": "optional",
+     "value_patterns": []
+    }
+   ],
+   "description": "SDRF template for mass spectrometry imaging (MSI) experiments including MALDI, DESI, and SIMS imaging. Extends sample-metadata with MSI-specific spatial acquisition parameters derived from the IMS ontology.",
+   "excludes": [],
+   "extends": "sample-metadata",
+   "layer": "technology",
+   "mutually_exclusive_with": [
+    "ms-proteomics",
+    "affinity-proteomics"
+   ],
+   "requires_layers": [],
+   "usable_alone": true,
    "version": "1.0.0"
   },
   "ms-metabolomics": {
@@ -1915,7 +2336,7 @@
    ],
    "requires_layers": [],
    "usable_alone": true,
-   "version": "1.0.0-dev"
+   "version": "1.0.0"
   },
   "ms-proteomics": {
    "columns": [
@@ -2293,7 +2714,7 @@
    ],
    "requires_layers": [],
    "usable_alone": true,
-   "version": "1.1.0"
+   "version": "2.0.0"
   },
   "oncology-metadata": {
    "columns": [
@@ -2572,7 +2993,7 @@
      "allow_not_available": false,
      "name": "characteristics[biological replicate]",
      "ontology_accession": "MS:1001809",
-     "requirement": "required",
+     "requirement": "recommended",
      "value_patterns": [
       {
        "case_sensitive": false,
@@ -2682,7 +3103,7 @@
    "mutually_exclusive_with": [],
    "requires_layers": [],
    "usable_alone": false,
-   "version": "1.0.0"
+   "version": "2.0.0"
   },
   "single-cell": {
    "columns": [
@@ -3697,6 +4118,62 @@
     {
      "allow_not_applicable": true,
      "allow_not_available": true,
+     "name": "characteristics[water body type]",
+     "ontology_accession": "PRIDE:0001004",
+     "requirement": "required",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "characteristics[filter type]",
+     "ontology_accession": "PRIDE:0001097",
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "characteristics[filter size]",
+     "ontology_accession": "PRIDE:0001099",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "cardinality": "multiple",
+     "name": "characteristics[prefilter type]",
+     "ontology_accession": "PRIDE:0001098",
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^.+$"
+      }
+     ]
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "characteristics[sample collection time]",
+     "ontology_accession": "GENEPIO:0100764",
+     "requirement": "optional",
+     "value_patterns": [
+      {
+       "case_sensitive": false,
+       "pattern": "^([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d)?(Z|[+-][01]\\d:[0-5]\\d)?$"
+      }
+     ]
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
      "name": "characteristics[sampling depth zone]",
      "ontology_accession": "PRIDE:0001005",
      "requirement": "recommended",
@@ -4036,6 +4513,62 @@
      "allow_not_available": true,
      "name": "characteristics[bromide]",
      "ontology_accession": "PRIDE:0000771",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "characteristics[total dissolved iron concentration]",
+     "ontology_accession": "PRIDE:0001043",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "characteristics[total dissolved zinc concentration]",
+     "ontology_accession": "PRIDE:0001037",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "characteristics[total dissolved cobalt concentration]",
+     "ontology_accession": "PRIDE:0001038",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "characteristics[total dissolved cadmium concentration]",
+     "ontology_accession": "PRIDE:0001040",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "characteristics[total dissolved copper concentration]",
+     "ontology_accession": "PRIDE:0001039",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "characteristics[total dissolved nickel concentration]",
+     "ontology_accession": "PRIDE:0001041",
+     "requirement": "optional",
+     "value_patterns": []
+    },
+    {
+     "allow_not_applicable": true,
+     "allow_not_available": true,
+     "name": "characteristics[total dissolved manganese concentration]",
+     "ontology_accession": "PRIDE:0001042",
      "requirement": "optional",
      "value_patterns": []
     },
