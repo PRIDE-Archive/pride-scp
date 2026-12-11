@@ -3884,7 +3884,9 @@ fn apply_depositor_row_values(
                     .unwrap_or(&value)
                     .to_ascii_lowercase();
                 let names_row_value_in_list = item.field == "instrument"
-                    && (current.contains(',') || current.contains(" and "))
+                    && (current.contains(',')
+                        || current.contains(" and ")
+                        || current.contains(" or "))
                     && current.to_ascii_lowercase().contains(&row_name);
                 if is_missing_cell_value(&current)
                     || project_level
@@ -6366,6 +6368,119 @@ fn registered_source_gap_guidance(evidence: &DatasetEvidence, action: &str) -> S
     )
 }
 
+const MATERIALIZE_DEPOSITOR_SOURCES_ACTION: &str = "MATERIALIZE_DEPOSITOR_SOURCES";
+const MATERIALIZE_SEARCH_SOURCES_ACTION: &str = "MATERIALIZE_SEARCH_SOURCES";
+
+fn materialization_roots(evidence: &DatasetEvidence) -> Result<(PathBuf, PathBuf)> {
+    let project_path = PathBuf::from(&evidence.project_json_path);
+    let snapshot = project_path
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| anyhow!("cannot derive snapshot root from project metadata path"))?
+        .to_path_buf();
+    let annotations = evidence
+        .annotation_sources
+        .iter()
+        .map(PathBuf::from)
+        .find_map(|path| {
+            path.parent()
+                .and_then(Path::parent)
+                .and_then(Path::parent)
+                .filter(|candidate| candidate.is_dir())
+                .map(Path::to_path_buf)
+        })
+        .or_else(|| {
+            snapshot
+                .parent()
+                .map(|root| root.join("annotations"))
+                .filter(|candidate| candidate.is_dir())
+        })
+        .ok_or_else(|| anyhow!("cannot derive annotations root from registered source paths"))?;
+    Ok((snapshot, annotations))
+}
+
+fn materialize_registered_sources(evidence: &mut DatasetEvidence, action: &str) -> Result<String> {
+    let (snapshot, annotations) = materialization_roots(evidence)?;
+    let script_name = match action {
+        MATERIALIZE_DEPOSITOR_SOURCES_ACTION => "fetch_depositor_sources.py",
+        MATERIALIZE_SEARCH_SOURCES_ACTION => "fetch_search_parameters.py",
+        _ => bail!("unsupported source materialization action {action}"),
+    };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools")
+        .join(script_name);
+    if !script.is_file() {
+        bail!(
+            "source materialization tool is missing: {}",
+            script.display()
+        );
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let accessions_file = std::env::temp_dir().join(format!(
+        "pride_scp_materialize_{}_{}.txt",
+        evidence.accession, nonce
+    ));
+    fs::write(&accessions_file, format!("{}\n", evidence.accession))?;
+    let output = Command::new("timeout")
+        .args(["300", "python3"])
+        .arg(&script)
+        .args(["--snapshot", snapshot.to_string_lossy().as_ref()])
+        .args([
+            "--accessions-file",
+            accessions_file.to_string_lossy().as_ref(),
+        ])
+        .args(["--annotations-dir", annotations.to_string_lossy().as_ref()])
+        .output()
+        .with_context(|| format!("run source materialization tool {}", script.display()))?;
+    let _ = fs::remove_file(&accessions_file);
+    if !output.status.success() {
+        let mut detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if detail.is_empty() {
+            detail = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        }
+        bail!(
+            "{} failed with {}{}",
+            script.display(),
+            output.status,
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!(": {detail}")
+            }
+        );
+    }
+
+    let source_dir = annotations.join(&evidence.accession).join("sources");
+    if source_dir.is_dir() {
+        let mut discovered = fs::read_dir(&source_dir)?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .collect::<Vec<_>>();
+        discovered.sort();
+        for path in discovered {
+            let path = path.display().to_string();
+            if !evidence
+                .annotation_sources
+                .iter()
+                .any(|existing| existing == &path)
+            {
+                evidence.annotation_sources.push(path);
+            }
+        }
+    }
+    evidence.annotation_sources.sort();
+    evidence.annotation_sources.dedup();
+    Ok(format!(
+        "{} materialized trusted sources under {}",
+        script.display(),
+        source_dir.display()
+    ))
+}
+
 const PRIDEQC_ACTION: &str = "RUN_PRIDEQC_TMT_REPORTER_EVIDENCE";
 const DEFAULT_PRIDEQC_PACKAGE: &str =
     "prideQC @ git+https://github.com/PRIDE-Archive/prideQC.git@1710121";
@@ -6770,6 +6885,52 @@ fn execute_evidence_actions(
                         matched_evidence_refs: Vec::new(),
                         summary: format!(
                             "{}prideQC evidence action was not completed and no SDRF value was inferred: {error:#}; reason={}",
+                            normalization_note,
+                            request.reason
+                        ),
+                    }),
+                }
+                continue;
+            }
+
+            if matches!(
+                effective_action.as_str(),
+                MATERIALIZE_DEPOSITOR_SOURCES_ACTION | MATERIALIZE_SEARCH_SOURCES_ACTION
+            ) {
+                match materialize_registered_sources(evidence, &effective_action) {
+                    Ok(note) => {
+                        let retrieval_action = "SEARCH_STRUCTURED_DESIGN";
+                        let refs =
+                            retrieve_from_registered_sources(evidence, retrieval_action, &query);
+                        let outcome = if refs.is_empty() { "materialized" } else { "matched" };
+                        out.push(EvidenceActionResult {
+                            round,
+                            action: effective_action,
+                            normalized_from_action,
+                            target_fields: request.target_fields.clone(),
+                            query,
+                            outcome: outcome.into(),
+                            matched_evidence_refs: refs.clone(),
+                            summary: format!(
+                                "{}{}; refreshed {} trusted evidence item(s) with {}; reason={}",
+                                normalization_note,
+                                note,
+                                refs.len(),
+                                retrieval_action,
+                                request.reason
+                            ),
+                        });
+                    }
+                    Err(error) => out.push(EvidenceActionResult {
+                        round,
+                        action: effective_action,
+                        normalized_from_action,
+                        target_fields: request.target_fields.clone(),
+                        query,
+                        outcome: "tool_unavailable".into(),
+                        matched_evidence_refs: Vec::new(),
+                        summary: format!(
+                            "{}source materialization did not complete and no SDRF value was inferred: {error:#}; reason={}",
                             normalization_note,
                             request.reason
                         ),

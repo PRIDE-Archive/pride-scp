@@ -1267,6 +1267,8 @@ fn scientific_agent_schema(
         "EXPAND_EVIDENCE_CONTEXT",
         "LOOKUP_KG_TERM",
         "COMPARE_CONFLICTING_EVIDENCE",
+        "MATERIALIZE_DEPOSITOR_SOURCES",
+        "MATERIALIZE_SEARCH_SOURCES",
     ];
     if allow_prideqc {
         search_action_names.push("RUN_PRIDEQC_TMT_REPORTER_EVIDENCE");
@@ -2252,7 +2254,7 @@ CURRENT COMMAND POLICY: {read_policy}\n\
 - RELEASE VALIDATION RULE: every candidate is checked by both the internal Rust validator and the configured external parse_sdrf template and OLS validators. Treat external error messages in the validation history as authoritative release blockers. A locally valid candidate is not complete while any external validator run fails.\n\
 - task_id must exactly equal the ACTIVE TASK id. Rust derives task status and chooses when compilation/validation is useful. You do NOT request compile/finish or mark validator-backed tasks resolved.\n\
 - read_evidence: use when an existing promising E#### excerpt is insufficient. Rust reads a larger bounded window from only registered trusted sources and returns it on the next turn.\n\
-  - search_evidence: use only when focused candidates plus already-read context do not answer the task. It searches registered/trusted publication, supplement, structured-design, repository metadata, exact-RAW-name, KG, or conflict-evidence sources only; registered annotation .txt/.tsv/.csv files are valid structured-design sources. If a search returns no_match, treat that as an evidence-acquisition gap: use a different query/document_hint or materialize the missing trusted archive/table source with the named repository extraction tool before concluding that evidence is absent. It is NOT arbitrary web browsing.\n\
+  - search_evidence: use only when focused candidates plus already-read context do not answer the task. It searches registered/trusted publication, supplement, structured-design, repository metadata, exact-RAW-name, KG, or conflict-evidence sources only; registered annotation .txt/.tsv/.csv files are valid structured-design sources. If a search returns no_match, treat that as an evidence-acquisition gap: use a different query/document_hint or request MATERIALIZE_DEPOSITOR_SOURCES for depositor/sample tables or MATERIALIZE_SEARCH_SOURCES for MaxQuant/search-engine files. Those actions run only the bounded repository tools on the current accession, refresh trusted source paths, and return results for a new query. It is NOT arbitrary web browsing.\n\
   {prideqc_contract}\n\
   - {edit_contract}\n\
 - {escalation_contract}\n\n\
@@ -11761,6 +11763,8 @@ fn search_actions_for_command(
         "EXPAND_EVIDENCE_CONTEXT",
         "LOOKUP_KG_TERM",
         "COMPARE_CONFLICTING_EVIDENCE",
+        "MATERIALIZE_DEPOSITOR_SOURCES",
+        "MATERIALIZE_SEARCH_SOURCES",
     ]
     .into_iter()
     .collect::<BTreeSet<_>>();

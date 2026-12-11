@@ -474,13 +474,37 @@ fn search_modifications(
 /// A tolerance value (`10 ppm`, `0.02 Da`) named once in the text, after the
 /// given keyword. Several distinct values give no answer.
 fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
+    let direct = Regex::new(&format!(
+        r"(?i)(\d+(?:\.\d+)?)\s*(ppm|mda|da|th)\s+(?:for|of|on)\s+(?:the\s+)?(?:{keyword})\b"
+    ))
+    .ok()?;
     let re = Regex::new(&format!(
         r"(?i)(?:{keyword})[^.;]{{0,60}}?(\d+(?:\.\d+)?)\s*(ppm|mda|da|th)\b"
     ))
     .ok()?;
     let mut values = BTreeSet::new();
     let mut snippet = String::new();
+    for c in direct.captures_iter(text) {
+        let unit = match c[2].to_ascii_lowercase().as_str() {
+            "ppm" => "ppm",
+            "mda" => "mDa",
+            _ => "Da",
+        };
+        values.insert(format!("{} {unit}", &c[1]));
+        if snippet.is_empty() {
+            snippet = c[0].to_string();
+        }
+    }
     for c in re.captures_iter(text) {
+        let whole_start = c.get(0).map(|m| m.start()).unwrap_or(0);
+        let number_start = c
+            .get(1)
+            .map(|m| m.start().saturating_sub(whole_start))
+            .unwrap_or(0);
+        let prefix = c.get(0).map(|m| &m.as_str()[..number_start]).unwrap_or("");
+        if prefix.to_ascii_lowercase().contains(" and ") {
+            continue;
+        }
         let unit = match c[2].to_ascii_lowercase().as_str() {
             "ppm" => "ppm",
             "mda" => "mDa",
