@@ -22299,6 +22299,46 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn build_evidence_loads_typed_sample_group_claims() {
+        let root = scratch("build-evidence-sample-claims");
+        let snapshot = root.join("snapshot");
+        fs::create_dir_all(snapshot.join("projects")).unwrap();
+        fs::create_dir_all(snapshot.join("files")).unwrap();
+        fs::write(snapshot.join("projects/PXD000002.json"), "{}").unwrap();
+        fs::write(snapshot.join("files/PXD000002.json"), "[]").unwrap();
+        let annotation_dir = root.join("PXD000002");
+        fs::create_dir_all(&annotation_dir).unwrap();
+        fs::write(
+            annotation_dir.join("Sample_Information.txt"),
+            "Raw File\tExperiment\tBiological Replicates\nrun_01.raw\tMono-culture Sample 1\t3\n",
+        )
+        .unwrap();
+        let opts = SdrfAnnotateOptions {
+            snapshot_dir: snapshot,
+            annotations_dir: root.clone(),
+            publication_manifest: None,
+            manuscript_text_paths: Vec::new(),
+            output_dir: root.join("output"),
+            resolved_sdrf_dir: None,
+            prideqc_raw_evidence: None,
+            prideqc_enabled: false,
+            prideqc_work_dir: None,
+            prideqc_install_if_missing: false,
+            prideqc_max_files: 1,
+            max_evidence_items: 100,
+            max_evidence_chars: 10_000,
+            template_mode: "single-cell".into(),
+        };
+        let evidence = build_evidence(&opts, "PXD000002").unwrap();
+        assert!(evidence.evidence.iter().any(|item| {
+            item.source_kind == "typed_sample_group_claim"
+                && item.text.contains("raw_file=run_01.raw")
+                && item.text.contains("experiment=Mono-culture Sample 1")
+        }));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn source_name_standard_token_is_word_bounded() {
         assert!(source_name_has_token("HeLa_500pg_standard", "standard"));
         assert!(source_name_has_token("standard-01", "standard"));
