@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod design_discovery;
 mod late_library_acquisition;
+mod parameter_evidence;
 mod scientific_agent;
 mod template_cell_lines;
 pub mod template_detection;
@@ -26,6 +27,10 @@ mod template_projection;
 pub mod templates;
 pub use design_discovery::{
     discover_sdrf_designs, SdrfDesignDiscoveryOptions, SdrfDesignDiscoverySummary,
+};
+pub use parameter_evidence::{
+    parse_parameters_file, parse_parameters_text, SearchParameterEvidenceClaim,
+    SearchParameterEvidenceKind,
 };
 pub use scientific_agent::{
     run_scientific_sdrf_agent, SdrfScientificAgentOptions, SdrfScientificAgentSummary,
