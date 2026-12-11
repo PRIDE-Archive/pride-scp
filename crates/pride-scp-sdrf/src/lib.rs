@@ -6062,11 +6062,17 @@ fn evidence_item_matches_action(item: &EvidenceItem, action: &str) -> bool {
         }
         "SEARCH_STRUCTURED_DESIGN" => {
             kind.contains("supp")
+                || kind.contains("annotation")
                 || kind.contains("design")
                 || label.contains("design")
+                || label.contains("sample")
+                || label.contains("experiment")
+                || label.contains("information")
+                || label.contains("annotation")
                 || label.ends_with(".xlsx")
                 || label.ends_with(".csv")
                 || label.ends_with(".tsv")
+                || label.ends_with(".txt")
                 || label.ends_with(".json")
         }
         "SEARCH_REPOSITORY_METADATA" => kind.contains("pride") || kind.contains("repository"),
@@ -6100,13 +6106,25 @@ fn source_file_is_relevant_to_action(path: &Path, action: &str) -> bool {
         .to_ascii_lowercase();
     match action {
         "SEARCH_PUBLICATION" => true,
-        "SEARCH_SUPPLEMENT" => name.contains("supp") || name.contains("support"),
+        "SEARCH_SUPPLEMENT" => {
+            name.contains("supp")
+                || name.contains("support")
+                || name.contains("sample")
+                || name.contains("experiment")
+                || name.contains("annotation")
+                || name.contains("information")
+        }
         "SEARCH_STRUCTURED_DESIGN" => {
             name.contains("design")
+                || name.contains("sample")
+                || name.contains("experiment")
+                || name.contains("annotation")
+                || name.contains("information")
                 || name.ends_with(".csv")
                 || name.ends_with(".tsv")
                 || name.ends_with(".json")
                 || name.ends_with(".xlsx")
+                || name.ends_with(".txt")
         }
         "SEARCH_REPOSITORY_METADATA" => true,
         "SEARCH_EXACT_RAW_NAME" | "EXPAND_EVIDENCE_CONTEXT" | "COMPARE_CONFLICTING_EVIDENCE" => {
@@ -6317,6 +6335,35 @@ fn retrieve_from_registered_sources(
         }
     }
     refs
+}
+
+fn registered_source_gap_guidance(evidence: &DatasetEvidence, action: &str) -> String {
+    let mut candidates = evidence
+        .manuscript_sources
+        .iter()
+        .chain(evidence.annotation_sources.iter())
+        .filter_map(|path| {
+            let path = Path::new(path);
+            (path.is_file() && source_file_is_relevant_to_action(path, action))
+                .then(|| path.display().to_string())
+        })
+        .collect::<Vec<_>>();
+    candidates.sort();
+    candidates.dedup();
+    if candidates.is_empty() {
+        return format!(
+            "no registered source matched; this is an evidence-acquisition gap, not evidence absence. Materialize more trusted sources before retrying: depositor tables via tools/fetch_depositor_sources.py, MaxQuant/search files via tools/fetch_search_parameters.py, or archive members via tools/list_archive_members.py"
+        );
+    }
+    let preview = candidates
+        .iter()
+        .take(6)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "no registered source matched; inspect a different query or document_hint against these registered candidates: {preview}. If the needed table is inside an archive, materialize it with tools/fetch_depositor_sources.py, tools/fetch_search_parameters.py, or tools/list_archive_members.py before retrying"
+    )
 }
 
 const PRIDEQC_ACTION: &str = "RUN_PRIDEQC_TMT_REPORTER_EVIDENCE";
@@ -6751,8 +6798,9 @@ fn execute_evidence_actions(
                 (
                     "no_match".to_string(),
                     format!(
-                        "{}no matching trusted evidence found for typed query {}; do not repeat this action/query; reason={}",
+                        "{}{} for typed query {}; do not repeat this action/query; reason={}",
                         normalization_note,
+                        registered_source_gap_guidance(evidence, &effective_action),
                         evidence_query_display(&query),
                         request.reason
                     ),
@@ -20055,6 +20103,92 @@ mod tests {
         let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
         assert_eq!(results[0].outcome, "matched");
         assert_eq!(results[0].matched_evidence_refs, vec!["E0001"]);
+    }
+
+    #[test]
+    fn structured_design_search_reads_registered_sample_information_text() {
+        let path = std::env::temp_dir().join(format!(
+            "pride_scp_sample_information_{}.txt",
+            std::process::id()
+        ));
+        fs::write(
+            &path,
+            "Sample 5\tHomotypic co-cultures\nSample 6\tHeterotypic co-cultures\n",
+        )
+        .unwrap();
+        let mut evidence = DatasetEvidence {
+            accession: "PXD052917".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![path.display().to_string()],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        let actions = vec![EvidenceActionRequest {
+            action: "SEARCH_STRUCTURED_DESIGN".into(),
+            reason: "find the sample-to-label design table".into(),
+            target_fields: vec!["label".into()],
+            queries: vec![EvidenceQuery {
+                match_kind: "terms_all".into(),
+                value: String::new(),
+                terms: vec!["Sample 5".into(), "co-cultures".into()],
+                document_hint: "Sample_Information.txt".into(),
+            }],
+        }];
+        let mut attempted = BTreeSet::new();
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        assert_eq!(results[0].outcome, "matched");
+        assert_eq!(results[0].matched_evidence_refs.len(), 1);
+        assert!(evidence.evidence.iter().any(|item| {
+            item.source_label == path.display().to_string() && item.text.contains("Sample 5")
+        }));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn no_match_reports_registered_sources_and_extraction_tools() {
+        let path = std::env::temp_dir().join(format!(
+            "pride_scp_missing_design_{}.txt",
+            std::process::id()
+        ));
+        fs::write(&path, "sample table without the requested token").unwrap();
+        let mut evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![path.display().to_string()],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        let actions = vec![EvidenceActionRequest {
+            action: "SEARCH_STRUCTURED_DESIGN".into(),
+            reason: "identify the missing sample map".into(),
+            target_fields: vec!["label".into()],
+            queries: vec![EvidenceQuery {
+                match_kind: "identifier".into(),
+                value: "missing-channel-map".into(),
+                terms: vec![],
+                document_hint: "sample_information.txt".into(),
+            }],
+        }];
+        let mut attempted = BTreeSet::new();
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        assert_eq!(results[0].outcome, "no_match");
+        assert!(results[0].summary.contains("registered candidates"));
+        assert!(results[0].summary.contains("fetch_depositor_sources.py"));
+        let _ = fs::remove_file(path);
     }
 
     #[test]
