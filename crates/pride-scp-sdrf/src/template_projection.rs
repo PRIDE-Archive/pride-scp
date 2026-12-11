@@ -23,7 +23,7 @@
 //! names the source. Columns without a source stay `not available`.
 
 use crate::templates::{order_headers, registry};
-use crate::{DatasetEvidence, ValidationIssue};
+use crate::{DatasetEvidence, RawFile, ValidationIssue};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -650,6 +650,74 @@ fn file_stem(file: &str) -> &str {
     file
 }
 
+/// A PEAK aggregate is not an acquisition row when the project also deposits
+/// several RAW fraction or RunN members with the same stem (`sample.mzML`
+/// beside `sample_F1.raw` or `sample_Run1.raw`, ...). RunN aggregates are only
+/// removed when the protocol establishes injection-scope technical replicates.
+fn is_peak_fraction_aggregate(
+    file: &str,
+    raw_files: &[RawFile],
+    injection_tech_reps: bool,
+) -> bool {
+    let Some(peak) = raw_files
+        .iter()
+        .find(|raw| raw.file_name.eq_ignore_ascii_case(file))
+    else {
+        return false;
+    };
+    if !peak.category.eq_ignore_ascii_case("PEAK") {
+        return false;
+    }
+    let stem = file_stem(file).to_ascii_lowercase();
+    if raw_files.iter().any(|raw| {
+        raw.category.eq_ignore_ascii_case("RAW")
+            && file_stem(&raw.file_name).eq_ignore_ascii_case(file_stem(file))
+    }) {
+        return true;
+    }
+    let prefix = Regex::new(r"(?i)^(.*?)[_\-.](?:f|fr|fraction)0*\d+$").unwrap();
+    let fraction_members = raw_files
+        .iter()
+        .filter(|raw| raw.category.eq_ignore_ascii_case("RAW"))
+        .filter(|raw| {
+            let raw_stem = file_stem(&raw.file_name).to_ascii_lowercase();
+            let Some(caps) = prefix.captures(&raw_stem) else {
+                return false;
+            };
+            caps[1] == stem
+        })
+        .count();
+    if fraction_members >= 2 {
+        return true;
+    }
+    if !injection_tech_reps {
+        return false;
+    }
+    // Converted PEAK files sometimes omit the biological-replicate token that
+    // is present in the deposited RAW name. Treat them as companion files only
+    // when removing that bounded token produces an exact RAW stem match.
+    let biological_replicate = Regex::new(r"(?i)_br\d+_").unwrap();
+    let normalized_peak = biological_replicate.replace_all(&stem, "_");
+    if raw_files.iter().any(|raw| {
+        raw.category.eq_ignore_ascii_case("RAW")
+            && biological_replicate
+                .replace_all(&file_stem(&raw.file_name).to_ascii_lowercase(), "_")
+                == normalized_peak
+    }) {
+        return true;
+    }
+    let run = Regex::new(r"(?i)^(.*?)[_\-.]run0*\d+$").unwrap();
+    raw_files
+        .iter()
+        .filter(|raw| raw.category.eq_ignore_ascii_case("RAW"))
+        .filter(|raw| {
+            let raw_stem = file_stem(&raw.file_name).to_ascii_lowercase();
+            run.captures(&raw_stem).is_some_and(|caps| caps[1] == stem)
+        })
+        .count()
+        >= 2
+}
+
 /// Data files that form a numbered series (`sample_01` .. `sample_12`) in a
 /// fractionated project. A series has at least five members, numbers that run
 /// without gaps from 1, and no replicate, run or time word before the number
@@ -878,10 +946,35 @@ fn run_token_replicates(files: &[String], injection_tech_reps: bool) -> HashMap<
         let key = format!("{}|{}", &stem[..start], &stem[end..]).to_ascii_lowercase();
         groups.entry(key).or_default().push((file.clone(), n));
     }
+    let complete_maxes: Vec<u32> = groups
+        .values()
+        .filter_map(|members| {
+            let numbers: BTreeSet<u32> = members.iter().map(|(_, n)| *n).collect();
+            let max = *numbers.iter().max()?;
+            (members.len() >= 2
+                && numbers.len() == members.len()
+                && numbers.iter().copied().eq(1..=max))
+            .then_some(max)
+        })
+        .collect();
+    let established_max = complete_maxes.iter().copied().max();
+    let established_groups = complete_maxes.len();
     let mut out = HashMap::new();
     for members in groups.values() {
         let numbers: BTreeSet<u32> = members.iter().map(|(_, n)| *n).collect();
-        if members.len() >= 2 && numbers.len() == members.len() && numbers.first() == Some(&1) {
+        let complete = members.len() >= 2
+            && numbers.len() == members.len()
+            && numbers
+                .iter()
+                .copied()
+                .eq(1..=*numbers.iter().max().unwrap_or(&0));
+        let incomplete_supported = established_groups >= 2
+            && established_max.is_some_and(|max| {
+                members.len() >= 2
+                    && numbers.len() == members.len()
+                    && numbers.iter().all(|n| *n <= max)
+            });
+        if complete || incomplete_supported {
             for (file, n) in members {
                 out.insert(file.clone(), n.to_string());
             }
@@ -890,11 +983,77 @@ fn run_token_replicates(files: &[String], injection_tech_reps: bool) -> HashMap<
     out
 }
 
-/// Technical replicate numbers for paired files such as `sample_07.raw` and
+/// Technical replicate numbers for files whose trailing number follows a
+/// `BRN_SampleN` token. The rule requires injection-scope technical replicate
+/// wording and strong project-level evidence that these suffixes form complete
+/// contiguous replicate groups. Dates and instrument prefixes are ignored, so
+/// multiple acquisition days for one biological sample join the same group.
+fn sample_suffix_replicates(
+    files: &[String],
+    injection_tech_reps: bool,
+) -> HashMap<String, String> {
+    if !injection_tech_reps {
+        return HashMap::new();
+    }
+    let token = Regex::new(r"(?i)(?:^|[_\-.])(br\d+_sample\d+)[_\-.]0*(\d+)$").unwrap();
+    let mut groups: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
+    for file in files {
+        let stem = file_stem(file);
+        let Some(caps) = token.captures(stem) else {
+            continue;
+        };
+        let Ok(n) = caps[2].parse::<u32>() else {
+            continue;
+        };
+        groups
+            .entry(caps[1].to_ascii_lowercase())
+            .or_default()
+            .push((file.clone(), n));
+    }
+    let complete_groups: Vec<&Vec<(String, u32)>> = groups
+        .values()
+        .filter(|members| members.len() >= 2 && members.iter().all(|(_, n)| *n > 0))
+        .collect();
+    // A few accidental names ending in `_SampleN_k` are not enough to infer
+    // injection replicates. Require several independently complete groups and
+    // at least 80% complete coverage of this naming family.
+    if complete_groups.len() < 3 || complete_groups.len() * 5 < groups.len() * 4 {
+        return HashMap::new();
+    }
+    let mut out = HashMap::new();
+    for members in complete_groups {
+        // The trailing k is not globally unique. The same biological sample
+        // can be acquired on multiple dates with another `_1` suffix. Order
+        // by the complete file name, which places the acquisition date before
+        // the suffix, then assign the technical replicate ordinal.
+        let mut ordered = members.clone();
+        ordered.sort_by(|(left, _), (right, _)| left.cmp(right));
+        for (ordinal, (file, _)) in ordered.into_iter().enumerate() {
+            out.insert(file, (ordinal + 1).to_string());
+        }
+    }
+    out
+}
+
+/// Technical replicate numbers for files such as `sample_07.raw` and
 /// `sample_repeat_07.raw`. The numeric suffix is deliberately not used as the
 /// replicate number because it commonly identifies a fraction. This rule
 /// fires only when the protocol already establishes injection-scope duplicate
-/// runs and every repeat file has exactly one unpaired partner.
+/// runs.
+///
+/// A file with one bounded `repeat` token is run 2 and its base file (the
+/// name without the token) is run 1. Deposits are often incomplete (one
+/// repeat whose original run is missing, or a sub-experiment that was run
+/// once), so pairing is checked per name family: the stem with every digit
+/// run replaced by `#` (`phospho_exp#_#`). Within a family that has at least
+/// one deposited pair, an unpaired repeat is still run 2 and an unpaired
+/// base is still run 1 (the first or only injection). Files of other
+/// families get no value.
+///
+/// The rule gives no value at all when the naming is ambiguous: a stem with
+/// two `repeat` tokens, two repeat files of one base, a repeat file that also
+/// has a technical replicate or run token, fewer than two pairs, or fewer
+/// than half of the repeat files paired with a deposited base.
 fn paired_repeat_replicates(
     files: &[String],
     injection_tech_reps: bool,
@@ -902,40 +1061,90 @@ fn paired_repeat_replicates(
     if !injection_tech_reps {
         return HashMap::new();
     }
-    let repeat = Regex::new(r"(?i)^(.*?)(?:[_\-.])repeat([_\-.].*)$").unwrap();
-    let names: BTreeSet<String> = files
-        .iter()
-        .map(|f| file_stem(f).to_ascii_lowercase())
-        .collect();
-    let mut pairs = Vec::new();
+    let repeat = Regex::new(r"(?i)^(.*?)[_\-.]repeat((?:[_\-.].*)?)$").unwrap();
+    let run_token = Regex::new(r"(?i)(?:^|[_\-. ])run[_\-]?\d{1,2}(?:[_\-. ]|$)").unwrap();
+    let digits = Regex::new(r"\d+").unwrap();
+    let family = |stem: &str| {
+        digits
+            .replace_all(&stem.to_ascii_lowercase(), "#")
+            .into_owned()
+    };
+    let mut bases: BTreeMap<String, Vec<&String>> = BTreeMap::new();
+    let mut repeats: Vec<(&String, String)> = Vec::new();
     for file in files {
         let stem = file_stem(file);
-        let Some(caps) = repeat.captures(&stem) else {
-            continue;
-        };
-        let base = format!("{}{}", &caps[1], &caps[2]).to_ascii_lowercase();
-        if names.contains(&base) {
-            pairs.push((file.clone(), base));
+        let tokens = stem
+            .split(['_', '-', '.', ' '])
+            .filter(|t| t.eq_ignore_ascii_case("repeat"))
+            .count();
+        match tokens {
+            0 => {
+                bases
+                    .entry(stem.to_ascii_lowercase())
+                    .or_default()
+                    .push(file);
+            }
+            1 => {
+                let Some(caps) = repeat.captures(stem) else {
+                    // `repeat` at the start of the stem: no base name.
+                    return HashMap::new();
+                };
+                if technical_replicate_number(stem).is_some() || run_token.is_match(stem) {
+                    return HashMap::new();
+                }
+                repeats.push((
+                    file,
+                    format!("{}{}", &caps[1], &caps[2]).to_ascii_lowercase(),
+                ));
+            }
+            _ => return HashMap::new(),
         }
     }
-    if pairs.is_empty() || pairs.len() * 2 != names.len() {
+    let repeat_bases: BTreeSet<&String> = repeats.iter().map(|(_, base)| base).collect();
+    if repeat_bases.len() != repeats.len() {
         return HashMap::new();
     }
-    let paired_bases: BTreeSet<String> = pairs.iter().map(|(_, base)| base.clone()).collect();
-    if paired_bases.len() != pairs.len() {
+    let paired: Vec<&String> = repeat_bases
+        .iter()
+        .copied()
+        .filter(|base| bases.contains_key(*base))
+        .collect();
+    if paired.is_empty() || paired.len() * 2 < repeats.len() {
         return HashMap::new();
     }
+    let families: BTreeSet<String> = paired.iter().map(|base| family(base)).collect();
     let mut out = HashMap::new();
-    for (repeat_file, base) in pairs {
-        out.insert(repeat_file, "2".to_string());
-        if let Some(original) = files
-            .iter()
-            .find(|f| file_stem(f).eq_ignore_ascii_case(&base))
-        {
-            out.insert(original.clone(), "1".to_string());
+    let mut unpaired = 0;
+    for (file, base) in &repeats {
+        if families.contains(&family(base)) {
+            unpaired += usize::from(!bases.contains_key(base));
+            out.insert((*file).clone(), "2".to_string());
         }
+    }
+    for (stem, stem_files) in &bases {
+        let key = family(stem);
+        if families.contains(&key) {
+            unpaired += usize::from(!repeat_bases.contains(stem));
+            for file in stem_files {
+                out.insert((*file).clone(), "1".to_string());
+            }
+        }
+    }
+    // Unpaired files take a number only when two or more pairs establish
+    // the naming convention.
+    if unpaired > 0 && paired.len() < 2 {
+        return HashMap::new();
+    }
+    if out.len() != files.len() {
+        return HashMap::new();
     }
     out
+}
+
+fn has_bounded_repeat_token(file: &str) -> bool {
+    file_stem(file)
+        .split(['_', '-', '.', ' '])
+        .any(|token| token.eq_ignore_ascii_case("repeat"))
 }
 
 /// Reduction reagents of the PRIDE ontology and their names in protocols.
@@ -1323,6 +1532,7 @@ pub(crate) fn project_to_templates(
     let mut issues = Vec::new();
     // SCIEX `.wiff.scan` files are part of the `.wiff` acquisition, not runs.
     let data_col = headers.iter().position(|h| h == "comment[data file]");
+    let injection_tech_reps = mentions_technical_replicates(&evidence.template_context.facts);
     let listed: BTreeSet<String> = data_col
         .map(|j| rows.iter().map(|r| r[j].to_ascii_lowercase()).collect())
         .unwrap_or_default();
@@ -1331,9 +1541,10 @@ pub(crate) fn project_to_templates(
         .filter(|r| {
             data_col.is_none_or(|j| {
                 let lower = r[j].to_ascii_lowercase();
-                !lower
-                    .strip_suffix(".scan")
-                    .is_some_and(|primary| listed.contains(primary))
+                !is_peak_fraction_aggregate(&r[j], &evidence.raw_files, injection_tech_reps)
+                    && !lower
+                        .strip_suffix(".scan")
+                        .is_some_and(|primary| listed.contains(primary))
             })
         })
         .cloned()
@@ -1466,7 +1677,7 @@ pub(crate) fn project_to_templates(
     let dissociation = dissociation(facts);
     let fractionated = mentions_fractionation(facts);
     let declared_fraction_count = declared_fraction_count(facts);
-    let tech_reps = mentions_technical_replicates(facts);
+    let tech_reps = injection_tech_reps;
     let acquisition = acquisition_from_text(facts);
     let enzyme = protocol_enzyme(facts);
     let files: Vec<String> = data_col
@@ -1482,12 +1693,15 @@ pub(crate) fn project_to_templates(
         .collect();
     let run_reps = run_token_replicates(&unique_files, tech_reps);
     let repeat_reps = paired_repeat_replicates(&unique_files, tech_reps);
+    let sample_reps = sample_suffix_replicates(&unique_files, tech_reps);
+    let repeat_token_present = unique_files.iter().any(|f| has_bounded_repeat_token(f));
     let covered_tech_files: BTreeSet<&String> = run_reps
         .keys()
         .chain(repeat_reps.keys())
+        .chain(sample_reps.keys())
         .collect();
-    if covered_tech_files.len() == unique_files.len()
-        && !covered_tech_files.is_empty()
+    if !unique_files.is_empty()
+        && (!tech_reps || covered_tech_files.len() == unique_files.len())
         && !ordered
             .iter()
             .any(|name| name == "comment[technical replicate]")
@@ -1580,6 +1794,11 @@ pub(crate) fn project_to_templates(
         let data_file = source_index("comment[data file]")
             .map(|j| row[j].clone())
             .unwrap_or_default();
+        let direct_tech_replicate = if !repeat_token_present {
+            technical_replicate_number(&data_file)
+        } else {
+            None
+        };
         // Cell line of the row: the value in the SDRF draft, else a
         // depositor table value, else the one cell line that the file name
         // and the project text both name, else the cell line of the files
@@ -1820,6 +2039,16 @@ pub(crate) fn project_to_templates(
                             "no fractionation in protocol or file names (template convention)"
                                 .into(),
                         );
+                    } else {
+                        // A fractionated protocol without a file-level mapping still
+                        // needs a numeric value. `1` is the template convention for
+                        // an unresolved single deposited fraction, and avoids emitting
+                        // a validator-invalid `not available` value.
+                        set(
+                            "1".into(),
+                            "fractionation mentioned but no per-file fraction source (template convention)"
+                                .into(),
+                        );
                     }
                 }
                 "comment[technical replicate]" if is_missing(&existing) => {
@@ -1827,8 +2056,8 @@ pub(crate) fn project_to_templates(
                         .filter(|(v, _)| v.parse::<u32>().is_ok_and(|n| n > 0));
                     if let Some((v, source)) = table_replicate {
                         set(v.clone(), format!("depositor table {source}"));
-                    } else if let Some(n) = technical_replicate_number(&data_file) {
-                        set(n, "file name technical replicate token".into());
+                    } else if let Some(n) = direct_tech_replicate.as_ref() {
+                        set(n.clone(), "file name technical replicate token".into());
                     } else if let Some(n) = run_reps.get(&data_file) {
                         set(
                             n.clone(),
@@ -1838,6 +2067,11 @@ pub(crate) fn project_to_templates(
                         set(
                             n.clone(),
                             "paired base and `_repeat` file names with injection-scope technical replicates in the protocol".into(),
+                        );
+                    } else if let Some(n) = sample_reps.get(&data_file) {
+                        set(
+                            n.clone(),
+                            "trailing run number after a SampleN file group with injection-scope technical replicates in the protocol".into(),
                         );
                     } else if !tech_reps {
                         // Each run is the only injection of its sample. When the
@@ -2228,6 +2462,61 @@ mod tests {
             Some("2")
         );
         assert_eq!(technical_replicate_number("A_rep2.raw"), None);
+    }
+
+    #[test]
+    fn peak_fraction_aggregate_is_not_a_data_row() {
+        let raw_files = vec![
+            RawFile {
+                file_name: "sample.mzML".into(),
+                file_uri: String::new(),
+                category: "PEAK".into(),
+            },
+            RawFile {
+                file_name: "sample_F1.raw".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            },
+            RawFile {
+                file_name: "sample_F2.raw".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            },
+        ];
+        assert!(is_peak_fraction_aggregate("sample.mzML", &raw_files, false));
+        assert!(!is_peak_fraction_aggregate(
+            "sample_F1.raw",
+            &raw_files,
+            false
+        ));
+        assert!(!is_peak_fraction_aggregate("other.mzML", &raw_files, false));
+        let run_raw_files = vec![
+            RawFile {
+                file_name: "sample.mzML".into(),
+                file_uri: String::new(),
+                category: "PEAK".into(),
+            },
+            RawFile {
+                file_name: "sample_Run1.raw".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            },
+            RawFile {
+                file_name: "sample_Run2.raw".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            },
+        ];
+        assert!(!is_peak_fraction_aggregate(
+            "sample.mzML",
+            &run_raw_files,
+            false
+        ));
+        assert!(is_peak_fraction_aggregate(
+            "sample.mzML",
+            &run_raw_files,
+            true
+        ));
     }
 
     #[test]
@@ -3020,6 +3309,57 @@ mod tests {
         Some(projected.iter().map(|r| r[col].clone()).collect())
     }
 
+    fn fraction_column(sample_protocol: &str, files: &[&str]) -> Vec<String> {
+        let rows: Vec<Vec<String>> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| vec![format!("source_{i}"), (*f).to_string()])
+            .collect();
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: Default::default(),
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: TemplateContext {
+                mode: "ms-proteomics".into(),
+                templates: vec!["ms-proteomics".into()],
+                detection: Value::Null,
+                facts: protocol_facts(sample_protocol, ""),
+            },
+        };
+        let headers = vec!["source name".into(), "comment[data file]".into()];
+        let (projected_headers, projected, _) = project_to_templates(&headers, &rows, &evidence);
+        let col = projected_headers
+            .iter()
+            .position(|h| h == "comment[fraction identifier]")
+            .unwrap();
+        projected.iter().map(|r| r[col].clone()).collect()
+    }
+
+    #[test]
+    fn unresolved_fractionation_defaults_to_one() {
+        assert_eq!(
+            fraction_column(
+                "Peptides were fractionated by high pH into multiple fractions.",
+                &["sample_a.raw", "sample_b.raw"],
+            ),
+            vec!["1", "1"]
+        );
+        assert_eq!(
+            fraction_column(
+                "Peptides were fractionated by high pH into multiple fractions.",
+                &["sample_F01.raw", "sample_F02.raw", "phospho_Rep1.raw"],
+            ),
+            vec!["1", "2", "1"]
+        );
+    }
     #[test]
     fn preparation_technical_replicates_keep_default_injection() {
         let files = ["sample_a.raw", "sample_b.raw"];
@@ -3081,22 +3421,44 @@ mod tests {
             technical_replicate_column(
                 "Samples were run in technical triplicates.",
                 &[
-                    "S_Run1.raw",
-                    "S_Run2.raw",
-                    "S_Run3.raw",
-                    "S_Run1.raw",
-                    "S_Run2.raw",
-                    "S_Run3.raw",
-                ]
+                    "A_Run1.raw",
+                    "A_Run2.raw",
+                    "A_Run3.raw",
+                    "B_Run1.raw",
+                    "B_Run2.raw",
+                    "B_Run3.raw",
+                    "C_Run2.raw",
+                    "C_Run3.raw",
+                ],
             ),
-            Some(vec![
-                "1".to_string(),
-                "2".to_string(),
-                "3".to_string(),
-                "1".to_string(),
-                "2".to_string(),
-                "3".to_string(),
-            ])
+            Some(
+                ["1", "2", "3", "1", "2", "3", "2", "3"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            ),
+        );
+        assert_eq!(
+            technical_replicate_column(
+                "Multiple technical replicates were processed as MudPIT samples.",
+                &[
+                    "KUPAM_20210602_NS_BeadDig_BR1_Sample3_1.raw",
+                    "KUPAM_20210602_NS_BeadDig_BR1_Sample3_2.raw",
+                    "KUPAM_20210602_NS_BeadDig_BR1_Sample3_3.raw",
+                    "KUPAM_20210602_NS_BeadDig_BR1_Sample4_1.raw",
+                    "KUPAM_20210602_NS_BeadDig_BR1_Sample4_2.raw",
+                    "KUPAM_20210602_NS_BeadDig_BR1_Sample4_3.raw",
+                    "KUPAM_20210602_NS_BeadDig_BR1_Sample5_1.raw",
+                    "KUPAM_20210602_NS_BeadDig_BR1_Sample5_2.raw",
+                    "KUPAM_20210602_NS_BeadDig_BR1_Sample5_3.raw",
+                ],
+            ),
+            Some(
+                vec!["1", "2", "3", "1", "2", "3", "1", "2", "3"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            ),
         );
         assert_eq!(
             technical_replicate_column(
@@ -3114,6 +3476,94 @@ mod tests {
                 "1".to_string(),
                 "2".to_string(),
             ])
+        );
+    }
+
+    #[test]
+    fn repeat_replicates_cover_incomplete_deposits_per_family() {
+        let protocol = "All resulting peptide mixtures were analysed in duplicate by LC-MS/MS.";
+        let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // PXD002545 shape: one repeat whose base is not deposited, and a
+        // sub-experiment of the same family that was run once.
+        assert_eq!(
+            technical_replicate_column(
+                protocol,
+                &[
+                    "phospho_exp1_1.raw",
+                    "phospho_exp1_repeat_1.raw",
+                    "phospho_exp1_2.raw",
+                    "phospho_exp1_repeat_2.raw",
+                    "phospho_exp5_repeat_6.raw",
+                    "proteomics_exp1_1.raw",
+                    "proteomics_exp1_repeat_1.raw",
+                    "proteomics_exp3_1.raw",
+                ],
+            ),
+            Some(strings(&["1", "2", "1", "2", "2", "1", "2", "1"]))
+        );
+        // A file of another name family gets no value, so the column is
+        // not complete and stays out.
+        assert_eq!(
+            technical_replicate_column(
+                protocol,
+                &[
+                    "s_exp1_1.raw",
+                    "s_exp1_repeat_1.raw",
+                    "s_exp2_1.raw",
+                    "s_exp2_repeat_1.raw",
+                    "QC_blank.raw",
+                ],
+            ),
+            None
+        );
+        // Conflicts give no value: two repeat tokens, two repeats of one
+        // base, a repeat with a technical replicate token, mostly unpaired
+        // repeats, or one pair with unpaired files.
+        for files in [
+            &[
+                "a_1.raw",
+                "a_repeat_1.raw",
+                "b_1.raw",
+                "b_repeat_repeat_1.raw",
+            ][..],
+            &[
+                "a_1.raw",
+                "a_repeat_1.raw",
+                "a_1_repeat.raw",
+                "b_1.raw",
+                "b_repeat_1.raw",
+            ][..],
+            &["a_1.raw", "a_repeat_1.raw", "b_1.raw", "b_repeat_1_TR2.raw"][..],
+            &[
+                "a_1.raw",
+                "a_repeat_1.raw",
+                "b_1.raw",
+                "b_repeat_1.raw",
+                "c_repeat_1.raw",
+                "d_repeat_1.raw",
+                "e_repeat_1.raw",
+            ][..],
+            &["a_1.raw", "a_repeat_1.raw", "a_2.raw"][..],
+        ] {
+            assert_eq!(
+                technical_replicate_column(protocol, files),
+                None,
+                "{files:?}"
+            );
+        }
+        // One complete pair is enough when nothing is unpaired; a stem
+        // ending in `repeat` is a repeat.
+        assert_eq!(
+            technical_replicate_column(protocol, &["a.raw", "a_repeat.raw"]),
+            Some(strings(&["1", "2"]))
+        );
+        // Without injection-scope wording the repeat token is not used.
+        assert_eq!(
+            paired_repeat_replicates(
+                &strings(&["a_1.raw", "a_repeat_1.raw", "b_1.raw", "b_repeat_1.raw"]),
+                false
+            ),
+            HashMap::new()
         );
     }
 }
