@@ -253,7 +253,8 @@ def listed_cell_lines(project: dict, dictionary: set[str]) -> list[str]:
         # comma-list expression at every possible start in a long text.
         start = max(text.rfind(mark, 0, suffix.start()) for mark in (".", ";", "\n")) + 1
         segment = text[max(start, suffix.start() - 4096) : suffix.end()]
-        match = CELL_LINE_LIST.search(segment)
+        matches = [candidate for candidate in CELL_LINE_LIST.finditer(segment) if candidate.end() == len(segment)]
+        match = matches[-1] if matches else None
         if not match:
             continue
         items = [x.strip() for x in re.split(r",|\band\b|&", match.group(1)) if x.strip()]
@@ -301,6 +302,8 @@ def write_listed_cell_lines(
         if not files:
             continue
         ac, status = cellosaurus_accession(name)
+        if status == "no_match":
+            continue
         if status != "ok":
             lookup_failures.append(f"{name}:{status}")
             continue
@@ -325,6 +328,15 @@ def write_listed_cell_lines(
     return len(rows) // 2, "ok" if rows else "no_match"
 
 
+def reused_listed_cell_lines(accession: str, acc_dir: Path) -> tuple[int, str]:
+    out = acc_dir / f"{accession}.listed_cell_line.row_metadata.tsv"
+    if not out.is_file():
+        return 0, "reused"
+    with out.open(newline="", encoding="utf-8") as handle:
+        files = {row["data_file"] for row in csv.DictReader(handle, delimiter="\t") if row.get("field") == "cell_line"}
+    return len(files), "reused"
+
+
 def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.Namespace) -> dict:
     project = json.loads((snapshot / "projects" / f"{accession}.json").read_text())
     files_path = snapshot / "files" / f"{accession}.json"
@@ -335,16 +347,17 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
     reference_status = "reused" if args.reuse and referenced.exists() else write_referenced_protocol(
         accession, project, snapshot, acc_dir
     )
-    listed, listed_status = write_listed_cell_lines(
-        accession, project, data_inventory(files_path, acc_dir), acc_dir
-    )
     if args.reuse and (src_dir / "manifest.tsv").exists():
+        listed, listed_status = reused_listed_cell_lines(accession, acc_dir)
         return {
             **extract_accession(accession, files_path, acc_dir, args.max_table_mb << 20),
             "referenced": reference_status,
             "listed_cell_line_files": listed,
             "listed_cell_line_status": listed_status,
         }
+    listed, listed_status = write_listed_cell_lines(
+        accession, project, data_inventory(files_path, acc_dir), acc_dir
+    )
     src_dir.mkdir(parents=True, exist_ok=True)
     manifest = []
 
