@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod design_discovery;
 mod late_library_acquisition;
 mod parameter_evidence;
+mod sample_information;
 mod scientific_agent;
 mod template_cell_lines;
 pub mod template_detection;
@@ -31,6 +32,10 @@ pub use design_discovery::{
 pub use parameter_evidence::{
     parse_parameters_file, parse_parameters_text, SearchParameterEvidenceClaim,
     SearchParameterEvidenceKind,
+};
+pub use sample_information::{
+    index_sample_label_claims, parse_sample_information, ClaimProvenance, SampleInformationParser,
+    SampleLabelClaim,
 };
 pub use scientific_agent::{
     run_scientific_sdrf_agent, SdrfScientificAgentOptions, SdrfScientificAgentSummary,
@@ -2483,6 +2488,71 @@ fn annotation_evidence_text_paths(root: &Path, accession: &str) -> Result<Vec<Pa
         };
         (priority, path.clone())
     });
+    Ok(out)
+}
+
+fn annotation_structured_text_paths(root: &Path, accession: &str) -> Result<Vec<PathBuf>> {
+    let dir = root.join(accession);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                walk(&path, out)?;
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let extension = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("");
+            let hinted = [
+                "sample",
+                "information",
+                "parameter",
+                "evidence",
+                "summary",
+                "annotation",
+            ]
+            .iter()
+            .any(|term| name.contains(term));
+            if hinted
+                && matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "txt" | "tsv" | "csv"
+                )
+            {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(&dir, &mut out)?;
+    out.sort_by_key(|path| {
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let priority = if name.contains("sample") || name.contains("information") {
+            0
+        } else if name.contains("parameter") {
+            1
+        } else if name.contains("evidence") {
+            2
+        } else {
+            3
+        };
+        (priority, path.clone())
+    });
+    out.dedup();
     Ok(out)
 }
 
@@ -5835,6 +5905,68 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
             ),
         }
     }
+    for path in annotation_structured_text_paths(&opts.annotations_dir, accession)?
+        .into_iter()
+        .filter(|p| !path_is_misattached_publication(p, &misattached))
+        .take(24)
+    {
+        if evidence.len() >= pre_manuscript_max_items {
+            break;
+        }
+        if annotation_sources
+            .iter()
+            .any(|source| source == &path.display().to_string())
+        {
+            continue;
+        }
+        match read_text_evidence(&path, 40_000) {
+            Ok(text) if !text.trim().is_empty() => {
+                let source = path.display().to_string();
+                annotation_sources.push(source.clone());
+                push_evidence(
+                    &mut evidence,
+                    "structured_annotation",
+                    source.clone(),
+                    text.clone(),
+                    pre_manuscript_max_items,
+                    pre_manuscript_max_chars,
+                );
+                let name = path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if name.contains("parameter") {
+                    for claim in crate::parameter_evidence::parse_parameters_text(
+                        &text,
+                        path.file_stem()
+                            .and_then(|value| value.to_str())
+                            .unwrap_or("parameters"),
+                        &source,
+                    ) {
+                        push_evidence(
+                            &mut evidence,
+                            "typed_search_parameter_claim",
+                            format!("{}:line={}", claim.source_path, claim.source_line),
+                            format!(
+                                "row_key={} kind={:?} value={} source_text={}",
+                                claim.row_key, claim.kind, claim.value, claim.source_text
+                            ),
+                            pre_manuscript_max_items,
+                            pre_manuscript_max_chars,
+                        );
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(err) => log::debug!(
+                "{} structured annotation skipped {}: {err:#}",
+                accession,
+                path.display()
+            ),
+        }
+    }
+
     for path in annotation_json_paths(&opts.annotations_dir, accession)? {
         if evidence.len() >= pre_manuscript_max_items {
             break;
