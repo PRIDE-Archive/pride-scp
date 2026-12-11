@@ -2731,12 +2731,28 @@ fn load_depositor_row_values(
         .iter()
         .map(|f| (f.file_name.to_ascii_lowercase(), f.file_name.clone()))
         .collect();
+    let mut archive_for_member = HashMap::new();
+    for member in archive_members {
+        archive_for_member
+            .entry(member.member_data_file.to_ascii_lowercase())
+            .or_insert_with(|| member.archive_file.to_ascii_lowercase());
+    }
+    let resolve_inventory = |name: &str| {
+        inventory
+            .get(&name.to_ascii_lowercase())
+            .cloned()
+            .or_else(|| {
+                archive_for_member
+                    .get(&name.to_ascii_lowercase())
+                    .and_then(|archive| inventory.get(archive))
+                    .cloned()
+            })
+    };
     let members_of = |archive: &str| {
         archive_members
             .iter()
             .filter(|m| m.archive_file.eq_ignore_ascii_case(archive))
-            .filter_map(|m| inventory.get(&m.member_data_file.to_ascii_lowercase()))
-            .cloned()
+            .filter_map(|m| resolve_inventory(&m.member_data_file))
             .collect::<Vec<_>>()
     };
     let mut by_key: BTreeMap<(String, String), BTreeMap<String, String>> = BTreeMap::new();
@@ -2798,11 +2814,7 @@ fn load_depositor_row_values(
                     None => Vec::new(),
                 }
             } else {
-                inventory
-                    .get(&named.to_ascii_lowercase())
-                    .cloned()
-                    .into_iter()
-                    .collect()
+                resolve_inventory(named).into_iter().collect()
             };
             let source = format!(
                 "{}{}",
@@ -2856,7 +2868,10 @@ fn load_archive_member_listings(
     }
     let archives: BTreeSet<String> = repository_files
         .iter()
-        .filter(|f| file_name_is_generic_archive(&f.file_name))
+        .filter(|f| {
+            file_name_is_generic_archive(&f.file_name)
+                || file_name_is_wrapped_acquisition(&f.file_name)
+        })
         .map(|f| f.file_name.to_ascii_lowercase())
         .collect();
     let mut out = Vec::new();
@@ -2929,6 +2944,7 @@ fn expand_listed_archives(
     let members_of = |archive: &RawFile| {
         listings
             .iter()
+            .filter(|l| !file_name_is_wrapped_acquisition(&l.archive_file))
             .filter(|l| l.archive_file.eq_ignore_ascii_case(&archive.file_name))
             .map(|member| RawFile {
                 file_name: member.member_data_file.clone(),
@@ -5518,7 +5534,7 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
     let repository_archives =
         extract_file_records(&files, |name, _| file_name_is_generic_archive(name));
     let mut archive_members =
-        load_archive_member_listings(&opts.annotations_dir, accession, &repository_archives)?;
+        load_archive_member_listings(&opts.annotations_dir, accession, &repository_raw_files)?;
     // A visible resolved SDRF may name acquisitions that a truncated or
     // incomplete repository archive does not physically list. When the
     // depositor's own table places such a file inside a listed archive's
@@ -21016,6 +21032,36 @@ mod v18_generalization_tests {
             .map(|v| v.data_file.as_str())
             .collect::<Vec<_>>();
         assert_eq!(files, vec!["run_A_01_1.d", "run_A_02_2.d", "run_A_03_3.d"]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn depositor_rows_resolve_wrapped_acquisition_members() {
+        let root = scratch("wrapped-row");
+        fs::write(
+            root.join("PXD000001/PXD000001.row_metadata.tsv"),
+            "accession\tdata_file\tfield\tvalue\tsource_file\tsource_sheet\tsource_row\trange_end\tarchive_file\n\
+             PXD000001\trun_A_01_1.d\tfraction_identifier\t1\tsearch.txt\t\t\t\t\n",
+        )
+        .unwrap();
+        let inventory = vec![raw("run_A_01_1.d.zip", "RAW")];
+        let members = vec![ArchiveMemberListing {
+            archive_file: "run_A_01_1.d.zip".into(),
+            member_data_file: "run_A_01_1.d".into(),
+            listing_status: "true".into(),
+        }];
+        let values = load_depositor_row_values(&root, "PXD000001", &inventory, &members).unwrap();
+        assert_eq!(
+            values
+                .iter()
+                .map(|v| (&v.data_file, &v.field, &v.value))
+                .collect::<Vec<_>>(),
+            vec![(
+                &"run_A_01_1.d.zip".to_string(),
+                &"fraction_identifier".to_string(),
+                &"1".to_string()
+            )]
+        );
         let _ = fs::remove_dir_all(root);
     }
 

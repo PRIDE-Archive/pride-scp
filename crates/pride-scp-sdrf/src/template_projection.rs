@@ -1538,6 +1538,13 @@ pub(crate) fn project_to_templates(
                         .filter(|(v, _)| v.parse::<u32>().is_ok());
                     if let Some((v, source)) = table_fraction {
                         set(v.clone(), format!("depositor table {source}"));
+                    } else if let Some((_, source)) =
+                        table_value(&data_file, "maxquant_no_fraction")
+                    {
+                        set(
+                            "1".into(),
+                            format!("MaxQuant searched the file without fractions ({source})"),
+                        );
                     } else if let Some(n) = fraction_number(&data_file) {
                         set(n, "file name fraction token".into());
                     } else if let Some((_, n)) = series.get(&data_file) {
@@ -1549,13 +1556,6 @@ pub(crate) fn project_to_templates(
                         set(
                             n.to_string(),
                             "well-like file name token in a fractionated project".into(),
-                        );
-                    } else if let Some((_, source)) =
-                        table_value(&data_file, "maxquant_no_fraction")
-                    {
-                        set(
-                            "1".into(),
-                            format!("MaxQuant searched the file without fractions ({source})"),
                         );
                     } else if !fractionated {
                         // ms-proteomics template: `1` for non-fractionated samples.
