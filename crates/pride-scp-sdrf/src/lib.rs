@@ -34,7 +34,8 @@ pub use parameter_evidence::{
     SearchParameterEvidenceKind,
 };
 pub use sample_information::{
-    index_sample_label_claims, parse_sample_information, ClaimProvenance, SampleInformationParser,
+    index_sample_label_claims, parse_sample_group_information, parse_sample_information,
+    ClaimProvenance, SampleGroupClaim, SampleGroupInformationParser, SampleInformationParser,
     SampleLabelClaim,
 };
 pub use scientific_agent::{
@@ -5955,6 +5956,56 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
                             pre_manuscript_max_items,
                             pre_manuscript_max_chars,
                         );
+                    }
+                }
+                if name.contains("sample") || name.contains("information") {
+                    if let Ok(claims) =
+                        crate::sample_information::parse_sample_information(&source, &text)
+                    {
+                        for claim in claims {
+                            push_evidence(
+                                &mut evidence,
+                                "typed_sample_label_claim",
+                                format!(
+                                    "{}:line={}",
+                                    claim.provenance.source, claim.provenance.line
+                                ),
+                                format!(
+                                    "sample={} label={} file={} group={} source_text={}",
+                                    claim.sample,
+                                    claim.label,
+                                    claim.file,
+                                    claim.group,
+                                    claim.provenance.text
+                                ),
+                                pre_manuscript_max_items,
+                                pre_manuscript_max_chars,
+                            );
+                        }
+                    }
+                    if let Ok(claims) =
+                        crate::sample_information::parse_sample_group_information(&source, &text)
+                    {
+                        for claim in claims {
+                            push_evidence(
+                                &mut evidence,
+                                "typed_sample_group_claim",
+                                format!(
+                                    "{}:line={}",
+                                    claim.provenance.source, claim.provenance.line
+                                ),
+                                format!(
+                                    "raw_file={} sample={} experiment={} biological_replicate={} source_text={}",
+                                    claim.raw_file,
+                                    claim.sample,
+                                    claim.experiment,
+                                    claim.biological_replicate,
+                                    claim.provenance.text
+                                ),
+                                pre_manuscript_max_items,
+                                pre_manuscript_max_chars,
+                            );
+                        }
                     }
                 }
             }

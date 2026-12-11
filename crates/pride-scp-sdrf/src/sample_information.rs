@@ -12,6 +12,106 @@ pub struct SampleLabelClaim {
     pub provenance: ClaimProvenance,
 }
 
+/// A row from a depositor sample table that identifies a raw file, sample,
+/// experiment, or biological replicate without asserting an SDRF label.
+///
+/// This is intentionally source-shaped. The agent can combine these claims
+/// with protocol evidence, while the compiler avoids guessing labels from a
+/// column name such as `Experiment`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SampleGroupClaim {
+    pub raw_file: String,
+    pub sample: String,
+    pub experiment: String,
+    pub biological_replicate: String,
+    pub provenance: ClaimProvenance,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SampleGroupInformationParser;
+
+impl SampleGroupInformationParser {
+    pub fn parse(&self, source: impl Into<String>, text: &str) -> Result<Vec<SampleGroupClaim>> {
+        let source = source.into();
+        let mut lines = text.lines();
+        let header_line = lines
+            .next()
+            .context("sample group information is missing a header")?;
+        let headers: Vec<_> = header_line.split('\t').map(normalize_header).collect();
+        let raw_file = find_header(&headers, &["raw file", "rawfile", "file", "data file"])
+            .context("raw file column is missing")?;
+        let sample = find_header(&headers, &["sample", "sample name", "sample id"]);
+        let experiment = find_header(&headers, &["experiment", "experiment name", "condition"]);
+        let biological_replicate = find_header(
+            &headers,
+            &[
+                "biological replicates",
+                "biological replicate",
+                "bioreplicate",
+                "biological replicate number",
+            ],
+        );
+        let mut claims = Vec::new();
+        for (offset, line) in lines.enumerate() {
+            let line_number = offset + 2;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let fields: Vec<_> = line.split('\t').map(str::trim).collect();
+            let get = |column: Option<usize>| {
+                column
+                    .and_then(|index| fields.get(index))
+                    .copied()
+                    .unwrap_or("")
+                    .trim()
+            };
+            let raw_file_value = get(Some(raw_file));
+            if raw_file_value.is_empty() {
+                bail!("line {line_number} has an incomplete raw file mapping");
+            }
+            let sample_value = get(sample);
+            let experiment_value = get(experiment);
+            let biological_replicate_value = get(biological_replicate);
+            if sample_value.is_empty()
+                && experiment_value.is_empty()
+                && biological_replicate_value.is_empty()
+            {
+                bail!("line {line_number} has no sample/group information");
+            }
+            claims.push(SampleGroupClaim {
+                raw_file: raw_file_value.to_owned(),
+                sample: sample_value.to_owned(),
+                experiment: experiment_value.to_owned(),
+                biological_replicate: biological_replicate_value.to_owned(),
+                provenance: ClaimProvenance {
+                    source: source.clone(),
+                    line: line_number,
+                    text: line.to_owned(),
+                },
+            });
+        }
+        Ok(claims)
+    }
+}
+
+fn normalize_header(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', '-'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn find_header(headers: &[String], aliases: &[&str]) -> Option<usize> {
+    headers.iter().position(|header| {
+        aliases
+            .iter()
+            .any(|alias| *header == normalize_header(alias))
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimProvenance {
     pub source: String,
@@ -115,6 +215,14 @@ pub fn parse_sample_information(
     SampleInformationParser::new("Sample", "Label").parse(source, text)
 }
 
+/// Parse a deposited sample/group table with common PRIDE column aliases.
+pub fn parse_sample_group_information(
+    source: impl Into<String>,
+    text: &str,
+) -> Result<Vec<SampleGroupClaim>> {
+    SampleGroupInformationParser.parse(source, text)
+}
+
 /// Build an exact lookup, rejecting duplicate mappings instead of choosing one implicitly.
 pub fn index_sample_label_claims(
     claims: &[SampleLabelClaim],
@@ -181,5 +289,27 @@ mod tests {
         )
         .unwrap();
         assert!(index_sample_label_claims(&claims).is_err());
+    }
+
+    #[test]
+    fn parses_raw_file_experiment_and_biological_replicate_tables() {
+        let claims = parse_sample_group_information(
+            "Sample_Information.txt",
+            "Raw File\tExperiment\tBiological Replicates\nrun_01.raw\tMono-culture Sample 1\t3\n",
+        )
+        .unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].raw_file, "run_01.raw");
+        assert_eq!(claims[0].experiment, "Mono-culture Sample 1");
+        assert_eq!(claims[0].biological_replicate, "3");
+        assert_eq!(claims[0].provenance.line, 2);
+    }
+
+    #[test]
+    fn rejects_group_tables_without_any_group_column() {
+        assert!(
+            parse_sample_group_information("x", "Raw File\tInstrument\nrun.raw\tQ Exactive\n",)
+                .is_err()
+        );
     }
 }
