@@ -3,8 +3,9 @@
 files that depositors upload.
 
 For each accession, this tool looks in the PRIDE file list for MaxQuant
-parameter files (``mqpar*.xml`` and ``summary.txt``) and for mzIdentML files
-(``*.mzid``, ``*.mzid.gz``, only the first part up to ``Inputs``). It
+parameter files (``mqpar*.xml``, ``summary.txt`` and
+``experimentalDesign(Template).txt``), pepXML and mzIdentML files
+(``*.pep.xml``, ``*.mzid``, ``*.mzid.gz``, only the first bounded part). It
 also looks inside ZIP archives of the project (for example ``txt.zip``) and
 reads only the matching members, through HTTP range requests. The files are
 stored in ``<annotations-dir>/<PXD>/sources/search_*`` and recorded in
@@ -29,6 +30,9 @@ Sources, in order of use for one data file:
   search had fixed modifications; these rows give no value.
 * mzIdentML: the enzyme of the search protocol (``EnzymeName``) for the
   input spectra files (``SpectraData``). Only the cleavage agent.
+* ``experimentalDesign(Template).txt``: the MaxQuant fraction and experiment
+  for each named raw file.
+* pepXML: the ``sample_enzyme`` and ``msms_run_summary`` raw-file mapping.
 
 The cleavage agent comes from the enzymes of the search (``enzymes`` and
 ``enzymeMode`` of mqpar.xml, ``Enzyme`` and ``Enzyme mode`` of summary.txt,
@@ -71,6 +75,8 @@ PARAM_FILE = re.compile(
 # the first part of the file. Only this part is read.
 MZID_FILE = re.compile(r"(?i)(?:^|/)[^/]*\.mzid(?:\.gz)?$")
 MZID_HEAD_MB = 16
+PEPXML_FILE = re.compile(r"(?i)(?:^|/)[^/]*\.pep\.xml(?:\.gz)?$")
+PEPXML_HEAD_MB = 1
 DATA_EXT = re.compile(r"(?i)\.(raw|wiff2?|d|mzml|mzxml)$")
 FIELD = "search_modifications"
 FRACTION_FIELD = "fraction_identifier"
@@ -312,6 +318,34 @@ def parse_summary_fractions(text: str) -> dict[str, str]:
     }
 
 
+def parse_summary_experiment_fraction_values(text: str) -> dict[str, str]:
+    """Raw file -> fraction when the summary experiment ends in that number.
+
+    Some MaxQuant raw names are opaque identifiers such as ``PTSS3801SN13963``
+    and do not expose the fraction token.  A summary row still contains an
+    explicit ``Fraction`` and an experiment such as ``PFA_EXP3_1``.  Requiring
+    the experiment's final numeric token to equal the fraction keeps this
+    fallback source-backed instead of treating every summary fraction as a
+    filename match.
+    """
+    reader = csv.DictReader(io.StringIO(text), delimiter="\t")
+    fields = set(reader.fieldnames or [])
+    if not {"Raw file", "Experiment", "Fraction"} <= fields:
+        return {}
+    out: dict[str, str] = {}
+    for row in reader:
+        raw = (row.get("Raw file") or "").strip()
+        experiment = (row.get("Experiment") or "").strip()
+        fraction = (row.get("Fraction") or "").strip()
+        if not raw or raw.lower() == "total" or not experiment or not fraction.isdigit():
+            continue
+        value = int(fraction)
+        match = re.search(r"(?:^|[_\-. ])0*(\d+)$", experiment)
+        if value > 0 and value < 32767 and match and int(match.group(1)) == value:
+            out[raw.lower()] = str(value)
+    return out
+
+
 def parse_summary_fraction_values(text: str) -> dict[str, str]:
     """Raw file (lowercase) -> valid fraction, with or without Experiment."""
     reader = csv.DictReader(io.StringIO(text), delimiter="\t")
@@ -404,6 +438,33 @@ def parse_mzid(text: str) -> tuple[str | None, list[str]]:
         return terms[0], spectra
     trypsin = next((t for t in terms if t and t.startswith("NT=Trypsin")), None)
     return trypsin, spectra
+
+
+def parse_pepxml(text: str) -> dict[str, str | None]:
+    """Raw-file stem to sample enzyme from a pepXML search result.
+
+    pepXML stores the searched file in ``msms_run_summary/@base_name`` and
+    the digestion enzyme in ``sample_enzyme/@name``.  Keep this mapping
+    separate for each run so one archive containing several searches cannot
+    silently spread one enzyme across unrelated files.
+    """
+    out: dict[str, str | None] = {}
+    starts = list(
+        re.finditer(r"(?is)<(?:\w+:)?msms_run_summary\b(?P<attrs>[^>]*)>", text)
+    )
+    for index, match in enumerate(starts):
+        base = re.search(r'\bbase_name\s*=\s*["\']([^"\']+)', match.group("attrs"))
+        if not base:
+            continue
+        body_end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+        name = re.search(
+            r'(?is)<(?:\w+:)?sample_enzyme\b[^>]*\bname\s*=\s*["\']([^"\']+)',
+            text[match.end() : body_end],
+        )
+        enzyme = enzyme_value([name.group(1)], "") if name else None
+        stem = DATA_EXT.sub("", re.split(r"[\\/]", base.group(1))[-1]).lower()
+        out[stem] = enzyme
+    return out
 
 
 def name_numbers(stem: str) -> set[str]:
@@ -618,6 +679,16 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 except Exception as err:  # recorded, not fatal
                     status = f"error:{type(err).__name__}:{err}"
                 manifest.append({"url": url, "member": "", "file": local.name if status == "ok" else "", "status": status})
+            elif PEPXML_FILE.search(name) and mzids < args.max_mzid:
+                mzids += 1
+                local = src_dir / f"search_{depositor.safe_name(re.sub(r'(?i)\.gz$', '', name))}"
+                try:
+                    body = read_mzid_head(url, size, name.lower().endswith(".gz"), PEPXML_HEAD_MB << 20)
+                    local.write_bytes(body)
+                    status = "ok"
+                except Exception as err:  # recorded, not fatal
+                    status = f"error:{type(err).__name__}:{err}"
+                manifest.append({"url": url, "member": "", "file": local.name if status == "ok" else "", "status": status})
             elif PARAM_FILE.search(name) and size <= limit:
                 body, status = depositor.download(url, limit)
                 local = src_dir / f"search_{depositor.safe_name(name)}"
@@ -677,6 +748,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     mqpar_fraction_values: dict[str, dict[str, str]] = {}
     summary_fraction_values: dict[str, dict[str, str]] = {}
     qualified_summary_fraction_values: dict[str, dict[str, str]] = {}
+    trusted_summary_fraction_files: set[str] = set()
     # Data files that MaxQuant searched without fractions (summary.txt).
     unfractionated: dict[str, dict[str, str]] = {}
     all_sets: set[str | None] = set()
@@ -703,6 +775,9 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
             enzyme, spectra = parse_mzid(text)
             add_enzymes(2, {stem: enzyme for stem in spectra} or {"": enzyme}, path.name)
             continue
+        if lower.endswith(".pep.xml"):
+            add_enzymes(2, parse_pepxml(text), path.name)
+            continue
         if lower.endswith(".xml"):
             kind, per_file = 0, parse_mqpar(text, unimod)
             add_enzymes(0, parse_mqpar_enzymes(text), path.name)
@@ -721,6 +796,10 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
                 qualified_summary_fraction_values.setdefault(stem, {})[value] = path.name
                 for data_file in by_stem.get(stem, []):
                     fractions.setdefault(data_file, {})[value] = path.name
+            for stem, value in parse_summary_experiment_fraction_values(text).items():
+                for data_file in by_stem.get(stem, []):
+                    fractions.setdefault(data_file, {})[value] = path.name
+                    trusted_summary_fraction_files.add(data_file)
             for stem in parse_summary_unfractionated(text):
                 for data_file in by_stem.get(stem, []):
                     unfractionated.setdefault(data_file, {"1": path.name})
@@ -792,7 +871,11 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     fractions = {
         data_file: found
         for data_file, found in fractions.items()
-        if len(found) == 1 and named_fraction(data_file, next(iter(found)))
+        if len(found) == 1
+        and (
+            named_fraction(data_file, next(iter(found)))
+            or data_file in trusted_summary_fraction_files
+        )
     }
     fields = (
         (FIELD, values),

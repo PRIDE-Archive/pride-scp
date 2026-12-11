@@ -619,6 +619,11 @@ class SearchParametersTest(unittest.TestCase):
             "run_01\tctrl\t1\nrun_02\ttreated\t02\nrun_03\t\t03\nTotal\t\t\n"
         )
         self.assertEqual(SEARCH.parse_summary_fractions(summary), {"run_01": "1", "run_02": "2"})
+        fused = "Raw file\tExperiment\tFraction\nPTSS3801SN13963\tPFA_EXP3_1\t1\nPTSS3801SN13964\tPFA_EXP3_2\t2\n"
+        self.assertEqual(
+            SEARCH.parse_summary_experiment_fraction_values(fused),
+            {"ptss3801sn13963": "1", "ptss3801sn13964": "2"},
+        )
         self.assertEqual(
             SEARCH.parse_summary_fraction_values(summary),
             {"run_01": "1", "run_02": "2", "run_03": "3"},
@@ -790,6 +795,35 @@ class SearchParametersTest(unittest.TestCase):
             ],
         )
         self.assertEqual(result["cleavage_values"], 3)
+
+    def test_cleavage_agent_from_pepxml(self):
+        pepxml = """<msms_pipeline_analysis>
+<msms_run_summary base_name="/data/102617_ADH_BDP_mango_2hr_1.raw">
+<sample_enzyme name="Trypsin" />
+</msms_run_summary>
+</msms_pipeline_analysis>"""
+        self.assertEqual(
+            SEARCH.parse_pepxml(pepxml),
+            {"102617_adh_bdp_mango_2hr_1": "NT=Trypsin;AC=MS:1001251"},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text('[{"fileName": "102617_ADH_BDP_mango_2hr_1.raw"}]')
+            sources = root / "PXD000001" / "sources"
+            sources.mkdir(parents=True)
+            (sources / "search_result.pep.xml").write_text(pepxml)
+            (sources / "search_manifest.tsv").write_text(
+                "url\tmember\tfile\tstatus\nu\t\tsearch_result.pep.xml\tok\n"
+            )
+            result = SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            out = root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv"
+            rows = list(csv.DictReader(out.read_text().splitlines(), delimiter="\t"))
+        self.assertEqual(result["cleavage_values"], 1)
+        self.assertEqual(
+            [(r["data_file"], r["field"], r["value"], r["source_file"]) for r in rows],
+            [("102617_ADH_BDP_mango_2hr_1.raw", "search_cleavage_agent", "NT=Trypsin;AC=MS:1001251", "search_result.pep.xml")],
+        )
 
     def test_project_enzyme_fills_only_files_that_no_search_names(self):
         mzid = """<MzIdentML><AnalysisProtocolCollection><Enzymes><Enzyme id="e"><EnzymeName>

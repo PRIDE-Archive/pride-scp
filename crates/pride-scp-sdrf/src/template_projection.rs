@@ -659,7 +659,21 @@ fn file_stem(file: &str) -> &str {
 /// were run again on another day join their series. In this second pass a
 /// number can occur again in up to 20% of the series (a fraction run twice).
 /// Returns file -> (series name, number).
+#[cfg(test)]
 fn fraction_series(files: &[String], fractionated: bool) -> HashMap<String, (String, u32)> {
+    fraction_series_with_declared_count(files, fractionated, None)
+}
+
+/// Numbered fraction series with an optional explicit count from the protocol.
+/// The count only relaxes the no-gap rule when a group contains all but at most
+/// one of the declared fractions. This handles a deposited file-name typo or
+/// omitted raw file without turning arbitrary short numbered groups into
+/// fractions.
+fn fraction_series_with_declared_count(
+    files: &[String],
+    fractionated: bool,
+    declared_count: Option<u32>,
+) -> HashMap<String, (String, u32)> {
     let mut out = HashMap::new();
     if !fractionated {
         return out;
@@ -671,7 +685,11 @@ fn fraction_series(files: &[String], fractionated: bool) -> HashMap<String, (Str
         .filter(|f| fraction_number(file_stem(f)).is_none())
         .map(|f| (f.clone(), timestamp.replace(file_stem(f), "").into_owned()))
         .collect();
-    out.extend(numbered_series(&candidates, false));
+    out.extend(numbered_series_with_declared_count(
+        &candidates,
+        false,
+        declared_count,
+    ));
     let rest: Vec<(String, String)> = candidates
         .into_iter()
         .filter(|(f, _)| !out.contains_key(f))
@@ -680,7 +698,11 @@ fn fraction_series(files: &[String], fractionated: bool) -> HashMap<String, (Str
             (f, undated)
         })
         .collect();
-    out.extend(numbered_series(&rest, true));
+    out.extend(numbered_series_with_declared_count(
+        &rest,
+        true,
+        declared_count,
+    ));
     out
 }
 
@@ -714,8 +736,11 @@ fn well_fractions(files: &[String], fractionated: bool) -> HashMap<String, u32> 
     }
 }
 
-/// Series of (file, stem) pairs that pass the `fraction_series` rules.
-fn numbered_series(stems: &[(String, String)], reruns: bool) -> HashMap<String, (String, u32)> {
+fn numbered_series_with_declared_count(
+    stems: &[(String, String)],
+    reruns: bool,
+    declared_count: Option<u32>,
+) -> HashMap<String, (String, u32)> {
     let trail = Regex::new(r"^(.*?)[_\-. ]?0*(\d{1,3})$").unwrap();
     let counted = Regex::new(
         r"(?i)(?:^|[_\-. ])(?:rep|replicate|run|r|inj|injection|tr|br|biorep|techrep|t|time|tp|day|d)$",
@@ -745,7 +770,14 @@ fn numbered_series(stems: &[(String, String)], reruns: bool) -> HashMap<String, 
             repeats == 0
         };
         let contiguous = repeats_ok && first <= 1 && (last - first + 1) as usize == numbers.len();
-        if members.len() >= 5 && contiguous && !counted.is_match(&series) {
+        let declared_complete = declared_count.is_some_and(|expected| {
+            expected >= 5
+                && members.len() >= expected.saturating_sub(1) as usize
+                && numbers.iter().all(|n| *n <= expected)
+                && first <= 1
+                && repeats_ok
+        });
+        if members.len() >= 5 && (contiguous || declared_complete) && !counted.is_match(&series) {
             for (file, n) in members {
                 out.insert(file, (series.clone(), n));
             }
@@ -853,6 +885,54 @@ fn run_token_replicates(files: &[String], injection_tech_reps: bool) -> HashMap<
             for (file, n) in members {
                 out.insert(file.clone(), n.to_string());
             }
+        }
+    }
+    out
+}
+
+/// Technical replicate numbers for paired files such as `sample_07.raw` and
+/// `sample_repeat_07.raw`. The numeric suffix is deliberately not used as the
+/// replicate number because it commonly identifies a fraction. This rule
+/// fires only when the protocol already establishes injection-scope duplicate
+/// runs and every repeat file has exactly one unpaired partner.
+fn paired_repeat_replicates(
+    files: &[String],
+    injection_tech_reps: bool,
+) -> HashMap<String, String> {
+    if !injection_tech_reps {
+        return HashMap::new();
+    }
+    let repeat = Regex::new(r"(?i)^(.*?)(?:[_\-.])repeat([_\-.].*)$").unwrap();
+    let names: BTreeSet<String> = files
+        .iter()
+        .map(|f| file_stem(f).to_ascii_lowercase())
+        .collect();
+    let mut pairs = Vec::new();
+    for file in files {
+        let stem = file_stem(file);
+        let Some(caps) = repeat.captures(&stem) else {
+            continue;
+        };
+        let base = format!("{}{}", &caps[1], &caps[2]).to_ascii_lowercase();
+        if names.contains(&base) {
+            pairs.push((file.clone(), base));
+        }
+    }
+    if pairs.is_empty() || pairs.len() * 2 != names.len() {
+        return HashMap::new();
+    }
+    let paired_bases: BTreeSet<String> = pairs.iter().map(|(_, base)| base.clone()).collect();
+    if paired_bases.len() != pairs.len() {
+        return HashMap::new();
+    }
+    let mut out = HashMap::new();
+    for (repeat_file, base) in pairs {
+        out.insert(repeat_file, "2".to_string());
+        if let Some(original) = files
+            .iter()
+            .find(|f| file_stem(f).eq_ignore_ascii_case(&base))
+        {
+            out.insert(original.clone(), "1".to_string());
         }
     }
     out
@@ -988,6 +1068,21 @@ fn mentions_fractionation(facts: &ProjectFacts) -> bool {
         .unwrap()
         .split(&t)
         .any(|s| fraction_word.is_match(s) && !(lc_column.is_match(s) && !offline.is_match(s)))
+}
+
+/// A fraction count stated directly in the project protocol, for example
+/// "each of the 20 resulting fractions". Return a value only when the
+/// protocol names one unambiguous count of at least five fractions.
+fn declared_fraction_count(facts: &ProjectFacts) -> Option<u32> {
+    let text = format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
+    let number = Regex::new(r"\b(\d{1,3})\s+(?:resulting\s+)?fractions?\b").unwrap();
+    let counts: BTreeSet<u32> = number
+        .find_iter(&text)
+        .filter_map(|m| number.captures(m.as_str()))
+        .filter_map(|c| c[1].parse::<u32>().ok())
+        .filter(|n| (5..=1000).contains(n))
+        .collect();
+    (counts.len() == 1).then(|| *counts.iter().next().unwrap())
 }
 
 /// True when no labeling reagent word occurs in the project record or the
@@ -1370,13 +1465,14 @@ pub(crate) fn project_to_templates(
     let fragment = tolerance(&protocol_text, "fragment|ms/ms|ms2|product ion");
     let dissociation = dissociation(facts);
     let fractionated = mentions_fractionation(facts);
+    let declared_fraction_count = declared_fraction_count(facts);
     let tech_reps = mentions_technical_replicates(facts);
     let acquisition = acquisition_from_text(facts);
     let enzyme = protocol_enzyme(facts);
     let files: Vec<String> = data_col
         .map(|j| project_rows.iter().map(|r| r[j].clone()).collect())
         .unwrap_or_default();
-    let series = fraction_series(&files, fractionated);
+    let series = fraction_series_with_declared_count(&files, fractionated, declared_fraction_count);
     let wells = well_fractions(&files, fractionated);
     let unique_files: Vec<String> = files
         .iter()
@@ -1385,6 +1481,23 @@ pub(crate) fn project_to_templates(
         .into_iter()
         .collect();
     let run_reps = run_token_replicates(&unique_files, tech_reps);
+    let repeat_reps = paired_repeat_replicates(&unique_files, tech_reps);
+    let covered_tech_files: BTreeSet<&String> = run_reps
+        .keys()
+        .chain(repeat_reps.keys())
+        .collect();
+    if covered_tech_files.len() == unique_files.len()
+        && !covered_tech_files.is_empty()
+        && !ordered
+            .iter()
+            .any(|name| name == "comment[technical replicate]")
+    {
+        let at = ordered
+            .iter()
+            .position(|name| name == "comment[sdrf version]")
+            .unwrap_or(ordered.len());
+        ordered.insert(at, "comment[technical replicate]".into());
+    }
     let label_free_by_absence = no_label_reagent(facts, &files);
     // The DDA default does not apply when detection declared the DIA template
     // (its evidence can be a project keyword that `dda_by_absence` does not
@@ -1720,6 +1833,11 @@ pub(crate) fn project_to_templates(
                         set(
                             n.clone(),
                             "file name run token of a replicate run group with injection-scope technical replicates in the protocol".into(),
+                        );
+                    } else if let Some(n) = repeat_reps.get(&data_file) {
+                        set(
+                            n.clone(),
+                            "paired base and `_repeat` file names with injection-scope technical replicates in the protocol".into(),
                         );
                     } else if !tech_reps {
                         // Each run is the only injection of its sample. When the
@@ -2254,6 +2372,13 @@ mod tests {
             .collect();
         let series = fraction_series(&days, true);
         assert_ne!(series["20190101_A_1.raw"].0, series["20190202_A_1.raw"].0);
+        let incomplete: Vec<String> = (1..=20)
+            .filter(|n| *n != 6)
+            .map(|n| format!("phospho_exp5_{n}.raw"))
+            .collect();
+        assert!(fraction_series(&incomplete, true).is_empty());
+        let series = fraction_series_with_declared_count(&incomplete, true, Some(20));
+        assert_eq!(series["phospho_exp5_7.raw"].1, 7);
         let wells: Vec<String> = (1..=8)
             .map(|n| format!("C57_Heart_Mito_A{n:02}.raw"))
             .collect();
@@ -2319,6 +2444,11 @@ mod tests {
             ..Default::default()
         };
         assert!(mentions_fractionation(&explicit_scx));
+        let counted = ProjectFacts {
+            sample_protocol: "Each of the 20 resulting fractions was analyzed".into(),
+            ..Default::default()
+        };
+        assert_eq!(declared_fraction_count(&counted), Some(20));
         let files = vec!["WT_1.raw".to_string()];
         assert!(no_label_reagent(&sub, &files));
         let mods = ProjectFacts {
@@ -2966,6 +3096,23 @@ mod tests {
                 "1".to_string(),
                 "2".to_string(),
                 "3".to_string(),
+            ])
+        );
+        assert_eq!(
+            technical_replicate_column(
+                "Each sample was analyzed in duplicate.",
+                &[
+                    "phospho_exp1_01.raw",
+                    "phospho_exp1_repeat_01.raw",
+                    "phospho_exp2_01.raw",
+                    "phospho_exp2_repeat_01.raw",
+                ],
+            ),
+            Some(vec![
+                "1".to_string(),
+                "2".to_string(),
+                "1".to_string(),
+                "2".to_string(),
             ])
         );
     }
