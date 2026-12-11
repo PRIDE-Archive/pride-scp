@@ -1291,6 +1291,13 @@ pub(crate) fn project_to_templates(
             .get(&(file.to_ascii_lowercase(), field.to_string()))
             .filter(|(v, _)| !is_missing(v))
     };
+    let maxquant_no_fraction_wins = |file: &str| {
+        table_value(file, "fraction_identifier")
+            .filter(|(v, _)| v.parse::<u32>().is_ok())
+            .is_none()
+            && fraction_number(file).is_none()
+            && table_value(file, "maxquant_no_fraction").is_some()
+    };
     let text_cell_lines = crate::template_cell_lines::text_cell_lines(&cell_line_text);
     let token_cell_lines = TokenCellLines::new(
         evidence
@@ -1486,7 +1493,7 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "source name" => {
-                    if table_value(&data_file, "maxquant_no_fraction").is_none() {
+                    if !maxquant_no_fraction_wins(&data_file) {
                         if let Some((series_name, _)) = series.get(&data_file) {
                             let label = label_col.map(|l| row[l].clone()).unwrap_or_default();
                             if let Some((_, first)) =
@@ -1990,7 +1997,7 @@ mod tests {
                 source: "summary.txt".into(),
             });
         }
-        let evidence = DatasetEvidence {
+        let mut evidence = DatasetEvidence {
             accession: "PXD000001".into(),
             project_json_path: String::new(),
             files_json_path: String::new(),
@@ -2036,6 +2043,30 @@ mod tests {
         }
         assert_eq!(projected[5][fraction_col], "1");
         assert_eq!(projected[6][fraction_col], "2");
+        for n in 1..=5 {
+            evidence
+                .metadata_scaffold
+                .row_values
+                .push(crate::DepositorRowValue {
+                    data_file: format!("sample_{n}.raw"),
+                    field: "fraction_identifier".into(),
+                    value: n.to_string(),
+                    source: "depositor.tsv".into(),
+                });
+        }
+        let (table_headers, table_projected, _) = project_to_templates(&headers, &rows, &evidence);
+        let table_source_col = table_headers
+            .iter()
+            .position(|h| h == "source name")
+            .unwrap();
+        let table_fraction_col = table_headers
+            .iter()
+            .position(|h| h == "comment[fraction identifier]")
+            .unwrap();
+        for (row, n) in table_projected.iter().zip(1..=5) {
+            assert_eq!(row[table_source_col], "source_1");
+            assert_eq!(row[table_fraction_col], n.to_string());
+        }
     }
 
     #[test]
