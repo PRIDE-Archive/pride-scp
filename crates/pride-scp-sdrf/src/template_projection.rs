@@ -717,8 +717,10 @@ fn well_fractions(files: &[String], fractionated: bool) -> HashMap<String, u32> 
 /// Series of (file, stem) pairs that pass the `fraction_series` rules.
 fn numbered_series(stems: &[(String, String)], reruns: bool) -> HashMap<String, (String, u32)> {
     let trail = Regex::new(r"^(.*?)[_\-. ]?0*(\d{1,3})$").unwrap();
-    let counted =
-        Regex::new(r"(?i)(rep|replicate|run|r|inj|injection|tr|br|t|time|tp|day|d)$").unwrap();
+    let counted = Regex::new(
+        r"(?i)(?:^|[_\-. ])(?:rep|replicate|run|r|inj|injection|tr|br|t|time|tp|day|d)$",
+    )
+    .unwrap();
     let mut groups: BTreeMap<String, BTreeMap<String, u32>> = BTreeMap::new();
     for (file, stem) in stems {
         if let Some(c) = trail.captures(stem) {
@@ -1177,7 +1179,7 @@ fn technical_replicate_scope(sentence: &str) -> TechRepScope {
 fn mentions_technical_replicates(facts: &ProjectFacts) -> bool {
     let t = format!("{}\n{}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
     let mention = Regex::new(
-        r"technical (?:replicate|duplicate|triplicate)|injected (?:twice|thrice|in (?:duplicate|triplicate))",
+        r"technical (?:replicate|duplicate|triplicate)s?|injected (?:twice|thrice|in (?:duplicate|triplicate))",
     )
     .unwrap();
     let explicit_acquisition = Regex::new(
@@ -2202,6 +2204,14 @@ mod tests {
         // Three files are more often replicates than fractions.
         let three: Vec<String> = (1..=3).map(|n| format!("S_{n}.raw")).collect();
         assert!(fraction_series(&three, true).is_empty());
+        let repeat_series: Vec<String> = (1..=6)
+            .map(|n| format!("phospho_exp1_repeat_{n}.raw"))
+            .collect();
+        assert_eq!(
+            fraction_series(&repeat_series, true)["phospho_exp1_repeat_3.raw"].1,
+            3
+        );
+        // A counted token must be a complete suffix token, not merely the last letter of a word.
         // Fractions run again on another day, and a timestamp suffix.
         let mut rerun: Vec<String> = (1..=8)
             .filter(|n| *n != 3 && *n != 5)
