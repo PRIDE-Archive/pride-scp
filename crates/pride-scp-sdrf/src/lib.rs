@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod design_discovery;
+mod late_library_acquisition;
 mod scientific_agent;
 mod template_cell_lines;
 pub mod template_detection;
@@ -9500,6 +9501,14 @@ fn apply_late_acquisition_method(
     };
     if !rows.iter().any(|row| is_missing_cell_value(&row[j])) {
         return Vec::new();
+    }
+    let split = late_library_acquisition::apply_library_dda_sample_dia_rows(
+        headers,
+        rows,
+        &evidence.evidence,
+    );
+    if !split.is_empty() {
+        return split;
     }
     let Some((value, refs)) = infer_acquisition_method_repair(&evidence.evidence) else {
         return Vec::new();
