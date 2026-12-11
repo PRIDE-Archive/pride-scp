@@ -2875,7 +2875,7 @@ fn load_archive_member_listings(
         .map(|f| f.file_name.to_ascii_lowercase())
         .collect();
     let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen_pairs = BTreeSet::new();
     let mut paths = fs::read_dir(&dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
@@ -2907,11 +2907,12 @@ fn load_archive_member_listings(
             {
                 continue;
             }
-            if !seen.insert(member.to_ascii_lowercase()) {
-                // Depositors sometimes re-upload one acquisition inside several
-                // archives. It is still one acquisition: keep the first listing.
+            if !seen_pairs.insert((archive.to_ascii_lowercase(), member.to_ascii_lowercase())) {
+                // A listing can repeat one member within the same archive. Keep
+                // membership in different archives because depositor series use
+                // the source archive as part of their evidence.
                 log::debug!(
-                    "{} archive member {} also listed in {}; keeping first archive",
+                    "{} archive member {} repeated in {}; keeping one listing",
                     accession,
                     member,
                     archive
@@ -2954,6 +2955,7 @@ fn expand_listed_archives(
             .collect::<Vec<_>>()
     };
     let mut out = Vec::new();
+    let mut seen_members = BTreeSet::new();
     let mut handled = BTreeSet::new();
     for file in raw_files {
         let members = members_of(file);
@@ -2961,7 +2963,11 @@ fn expand_listed_archives(
             out.push(file.clone());
         } else {
             handled.insert(file.file_name.to_ascii_lowercase());
-            out.extend(members);
+            for member in members {
+                if seen_members.insert(member.file_name.to_ascii_lowercase()) {
+                    out.push(member);
+                }
+            }
         }
     }
     for file in repository_files {
@@ -2972,7 +2978,12 @@ fn expand_listed_archives(
         {
             continue;
         }
-        out.extend(members_of(file));
+        let members = members_of(file);
+        for member in members {
+            if seen_members.insert(member.file_name.to_ascii_lowercase()) {
+                out.push(member);
+            }
+        }
     }
     out
 }
@@ -5533,8 +5544,14 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
     // units (source-grounded archive index) so rows link to real acquisitions.
     let repository_archives =
         extract_file_records(&files, |name, _| file_name_is_generic_archive(name));
-    let mut archive_members =
-        load_archive_member_listings(&opts.annotations_dir, accession, &repository_raw_files)?;
+    let repository_archive_inventory = extract_file_records(&files, |name, _| {
+        file_name_is_generic_archive(name) || file_name_is_wrapped_acquisition(name)
+    });
+    let mut archive_members = load_archive_member_listings(
+        &opts.annotations_dir,
+        accession,
+        &repository_archive_inventory,
+    )?;
     // A visible resolved SDRF may name acquisitions that a truncated or
     // incomplete repository archive does not physically list. When the
     // depositor's own table places such a file inside a listed archive's
@@ -21225,6 +21242,7 @@ mod v18_generalization_tests {
             vec![
                 ("sc_raw.zip", "cell1.d"),
                 ("sc_raw.zip", "cell2.d"),
+                ("big_raw.zip", "cell2.d"),
                 ("big_raw.zip", "cell3.d"),
             ]
         );
@@ -21248,6 +21266,52 @@ mod v18_generalization_tests {
                 ("other.raw", "ftp://example/other.raw"),
                 ("cell3.d", "ftp://example/big_raw.zip"),
             ]
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn build_evidence_discovers_members_in_non_raw_archives() {
+        let root = scratch("build-evidence-archive");
+        let snapshot = root.join("snapshot");
+        fs::create_dir_all(snapshot.join("projects")).unwrap();
+        fs::create_dir_all(snapshot.join("files")).unwrap();
+        fs::write(snapshot.join("projects/PXD000001.json"), "{}").unwrap();
+        fs::write(
+            snapshot.join("files/PXD000001.json"),
+            r#"[{"fileName":"big_raw.zip","fileCategory":"OTHER","publicFileLocations":[{"value":"ftp://example/big_raw.zip"}]}]"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("PXD000001/PXD000001.archive_members.tsv"),
+            "accession\tarchive_file\tmember_data_file\tmember_path\tlisting_method\tlisting_complete\n\
+             PXD000001\tbig_raw.zip\tcell1.d\tcell1.d\tcentral_directory\ttrue\n",
+        )
+        .unwrap();
+        let opts = SdrfAnnotateOptions {
+            snapshot_dir: snapshot,
+            annotations_dir: root.clone(),
+            publication_manifest: None,
+            manuscript_text_paths: Vec::new(),
+            output_dir: root.join("output"),
+            resolved_sdrf_dir: None,
+            prideqc_raw_evidence: None,
+            prideqc_enabled: false,
+            prideqc_work_dir: None,
+            prideqc_install_if_missing: false,
+            prideqc_max_files: 1,
+            max_evidence_items: 100,
+            max_evidence_chars: 10_000,
+            template_mode: "single-cell".into(),
+        };
+        let evidence = build_evidence(&opts, "PXD000001").unwrap();
+        assert_eq!(
+            evidence
+                .raw_files
+                .iter()
+                .map(|f| f.file_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["cell1.d"]
         );
         let _ = fs::remove_dir_all(root);
     }

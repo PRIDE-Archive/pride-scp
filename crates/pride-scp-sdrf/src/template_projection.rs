@@ -1486,14 +1486,18 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "source name" => {
-                    if let Some((series_name, _)) = series.get(&data_file) {
-                        let label = label_col.map(|l| row[l].clone()).unwrap_or_default();
-                        if let Some((_, first)) = series_source.get(&(series_name.clone(), label)) {
-                            if *first != existing {
-                                set(
-                                    first.clone(),
-                                    "numbered file series in a fractionated project (one sample per series)".into(),
-                                );
+                    if table_value(&data_file, "maxquant_no_fraction").is_none() {
+                        if let Some((series_name, _)) = series.get(&data_file) {
+                            let label = label_col.map(|l| row[l].clone()).unwrap_or_default();
+                            if let Some((_, first)) =
+                                series_source.get(&(series_name.clone(), label))
+                            {
+                                if *first != existing {
+                                    set(
+                                        first.clone(),
+                                        "numbered file series in a fractionated project (one sample per series)".into(),
+                                    );
+                                }
                             }
                         }
                     }
@@ -1538,6 +1542,8 @@ pub(crate) fn project_to_templates(
                         .filter(|(v, _)| v.parse::<u32>().is_ok());
                     if let Some((v, source)) = table_fraction {
                         set(v.clone(), format!("depositor table {source}"));
+                    } else if let Some(n) = fraction_number(&data_file) {
+                        set(n, "file name fraction token".into());
                     } else if let Some((_, source)) =
                         table_value(&data_file, "maxquant_no_fraction")
                     {
@@ -1545,8 +1551,6 @@ pub(crate) fn project_to_templates(
                             "1".into(),
                             format!("MaxQuant searched the file without fractions ({source})"),
                         );
-                    } else if let Some(n) = fraction_number(&data_file) {
-                        set(n, "file name fraction token".into());
                     } else if let Some((_, n)) = series.get(&data_file) {
                         set(
                             n.to_string(),
@@ -1960,6 +1964,78 @@ mod tests {
             Some("2")
         );
         assert_eq!(technical_replicate_number("A_rep2.raw"), None);
+    }
+
+    #[test]
+    fn maxquant_no_fraction_keeps_series_sources_and_explicit_tokens() {
+        let mut rows = Vec::new();
+        let mut row_values = Vec::new();
+        for n in 1..=5 {
+            let file = format!("sample_{n}.raw");
+            rows.push(vec![format!("source_{n}"), file.clone()]);
+            row_values.push(crate::DepositorRowValue {
+                data_file: file,
+                field: "maxquant_no_fraction".into(),
+                value: "1".into(),
+                source: "summary.txt".into(),
+            });
+        }
+        for n in 1..=2 {
+            let file = format!("explicit_F{n}.raw");
+            rows.push(vec![format!("explicit_{n}"), file.clone()]);
+            row_values.push(crate::DepositorRowValue {
+                data_file: file,
+                field: "maxquant_no_fraction".into(),
+                value: "1".into(),
+                source: "summary.txt".into(),
+            });
+        }
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: crate::DeterministicMetadataScaffold {
+                row_values,
+                ..Default::default()
+            },
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: TemplateContext {
+                mode: "ms-proteomics".into(),
+                templates: vec!["ms-proteomics".into()],
+                detection: Value::Null,
+                facts: ProjectFacts {
+                    sample_protocol: "samples were separated at high pH into fractions".into(),
+                    ..Default::default()
+                },
+            },
+        };
+        let headers = vec!["source name".into(), "comment[data file]".into()];
+        let (projected_headers, projected, _) = project_to_templates(&headers, &rows, &evidence);
+        let source_col = projected_headers
+            .iter()
+            .position(|h| h == "source name")
+            .unwrap();
+        let data_col = projected_headers
+            .iter()
+            .position(|h| h == "comment[data file]")
+            .unwrap();
+        let fraction_col = projected_headers
+            .iter()
+            .position(|h| h == "comment[fraction identifier]")
+            .unwrap();
+        for (row, n) in projected.iter().zip(1..=5) {
+            assert_eq!(row[data_col], format!("sample_{n}.raw"));
+            assert_eq!(row[source_col], format!("source_{n}"));
+            assert_eq!(row[fraction_col], "1");
+        }
+        assert_eq!(projected[5][fraction_col], "1");
+        assert_eq!(projected[6][fraction_col], "2");
     }
 
     #[test]
