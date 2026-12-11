@@ -2280,7 +2280,9 @@ mod tests {
         };
         assert!(!mentions_fractionation(&tips));
         let cleanup_scx = ProjectFacts {
-            sample_protocol: "peptides were cleaned by strong cation exchange solid-phase extraction (SPE)".into(),
+            sample_protocol:
+                "peptides were cleaned by strong cation exchange solid-phase extraction (SPE)"
+                    .into(),
             ..Default::default()
         };
         assert!(!mentions_fractionation(&cleanup_scx));

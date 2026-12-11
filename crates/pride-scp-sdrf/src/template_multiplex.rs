@@ -43,14 +43,7 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
         found.push(("iTRAQ", n));
     }
     if silac {
-        found.push((
-            "SILAC",
-            if medium {
-                3
-            } else {
-                2
-            },
-        ));
+        found.push(("SILAC", if medium { 3 } else { 2 }));
     }
     if found.len() != 1 {
         return None;
@@ -206,8 +199,7 @@ mod tests {
     fn silac_medium_needs_isotope_context() {
         // Generic "medium" (confidence, culture medium) must not create a triplex.
         assert!(channels("silac peptides filtered by medium or high confidence").is_none());
-        let (_, labels) =
-            channels("silac heavy lys8 arg10; cells grown in dmem medium").unwrap();
+        let (_, labels) = channels("silac heavy lys8 arg10; cells grown in dmem medium").unwrap();
         assert_eq!(labels, ["SILAC light", "SILAC heavy"]);
         let (_, labels) = channels("silac light, medium and heavy states").unwrap();
         assert_eq!(labels.len(), 3);

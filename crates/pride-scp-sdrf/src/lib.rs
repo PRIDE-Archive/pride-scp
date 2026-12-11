@@ -5075,13 +5075,14 @@ fn infer_deterministic_metadata_scaffold(
 ) -> DeterministicMetadataScaffold {
     let mut out = DeterministicMetadataScaffold::default();
 
-    let organism = structured_text_field_value(evidence, "Organism").or_else(|| {
-        structured_project_value(
-            evidence,
-            &["organism.name", "organisms", "species.name", "species"],
-        )
-    })
-    .or_else(|| single_declared_specific_organism(evidence));
+    let organism = structured_text_field_value(evidence, "Organism")
+        .or_else(|| {
+            structured_project_value(
+                evidence,
+                &["organism.name", "organisms", "species.name", "species"],
+            )
+        })
+        .or_else(|| single_declared_specific_organism(evidence));
     if let Some((value, refs)) = organism {
         let value = if environmental_bin_taxon(&value) {
             environmental_bin_organism(evidence).map_or(value, str::to_string)
@@ -21029,12 +21030,17 @@ mod v18_generalization_tests {
                 source_label: format!("project:organisms[{i}].name"),
                 text: (*name).into(),
             })
-            .chain(extra.iter().enumerate().map(|(i, (label, text))| EvidenceItem {
-                id: format!("X{i}"),
-                source_kind: "pride_project".into(),
-                source_label: (*label).into(),
-                text: (*text).into(),
-            }))
+            .chain(
+                extra
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (label, text))| EvidenceItem {
+                        id: format!("X{i}"),
+                        source_kind: "pride_project".into(),
+                        source_label: (*label).into(),
+                        text: (*text).into(),
+                    }),
+            )
             .collect();
         evidence
     }
@@ -21049,7 +21055,13 @@ mod v18_generalization_tests {
         .to_vec();
         let rows = files
             .iter()
-            .map(|f| vec!["s".to_string(), "not available".to_string(), (*f).to_string()])
+            .map(|f| {
+                vec![
+                    "s".to_string(),
+                    "not available".to_string(),
+                    (*f).to_string(),
+                ]
+            })
             .collect();
         (headers, rows)
     }
@@ -21084,8 +21096,10 @@ mod v18_generalization_tests {
             Some("Caulobacter crescentus".into())
         );
         // Two specific organisms stay unresolved; a lone placeholder is kept.
-        let evidence =
-            organism_evidence(&["Rattus norvegicus (rat)", "Rat cytomegalovirus all-03"], &[]);
+        let evidence = organism_evidence(
+            &["Rattus norvegicus (rat)", "Rat cytomegalovirus all-03"],
+            &[],
+        );
         assert!(single_declared_specific_organism(&evidence.evidence).is_none());
         let (headers, mut rows) = organism_rows(&["OEI16315.raw"]);
         apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
@@ -21137,7 +21151,10 @@ mod v18_generalization_tests {
         // The cell line species must be declared.
         let evidence = organism_evidence(
             &["Mus musculus", "Rattus norvegicus"],
-            &[("project:sampleProcessingProtocol", "Calu-3 cells were lysed.")],
+            &[(
+                "project:sampleProcessingProtocol",
+                "Calu-3 cells were lysed.",
+            )],
         );
         let (headers, mut rows) = organism_rows(&["Calu3_1.raw"]);
         apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
