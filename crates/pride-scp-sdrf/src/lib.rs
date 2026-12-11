@@ -4248,6 +4248,21 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
         .map(|taxon| (*taxon).to_string())
 }
 
+fn row_scoped_declared_organism(
+    source_name: &str,
+    data_file: &str,
+    evidence: &[EvidenceItem],
+) -> Option<String> {
+    let candidate = row_scoped_organism_from_identity(source_name, data_file)?;
+    if candidate == "not applicable" {
+        return Some(candidate);
+    }
+    let declared = declared_specific_organisms(evidence);
+    declared
+        .contains_key(&normalize_project_organism(candidate.clone()).to_ascii_lowercase())
+        .then_some(candidate)
+}
+
 /// Taxa that a row name names, in check order.
 pub(crate) fn organism_identity_taxa(hay: &str) -> Vec<&'static str> {
     let mut taxa = Vec::new();
@@ -9566,7 +9581,18 @@ fn species_organ_pairs(evidence_text: &str) -> BTreeMap<String, BTreeSet<&'stati
 /// camel-case boundaries ("Figure2_MouseLiverTitration" -> figure2, mouse,
 /// liver, titration).
 fn archive_name_tokens(archive: &str) -> Vec<String> {
-    let stem = archive.split('.').next().unwrap_or("");
+    let base = archive.rsplit(['/', '\\']).next().unwrap_or(archive);
+    let stem = match base.rsplit_once('.') {
+        Some((stem, extension))
+            if matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "raw" | "mzml" | "mzxml" | "d" | "wiff" | "baf" | "fasta"
+            ) =>
+        {
+            stem
+        }
+        _ => base,
+    };
     let mut spaced = String::new();
     let mut prev_lower = false;
     for ch in stem.chars() {
@@ -9966,12 +9992,15 @@ fn apply_declared_taxon_row_identity(
         .iter()
         .filter(|item| {
             item.source_kind == "pride_project"
-                && matches!(
+                && (matches!(
                     item.source_label.as_str(),
                     "project:title"
                         | "project:projectDescription"
                         | "project:sampleProcessingProtocol"
-                )
+                        | "project:sampleProcessingProtocol:tail"
+                ) || item
+                    .source_label
+                    .starts_with("project:sampleProcessingProtocol:continuation:"))
         })
         .map(|item| item.text.as_str())
         .collect::<Vec<_>>()
@@ -10002,7 +10031,7 @@ fn apply_declared_taxon_row_identity(
         let source = cell(row, source_idx);
         let file = cell(row, file_idx);
         let archive = data_file_basename(&cell(row, uri_idx));
-        let from_row = row_scoped_organism_from_identity(&source, &file)
+        let from_row = row_scoped_declared_organism(&source, &file, &evidence.evidence)
             .or_else(|| blastomere_row_taxon(&file, &evidence_text));
         let taxon = match from_row.as_deref() {
             // Mixed proteomes and blanks are not a single taxon; the
@@ -10010,7 +10039,7 @@ fn apply_declared_taxon_row_identity(
             Some("not applicable") => Some("not applicable".to_string()),
             Some(t) => Some(t.to_string()),
             None if !archive.is_empty() && !archive.eq_ignore_ascii_case(&file) => {
-                row_scoped_organism_from_identity(&archive, "")
+                row_scoped_declared_organism(&archive, "", &evidence.evidence)
                     .filter(|t| t != "not applicable")
                     .or_else(|| archive_dataset_taxon(&archive, &evidence_text))
             }

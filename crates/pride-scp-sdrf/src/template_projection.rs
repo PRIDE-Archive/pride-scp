@@ -718,7 +718,7 @@ fn well_fractions(files: &[String], fractionated: bool) -> HashMap<String, u32> 
 fn numbered_series(stems: &[(String, String)], reruns: bool) -> HashMap<String, (String, u32)> {
     let trail = Regex::new(r"^(.*?)[_\-. ]?0*(\d{1,3})$").unwrap();
     let counted = Regex::new(
-        r"(?i)(?:^|[_\-. ])(?:rep|replicate|run|r|inj|injection|tr|br|t|time|tp|day|d)$",
+        r"(?i)(?:^|[_\-. ])(?:rep|replicate|run|r|inj|injection|tr|br|biorep|techrep|t|time|tp|day|d)$",
     )
     .unwrap();
     let mut groups: BTreeMap<String, BTreeMap<String, u32>> = BTreeMap::new();
@@ -820,20 +820,30 @@ fn run_token_replicates(files: &[String], injection_tech_reps: bool) -> HashMap<
     if !injection_tech_reps {
         return HashMap::new();
     }
-    let token = Regex::new(r"(?i)(?:^|[_\-. ])run[_\-]?0*(\d{1,2})(?:[_\-. ]|$)").unwrap();
+    let token = Regex::new(r"(?i)(?:^|[_\-. ])run[_\-]?0*(\d{1,2})").unwrap();
     let mut groups: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
     for file in files {
         let stem = file_stem(file);
-        let mut found = token.captures_iter(stem);
-        let (Some(c), None) = (found.next(), found.next()) else {
+        let mut found = Vec::new();
+        for c in token.captures_iter(stem) {
+            let number = c.get(1).unwrap();
+            if stem[number.end()..]
+                .chars()
+                .next()
+                .is_some_and(|ch| !matches!(ch, '_' | '-' | '.' | ' '))
+            {
+                continue;
+            }
+            let Ok(n) = number.as_str().parse::<u32>() else {
+                continue;
+            };
+            found.push((c.get(0).unwrap().start(), number.end(), n));
+        }
+        if found.len() != 1 {
             continue;
-        };
-        let Ok(n) = c[1].parse::<u32>() else {
-            continue;
-        };
-        let whole = c.get(0).unwrap();
-        let key =
-            format!("{}|{}", &stem[..whole.start()], &stem[whole.end()..]).to_ascii_lowercase();
+        }
+        let (start, end, n) = found[0];
+        let key = format!("{}|{}", &stem[..start], &stem[end..]).to_ascii_lowercase();
         groups.entry(key).or_default().push((file.clone(), n));
     }
     let mut out = HashMap::new();
@@ -953,7 +963,7 @@ fn project_name(title: &str) -> Option<String> {
 fn mentions_fractionation(facts: &ProjectFacts) -> bool {
     let t = format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
     let not_sample = Regex::new(
-        r"(?:zip-?tips?|stage-?tips?|spin[- ]?tips?)[\s-]*\(?\s*scx|\bscx[\s-]*(?:stage-?tips?|zip-?tips?|tips?|clean)|(?:\bscx\b|strong cation[\s-]*exchange)[^.;]{0,30}(?:solid[\s-]*phase[\s-]*extraction|\bspe\b|clean[\s-]*up)|(?:volume|amino acid)[\s-]+fractions?\b",
+        r"(?:zip-?tips?|stage-?tips?|spin[- ]?tips?)[\s-]*\(?\s*scx|\bscx[\s-]*(?:stage-?tips?|zip-?tips?|tips?|clean)|(?:\bscx\b|strong cation[\s-]*exchange)\s+(?:solid[\s-]*phase[\s-]*extraction|\bspe\b)(?:\s+clean[\s-]*up)?|(?:volume|amino acid)[\s-]+fractions?\b",
     )
     .unwrap();
     let t = not_sample.replace_all(&t, " ");
@@ -1368,7 +1378,13 @@ pub(crate) fn project_to_templates(
         .unwrap_or_default();
     let series = fraction_series(&files, fractionated);
     let wells = well_fractions(&files, fractionated);
-    let run_reps = run_token_replicates(&files, tech_reps);
+    let unique_files: Vec<String> = files
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let run_reps = run_token_replicates(&unique_files, tech_reps);
     let label_free_by_absence = no_label_reagent(facts, &files);
     // The DDA default does not apply when detection declared the DIA template
     // (its evidence can be a project keyword that `dda_by_absence` does not
@@ -2211,6 +2227,8 @@ mod tests {
             fraction_series(&repeat_series, true)["phospho_exp1_repeat_3.raw"].1,
             3
         );
+        let bioreps: Vec<String> = (1..=6).map(|n| format!("sample_biorep{n}.raw")).collect();
+        assert!(fraction_series(&bioreps, true).is_empty());
         // A counted token must be a complete suffix token, not merely the last letter of a word.
         // Fractions run again on another day, and a timestamp suffix.
         let mut rerun: Vec<String> = (1..=8)
@@ -2296,6 +2314,11 @@ mod tests {
             ..Default::default()
         };
         assert!(!mentions_fractionation(&cleanup_scx));
+        let explicit_scx = ProjectFacts {
+            sample_protocol: "SCX fractionation followed by SPE cleanup".into(),
+            ..Default::default()
+        };
+        assert!(mentions_fractionation(&explicit_scx));
         let files = vec!["WT_1.raw".to_string()];
         assert!(no_label_reagent(&sub, &files));
         let mods = ProjectFacts {
@@ -2916,6 +2939,34 @@ mod tests {
                 &["A_Run1.raw", "B_Run2.raw"]
             ),
             None
+        );
+        assert_eq!(
+            technical_replicate_column(
+                "Samples were run in technical triplicates.",
+                &["S_Run1_Run3.raw", "S_Run2_Run3.raw"]
+            ),
+            None
+        );
+        assert_eq!(
+            technical_replicate_column(
+                "Samples were run in technical triplicates.",
+                &[
+                    "S_Run1.raw",
+                    "S_Run2.raw",
+                    "S_Run3.raw",
+                    "S_Run1.raw",
+                    "S_Run2.raw",
+                    "S_Run3.raw",
+                ]
+            ),
+            Some(vec![
+                "1".to_string(),
+                "2".to_string(),
+                "3".to_string(),
+                "1".to_string(),
+                "2".to_string(),
+                "3".to_string(),
+            ])
         );
     }
 }

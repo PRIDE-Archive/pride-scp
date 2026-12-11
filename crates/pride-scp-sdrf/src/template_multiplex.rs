@@ -21,7 +21,7 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
     // "medium" alone is too generic ("culture medium", "medium confidence");
     // it counts only next to a SILAC/isotope-state word.
     let silac_medium = Regex::new(
-        r"(?i)\bsilac[\s-]+medium\b|\bmedium[\s-]+(?:silac|label\w*|isotop\w*|state|channel|heavy|and\s+heavy|\(?(?:lys|arg|k\d|r\d))|\b(?:light|heavy)\s*(?:,|/|and)\s*medium\b|\blys-?4\b|\barg-?6\b",
+        r"(?i)\bsilac[\s-]+medium\b|\bmedium\s*\([a-z]\)|\bmedium[\s-]+(?:silac|label\w*|isotop\w*|state|channel|heavy|and\s+heavy|\(?(?:lys|arg|k\d|r\d))|\b(?:light|heavy)\s*(?:,|/|and)\s*medium\b|\blys-?4\b|\barg-?6\b",
     )
     .ok()?;
     let medium = silac_medium.is_match(text);
@@ -202,6 +202,9 @@ mod tests {
         let (_, labels) = channels("silac heavy lys8 arg10; cells grown in dmem medium").unwrap();
         assert_eq!(labels, ["SILAC light", "SILAC heavy"]);
         let (_, labels) = channels("silac light, medium and heavy states").unwrap();
+        assert_eq!(labels.len(), 3);
+        let (_, labels) =
+            channels("silac labeling used light (L), medium (M), and heavy (H)").unwrap();
         assert_eq!(labels.len(), 3);
         let (_, labels) = channels("silac with lys4/arg6 and lys8/arg10").unwrap();
         assert_eq!(labels.len(), 3);

@@ -13,7 +13,11 @@ fn library_dda_sample_dia_refs(evidence: &[EvidenceItem]) -> Option<Vec<String>>
     let dda = Regex::new(r"\bdda\b|data[- ]dependent").ok()?;
     let dia = Regex::new(r"\bdia\b|dia-?pasef|data[- ]independent|\bswath\b").ok()?;
     let library = Regex::new(r"\blibrar(?:y|ies)\b").ok()?;
-    let acquired = Regex::new(r"\b(?:acquired|measured|recorded|analy[sz]ed)\b").ok()?;
+    let acquired = Regex::new(r"\b(?:acquir\w*|measured|recorded|analy[sz]ed)\b").ok()?;
+    let library_dda_evidence = Regex::new(
+        r"(?i)(?:\b(?:acquir\w*|measur\w*|record\w*|analy[sz]\w*)\b[^.;]{0,40}\blibrar(?:y|ies)\b[^.;]{0,40}(?:\bdda\b|data[- ]dependent)|\blibrar(?:y|ies)\b[^.;]{0,40}\b(?:acquir\w*|measur\w*|record\w*|analy[sz]\w*)\b[^.;]{0,40}(?:\bdda\b|data[- ]dependent))",
+    )
+    .ok()?;
     let sentence_end = Regex::new(r"[.;]\s+|\n").ok()?;
     let (mut library_dda, mut sample_dia) = (false, false);
     let mut refs = Vec::new();
@@ -26,7 +30,10 @@ fn library_dda_sample_dia_refs(evidence: &[EvidenceItem]) -> Option<Vec<String>>
             match (has_dda, has_dia) {
                 (true, true) => return None,
                 (true, false) if !has_library => return None,
-                (true, false) => library_dda = used_true(&mut used),
+                (true, false) if has_library && library_dda_evidence.is_match(sentence) => {
+                    library_dda = used_true(&mut used)
+                }
+                (true, false) => return None,
                 (false, true) if has_library => return None,
                 (false, true) if acquired.is_match(sentence) => sample_dia = used_true(&mut used),
                 _ => {}
@@ -173,6 +180,24 @@ mod tests {
         );
         // Filenames with their own mode tokens are left to row-scoped logic.
         let (h, mut rows) = table(&["a_DIA_1.raw", "a_lib.raw"]);
+        assert!(apply_library_dda_sample_dia_rows(&h, &mut rows, &[item("E1", SPLIT)]).is_empty());
+        // Searching against a library does not prove that library data was acquired in DDA.
+        let (h, mut rows) = table(&files);
+        let search_only =
+            "Samples were acquired in DDA mode and searched against a spectral library. Other samples were acquired in DIA mode.";
+        assert!(
+            apply_library_dda_sample_dia_rows(&h, &mut rows, &[item("E1", search_only)]).is_empty()
+        );
+        // Internal dots in a filename do not hide the library token.
+        let (h, mut rows) = table(&["batch.1_sample.raw", "batch.1_library.raw"]);
+        assert_eq!(
+            apply_library_dda_sample_dia_rows(&h, &mut rows, &[item("E1", SPLIT)]).len(),
+            1
+        );
+        assert_eq!(rows[0][0], "Data-independent acquisition");
+        assert_eq!(rows[1][0], "NT=data-dependent acquisition;AC=PRIDE:0000627");
+        // An explicit mode token remains visible when the basename contains dots.
+        let (h, mut rows) = table(&["sample.1_DDA.raw", "sample.1_library.raw"]);
         assert!(apply_library_dda_sample_dia_rows(&h, &mut rows, &[item("E1", SPLIT)]).is_empty());
         // Concrete values are never overwritten.
         let (h, mut rows) = table(&files);
