@@ -69,14 +69,14 @@ import extract_depositor_row_metadata as rows_tool  # noqa: E402
 
 UNIMOD_JSON = Path(__file__).resolve().parents[1] / "crates/pride-scp-sdrf/templates/unimod.json"
 PARAM_FILE = re.compile(
-    r"(?i)(?:^|/)([^/]*(?:mqpar[^/]*\.xml|summary\.txt|experimentalDesign(?:Template)?\.txt))$"
+    r"(?i)(?:^|/)([^/]*(?:mqpar[^/]*\.xml|summary\.txt|experimentalDesign(?:Template)?\.txt|parameters(?:\.txt)?))$"
 )
 # mzIdentML: the search protocol (enzymes) and the input spectra files are in
 # the first part of the file. Only this part is read.
 MZID_FILE = re.compile(r"(?i)(?:^|/)[^/]*\.mzid(?:\.gz)?$")
 MZID_HEAD_MB = 16
 PEPXML_FILE = re.compile(r"(?i)(?:^|/)[^/]*\.pep\.xml(?:\.gz)?$")
-PEPXML_HEAD_MB = 1
+PEPXML_HEAD_MB = 4
 DATA_EXT = re.compile(r"(?i)\.(raw|wiff2?|d|mzml|mzxml)$")
 FIELD = "search_modifications"
 FRACTION_FIELD = "fraction_identifier"
@@ -663,6 +663,7 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         manifest = []
         zips = 0
         mzids = 0
+        pepxmls = 0
         for item in items:
             name = str(item.get("fileName", ""))
             size = int(item.get("fileSizeBytes") or 0)
@@ -679,8 +680,8 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 except Exception as err:  # recorded, not fatal
                     status = f"error:{type(err).__name__}:{err}"
                 manifest.append({"url": url, "member": "", "file": local.name if status == "ok" else "", "status": status})
-            elif PEPXML_FILE.search(name) and mzids < args.max_mzid:
-                mzids += 1
+            elif PEPXML_FILE.search(name) and pepxmls < args.max_pepxml:
+                pepxmls += 1
                 local = src_dir / f"search_{depositor.safe_name(re.sub(r'(?i)\.gz$', '', name))}"
                 try:
                     body = read_mzid_head(url, size, name.lower().endswith(".gz"), PEPXML_HEAD_MB << 20)
@@ -917,6 +918,7 @@ def main() -> int:
     parser.add_argument("--max-member-mb", type=int, default=5, help="largest parameter file to read")
     parser.add_argument("--max-zips", type=int, default=30, help="ZIP archives to look into, per accession")
     parser.add_argument("--max-mzid", type=int, default=10, help="mzIdentML files to read, per accession")
+    parser.add_argument("--max-pepxml", type=int, default=10, help="pepXML files to read, per accession")
     parser.add_argument("--reuse", action="store_true", help="do not download again when sources/search_manifest.tsv exists")
     args = parser.parse_args()
     accessions = [a.strip().upper() for a in args.accessions_file.read_text().split() if a.strip()]

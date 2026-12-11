@@ -796,6 +796,10 @@ class SearchParametersTest(unittest.TestCase):
         )
         self.assertEqual(result["cleavage_values"], 3)
 
+    def test_search_parameter_filters_include_parameter_text_and_pepxml_budget(self):
+        self.assertIsNotNone(SEARCH.PARAM_FILE.search("txt/parameters.txt"))
+        self.assertEqual(SEARCH.PEPXML_HEAD_MB, 4)
+
     def test_cleavage_agent_from_pepxml(self):
         pepxml = """<msms_pipeline_analysis>
 <msms_run_summary base_name="/data/102617_ADH_BDP_mango_2hr_1.raw">
