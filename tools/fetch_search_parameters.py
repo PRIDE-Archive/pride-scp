@@ -302,7 +302,7 @@ def parse_summary_fractions(text: str) -> dict[str, str]:
     if not {"Raw file", "Experiment", "Fraction"} <= fields:
         return {}
     return {
-        raw.lower(): fraction
+        raw.lower(): str(int(fraction))
         for row in reader
         if (raw := (row.get("Raw file") or "").strip())
         and raw.lower() != "total"
@@ -319,7 +319,7 @@ def parse_summary_fraction_values(text: str) -> dict[str, str]:
     if not {"Raw file", "Fraction"} <= fields:
         return {}
     return {
-        raw.lower(): fraction
+        raw.lower(): str(int(fraction))
         for row in reader
         if (raw := (row.get("Raw file") or "").strip())
         and raw.lower() != "total"
@@ -335,7 +335,7 @@ def parse_experimental_design_fractions(text: str) -> dict[str, str]:
     if not {"Name", "Experiment", "Fraction"} <= fields:
         return {}
     return {
-        raw.lower(): fraction
+        raw.lower(): str(int(fraction))
         for row in reader
         if (raw := (row.get("Name") or "").strip())
         and (row.get("Experiment") or "").strip()
@@ -676,6 +676,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     fractions: dict[str, dict[str, str]] = {}
     mqpar_fraction_values: dict[str, dict[str, str]] = {}
     summary_fraction_values: dict[str, dict[str, str]] = {}
+    qualified_summary_fraction_values: dict[str, dict[str, str]] = {}
     # Data files that MaxQuant searched without fractions (summary.txt).
     unfractionated: dict[str, dict[str, str]] = {}
     all_sets: set[str | None] = set()
@@ -715,7 +716,9 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
             add_enzymes(1, parse_summary_enzymes(text), path.name)
             for stem, value in parse_summary_fraction_values(text).items():
                 summary_fraction_values.setdefault(stem, {})[value] = path.name
-            for stem, value in parse_summary_fractions(text).items():
+            qualified = parse_summary_fractions(text)
+            for stem, value in qualified.items():
+                qualified_summary_fraction_values.setdefault(stem, {})[value] = path.name
                 for data_file in by_stem.get(stem, []):
                     fractions.setdefault(data_file, {})[value] = path.name
             for stem in parse_summary_unfractionated(text):
@@ -745,7 +748,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     # digit (sdb3_043 versus sdb3_04). Keep this rescue narrow: the source
     # stem must have one value, the data stem must differ only by one extra
     # trailing digit, and the explicit fraction must be a file-name token.
-    for source_stem, found in summary_fraction_values.items():
+    for source_stem, found in qualified_summary_fraction_values.items():
         if source_stem in by_stem or len(found) != 1:
             continue
         value, source = next(iter(found.items()))

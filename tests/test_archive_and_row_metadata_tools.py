@@ -309,6 +309,30 @@ class DepositorRowMetadataTest(unittest.TestCase):
         unsafe["2950-inj1_Ecoli_Fusion_111.msf"] = "2950-inj2ul_Ecoli_Fusion_111.msf"
         self.assertEqual(ROWS.sibling_technical_replicates(unsafe), {})
 
+    def test_sibling_search_names_reject_conflicts_and_ambiguity(self):
+        known = {
+            "Fusion_111.raw": "Fusion_111.raw",
+            "Fusion_112.raw": "Fusion_112.raw",
+            "inj1_Fusion_111.msf": "inj1_Fusion_111.msf",
+            "inj2_Fusion_112.msf": "inj2_Fusion_112.msf",
+            "inj2_Fusion_111_Fusion_112.msf": "inj2_Fusion_111_Fusion_112.msf",
+        }
+        self.assertEqual(ROWS.sibling_technical_replicates(known), {})
+        known.pop("inj2_Fusion_111_Fusion_112.msf")
+        known.pop("inj1_Fusion_111.msf")
+        known["inj1_inj2_Fusion_111.msf"] = "inj1_inj2_Fusion_111.msf"
+        self.assertEqual(ROWS.sibling_technical_replicates(known), {})
+
+    def test_stem_index_keeps_modified_stems_and_safe_aliases(self):
+        modified = {"run_01.c.mzXML": "run_01.c.mzXML"}
+        stems = ROWS.stem_index(modified)
+        self.assertEqual(stems["run_01.c"], "run_01.c.mzXML")
+        self.assertEqual(stems["run_01"], "run_01.c.mzXML")
+        exact = dict(modified)
+        exact["run_01.mzXML"] = "run_01.mzXML"
+        stems = ROWS.stem_index(exact)
+        self.assertEqual(stems["run_01"], "run_01.mzXML")
+
     def test_condition_fraction_suffixes_are_ordinal_and_centroid_stems_resolve(self):
         with tempfile.TemporaryDirectory() as tmp:
             table = Path(tmp) / "annotation.tsv"
@@ -329,6 +353,24 @@ class DepositorRowMetadataTest(unittest.TestCase):
         self.assertEqual(
             {r["data_file"]: r["value"] for r in out if r["field"] == "fraction_identifier"},
             {f"run_{i:02d}.c.mzXML": str((i - 1) % 4 + 1) for i in range(1, 9)},
+        )
+
+    def test_embedded_fraction_survives_constant_explicit_fraction_column(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp) / "annotation.csv"
+            table.write_text(
+                "File,Condition,Fraction\n"
+                "run_01.c,group_1_fraction_A,1\n"
+                "run_02.c,group_1_fraction_B,1\n"
+                "run_03.c,group_2_fraction_A,1\n"
+                "run_04.c,group_2_fraction_B,1\n"
+            )
+            known = {f"run_{i:02d}.c.mzXML": f"run_{i:02d}.c.mzXML" for i in range(1, 5)}
+            out, conflicts = ROWS.extract("PXD000001", [table], known)
+        self.assertEqual(conflicts, [])
+        self.assertEqual(
+            {r["data_file"]: r["value"] for r in out if r["field"] == "fraction_identifier"},
+            {f"run_{i:02d}.c.mzXML": str((i - 1) % 2 + 1) for i in range(1, 5)},
         )
 
     def test_diann_trypsin_rule_gives_cleavage_agent_for_acquisitions(self):
@@ -574,14 +616,14 @@ class SearchParametersTest(unittest.TestCase):
     def test_summary_and_experimental_design_fractions(self):
         summary = (
             "Raw file\tExperiment\tFraction\n"
-            "run_01\tctrl\t1\nrun_02\ttreated\t2\nrun_03\t\t3\nTotal\t\t\n"
+            "run_01\tctrl\t1\nrun_02\ttreated\t02\nrun_03\t\t03\nTotal\t\t\n"
         )
         self.assertEqual(SEARCH.parse_summary_fractions(summary), {"run_01": "1", "run_02": "2"})
         self.assertEqual(
             SEARCH.parse_summary_fraction_values(summary),
             {"run_01": "1", "run_02": "2", "run_03": "3"},
         )
-        design = "Name\tFraction\tExperiment\nrun_01\t1\tctrl\nrun_02\t2\ttreated\n"
+        design = "Name\tFraction\tExperiment\nrun_01\t01\tctrl\nrun_02\t02\ttreated\n"
         self.assertEqual(
             SEARCH.parse_experimental_design_fractions(design),
             {"run_01": "1", "run_02": "2"},

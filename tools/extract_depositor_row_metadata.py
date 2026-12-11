@@ -215,12 +215,22 @@ def tables_for(path: Path) -> list[tuple[str, list[list[str]]]]:
 
 def stem_index(known: dict[str, str]) -> dict[str, str]:
     """Inventory names without the acquisition extension (unique stems only)."""
+    extension = re.compile(r"(?i)\.(raw|wiff2?|mzml|mzxml|d|d\.zip)$")
+    modifier = re.compile(r"(?i)\.(?:c|centroid|profile)$")
     counts: dict[str, list[str]] = {}
+    aliases: dict[str, list[str]] = {}
     for lower, name in known.items():
-        stem = ACQUISITION.sub("", lower)
+        stem = extension.sub("", lower)
         if stem != lower:
             counts.setdefault(stem, []).append(name)
-    return {stem: names[0] for stem, names in counts.items() if len(names) == 1}
+            bare = modifier.sub("", stem)
+            if bare != stem:
+                aliases.setdefault(bare, []).append(name)
+    index = {stem: names[0] for stem, names in counts.items() if len(names) == 1}
+    for bare, names in aliases.items():
+        if bare not in counts and len(names) == 1:
+            index[bare] = names[0]
+    return index
 
 
 def resolve(name: str, known: dict[str, str], stems: dict[str, str]) -> str | None:
@@ -240,21 +250,33 @@ def sibling_technical_replicates(known: dict[str, str]) -> dict[str, str]:
     siblings = [name for name in known.values() if not ACQUISITION.search(name)]
     if len(acquisitions) < 2 or not siblings:
         return {}
+    acquisition_markers: list[tuple[str, re.Pattern[str]]] = []
+    for data_file in acquisitions:
+        stem = ACQUISITION.sub("", data_file.lower())
+        if len(Path(stem).name) < 6:
+            continue
+        acquisition_markers.append(
+            (
+                data_file,
+                re.compile(rf"(?<![a-z0-9]){re.escape(Path(stem).name)}(?![a-z0-9])"),
+            )
+        )
     matches: dict[str, list[tuple[str, str]]] = {}
     for sibling in siblings:
         found: list[tuple[str, str]] = []
         sibling_lower = sibling.lower()
-        for data_file in acquisitions:
-            stem = ACQUISITION.sub("", data_file.lower())
-            if len(Path(stem).name) < 6:
-                continue
-            marker = re.compile(rf"(?<![a-z0-9]){re.escape(Path(stem).name)}(?![a-z0-9])")
+        for data_file, marker in acquisition_markers:
             if not marker.search(sibling_lower):
                 continue
             residual = marker.sub(" ", sibling_lower)
-            token = TECHNICAL_REPLICATE_TOKEN.search(residual)
-            if token:
-                found.append((data_file, token.group(1).lstrip("0") or "0"))
+            tokens = {
+                token.group(1).lstrip("0") or "0"
+                for token in TECHNICAL_REPLICATE_TOKEN.finditer(residual)
+            }
+            if len(tokens) == 1:
+                found.append((data_file, next(iter(tokens))))
+        if len(found) > 1:
+            return {}
         if len(found) == 1:
             matches[sibling] = found
     by_file: dict[str, set[str]] = {}
@@ -490,7 +512,7 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
                     groups.setdefault(group, set()).add(row[fraction_col].strip().lower())
             if not any(len(values - BLANK) >= 2 for values in groups.values()):
                 del field_cols["fraction_identifier"]
-                if not field_cols:
+                if not field_cols and not embedded:
                     continue
         for data_file, (value, source_row) in embedded.items():
             values.setdefault((data_file, "fraction_identifier"), {}).setdefault(

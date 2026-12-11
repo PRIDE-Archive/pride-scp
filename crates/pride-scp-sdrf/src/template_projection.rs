@@ -1128,11 +1128,15 @@ fn mentions_technical_replicates(facts: &ProjectFacts) -> bool {
         r"technical (?:replicate|duplicate|triplicate)|injected (?:twice|thrice|in (?:duplicate|triplicate))",
     )
     .unwrap();
+    let explicit_acquisition = Regex::new(
+        r"\b(?:analy[sz]ed|measured|acquired|run) in (?:duplicate|triplicate|quadruplicate)|\binjected (?:twice|thrice|in (?:duplicate|triplicate))",
+    )
+    .unwrap();
     // Sentence ends; a period inside a number (0.1%) is not an end.
     let sentence_end = Regex::new(r"[.;!?](?:\s+|$)|\n").unwrap();
     let injection_scope = sentence_end
         .split(&t)
-        .filter(|s| mention.is_match(s))
+        .filter(|s| mention.is_match(s) || explicit_acquisition.is_match(s))
         .any(|s| technical_replicate_scope(s) == TechRepScope::Injection);
     injection_scope
 }
@@ -2702,6 +2706,7 @@ mod tests {
             "Three technical replicates were acquired per sample.",
             "Technical replicates were used.",
             "Technical replicates were digested. Each digest was injected in triplicate.",
+            "Technical replicates were prepared. Each sample was analyzed in triplicate.",
         ] {
             assert!(
                 mentions_technical_replicates(&protocol_facts(sample, "")),
