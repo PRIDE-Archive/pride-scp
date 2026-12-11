@@ -951,7 +951,7 @@ fn project_name(title: &str) -> Option<String> {
 fn mentions_fractionation(facts: &ProjectFacts) -> bool {
     let t = format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
     let not_sample = Regex::new(
-        r"(?:zip-?tips?|stage-?tips?|spin[- ]?tips?)[\s-]*\(?\s*scx|\bscx[\s-]*(?:stage-?tips?|zip-?tips?|tips?|clean)|(?:volume|amino acid)[\s-]+fractions?\b",
+        r"(?:zip-?tips?|stage-?tips?|spin[- ]?tips?)[\s-]*\(?\s*scx|\bscx[\s-]*(?:stage-?tips?|zip-?tips?|tips?|clean)|(?:\bscx\b|strong cation[\s-]*exchange)[^.;]{0,30}(?:solid[\s-]*phase[\s-]*extraction|\bspe\b|clean[\s-]*up)|(?:volume|amino acid)[\s-]+fractions?\b",
     )
     .unwrap();
     let t = not_sample.replace_all(&t, " ");
@@ -2279,6 +2279,11 @@ mod tests {
             ..Default::default()
         };
         assert!(!mentions_fractionation(&tips));
+        let cleanup_scx = ProjectFacts {
+            sample_protocol: "peptides were cleaned by strong cation exchange solid-phase extraction (SPE)".into(),
+            ..Default::default()
+        };
+        assert!(!mentions_fractionation(&cleanup_scx));
         let files = vec!["WT_1.raw".to_string()];
         assert!(no_label_reagent(&sub, &files));
         let mods = ProjectFacts {
