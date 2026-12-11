@@ -18,9 +18,16 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
         Regex::new(r"(?i)\btmt(?:pro)?\s*(2|6|10|11|16|18)\s*-?\s*plex\b|\btmtpro\s*(16|18)\b")
             .ok()?;
     let itraq = Regex::new(r"(?i)\bitraq\s*(4|8)\s*-?\s*plex\b|\bitraq\s*(4|8)\b").ok()?;
+    // "medium" alone is too generic ("culture medium", "medium confidence");
+    // it counts only next to a SILAC/isotope-state word.
+    let silac_medium = Regex::new(
+        r"(?i)\bsilac[\s-]+medium\b|\bmedium\s*\([a-z]\)|\bmedium[\s-]+(?:silac|label\w*|isotop\w*|state|channel|heavy|and\s+heavy|\(?(?:lys|arg|k\d|r\d))|\b(?:light|heavy)\s*(?:,|/|and)\s*medium\b|\blys-?4\b|\barg-?6\b",
+    )
+    .ok()?;
+    let medium = silac_medium.is_match(text);
     let silac = text.contains("silac")
         && (text.contains("light")
-            || text.contains("medium")
+            || medium
             || text.contains("heavy")
             || text.contains("lys8")
             || text.contains("arg10")
@@ -36,14 +43,7 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
         found.push(("iTRAQ", n));
     }
     if silac {
-        found.push((
-            "SILAC",
-            if text.contains("medium") || text.contains("lys4") || text.contains("arg6") {
-                3
-            } else {
-                2
-            },
-        ));
+        found.push(("SILAC", if medium { 3 } else { 2 }));
     }
     if found.len() != 1 {
         return None;
@@ -97,13 +97,17 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
             .map(|s| format!("TMT{s}"))
             .collect(),
         )),
+        // sdrf-pipelines channel_map labels; iTRAQ 8-plex has no 120 reagent.
         ("iTRAQ", 4) => Some((
             "iTRAQ4plex",
-            (114..=117).map(|n| format!("iTRAQ4plex-{n}")).collect(),
+            (114..=117).map(|n| format!("ITRAQ{n}")).collect(),
         )),
         ("iTRAQ", 8) => Some((
             "iTRAQ8plex",
-            (113..=121).map(|n| format!("iTRAQ8plex-{n}")).collect(),
+            [113, 114, 115, 116, 117, 118, 119, 121]
+                .into_iter()
+                .map(|n| format!("ITRAQ{n}"))
+                .collect(),
         )),
         ("SILAC", 2) => Some(("SILAC", vec!["SILAC light".into(), "SILAC heavy".into()])),
         ("SILAC", 3) => Some((
@@ -180,5 +184,29 @@ mod tests {
             ..Default::default()
         };
         assert!(channels(&source_text(&facts)).is_none());
+    }
+    #[test]
+    fn itraq8plex_uses_canonical_labels_without_120() {
+        let (_, labels) = channels("sample type: itraq 8-plex").unwrap();
+        assert_eq!(labels.len(), 8);
+        assert_eq!(labels[0], "ITRAQ113");
+        assert_eq!(labels[7], "ITRAQ121");
+        assert!(!labels.iter().any(|l| l.contains("120")));
+        let (_, labels) = channels("itraq 4plex").unwrap();
+        assert_eq!(labels, ["ITRAQ114", "ITRAQ115", "ITRAQ116", "ITRAQ117"]);
+    }
+    #[test]
+    fn silac_medium_needs_isotope_context() {
+        // Generic "medium" (confidence, culture medium) must not create a triplex.
+        assert!(channels("silac peptides filtered by medium or high confidence").is_none());
+        let (_, labels) = channels("silac heavy lys8 arg10; cells grown in dmem medium").unwrap();
+        assert_eq!(labels, ["SILAC light", "SILAC heavy"]);
+        let (_, labels) = channels("silac light, medium and heavy states").unwrap();
+        assert_eq!(labels.len(), 3);
+        let (_, labels) =
+            channels("silac labeling used light (L), medium (M), and heavy (H)").unwrap();
+        assert_eq!(labels.len(), 3);
+        let (_, labels) = channels("silac with lys4/arg6 and lys8/arg10").unwrap();
+        assert_eq!(labels.len(), 3);
     }
 }

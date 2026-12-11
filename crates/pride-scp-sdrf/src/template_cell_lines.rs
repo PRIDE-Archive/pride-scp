@@ -22,6 +22,9 @@ pub(crate) struct CellLine {
     pub accession: String,
     #[serde(rename = "match")]
     forms: Vec<String>,
+    /// Cellosaurus species (`Homo sapiens (Human)`).
+    #[serde(default)]
+    pub species: Vec<String>,
     /// Donor facts from the Cellosaurus entry, in SDRF form (see
     /// `donor_facts` in `scripts/vendor_cell_lines.py`). Agreement with
     /// curated SDRF rows of the same cell line (vendored lines only): sex 1.00

@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod design_discovery;
+mod late_library_acquisition;
 mod scientific_agent;
 mod template_cell_lines;
 pub mod template_detection;
@@ -3730,6 +3731,103 @@ fn normalize_project_organism(value: String) -> String {
     }
 }
 
+/// Kingdom-level or broader taxa (`Bacteria`, NCBITaxon:2) that submitters
+/// list next to the studied organism. They name no sample source.
+fn generic_rank_taxon(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "bacteria"
+            | "archaea"
+            | "eukaryota"
+            | "viruses"
+            | "cellular organisms"
+            | "root"
+            | "metazoa"
+            | "fungi"
+            | "viridiplantae"
+            | "opisthokonta"
+    )
+}
+
+/// NEWT "environmental samples" bins (`Environmental samples <ciliates`) are
+/// unclassified sequence collections, not taxa that an SDRF can name.
+fn environmental_bin_taxon(name: &str) -> bool {
+    name.trim()
+        .to_ascii_lowercase()
+        .starts_with("environmental samples")
+}
+
+/// The SDRF organism for an environmental bin: `metagenome`, only when the
+/// project text itself describes a community analysis.
+fn environmental_bin_organism(evidence: &[EvidenceItem]) -> Option<&'static str> {
+    let community = evidence.iter().any(|item| {
+        item.source_kind == "pride_project" && {
+            let hay = item.text.to_ascii_lowercase();
+            hay.contains("metaproteom")
+                || hay.contains("metagenom")
+                || hay.contains("microbiome")
+                || hay.contains("microbial communit")
+        }
+    });
+    community.then_some("metagenome")
+}
+
+/// PRIDE-declared organisms (`project:organisms[i].name`), normalized
+/// (`Homo sapiens (human)` -> `Homo sapiens`) and keyed in lowercase, with
+/// their evidence ids. Kingdom-level placeholders are dropped when a more
+/// specific organism is also declared.
+fn declared_specific_organisms(
+    evidence: &[EvidenceItem],
+) -> BTreeMap<String, (String, Vec<String>)> {
+    let mut all = BTreeMap::<String, (String, Vec<String>)>::new();
+    for item in evidence {
+        if item.source_kind != "pride_project"
+            || !item.source_label.starts_with("project:organisms[")
+            || !item.source_label.ends_with(".name")
+            || !concrete_semantic_value(item.text.trim())
+        {
+            continue;
+        }
+        let name = normalize_project_organism(item.text.trim().to_string());
+        let entry = all
+            .entry(name.to_ascii_lowercase())
+            .or_insert_with(|| (name, Vec::new()));
+        if !entry.1.contains(&item.id) {
+            entry.1.push(item.id.clone());
+        }
+    }
+    if all.values().any(|(name, _)| !generic_rank_taxon(name)) {
+        all.retain(|_, (name, _)| !generic_rank_taxon(name));
+    }
+    all
+}
+
+/// The one specific organism a project declares once kingdom-level
+/// placeholders are dropped (`Pseudomonas aeruginosa pao1` + `Bacteria`).
+/// None when the project declares only one name: the plain structured value
+/// covers that case.
+fn single_declared_specific_organism(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    let raw = evidence
+        .iter()
+        .filter(|item| {
+            item.source_kind == "pride_project"
+                && item.source_label.starts_with("project:organisms[")
+                && item.source_label.ends_with(".name")
+                && concrete_semantic_value(item.text.trim())
+        })
+        .count();
+    let declared = declared_specific_organisms(evidence);
+    if raw < 2 || declared.len() != 1 {
+        return None;
+    }
+    let (_, (name, mut refs)) = declared.into_iter().next()?;
+    if environmental_bin_taxon(&name) {
+        return None;
+    }
+    refs.sort();
+    Some((name, refs))
+}
+
 /// Fill per-row values from depositor tables. A depositor value overwrites a
 /// missing cell or one that only repeats the project-level value; it never
 /// overwrites a different concrete row-specific value (that conflict is
@@ -4150,6 +4248,21 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
         .map(|taxon| (*taxon).to_string())
 }
 
+fn row_scoped_declared_organism(
+    source_name: &str,
+    data_file: &str,
+    evidence: &[EvidenceItem],
+) -> Option<String> {
+    let candidate = row_scoped_organism_from_identity(source_name, data_file)?;
+    if candidate == "not applicable" {
+        return Some(candidate);
+    }
+    let declared = declared_specific_organisms(evidence);
+    declared
+        .contains_key(&normalize_project_organism(candidate.clone()).to_ascii_lowercase())
+        .then_some(candidate)
+}
+
 /// Taxa that a row name names, in check order.
 pub(crate) fn organism_identity_taxa(hay: &str) -> Vec<&'static str> {
     let mut taxa = Vec::new();
@@ -4159,7 +4272,14 @@ pub(crate) fn organism_identity_taxa(hay: &str) -> Vec<&'static str> {
     if hay.contains("bacillus") || hay.contains("bsubtilis") || hay.contains("b subtilis") {
         taxa.push("Bacillus subtilis");
     }
-    if hay.contains("escherichia") || hay.contains("e_coli") || hay.contains("ecoli") {
+    // W3110 and MG1655 are Escherichia coli K-12 strain names.
+    if hay.contains("escherichia")
+        || hay.contains("e_coli")
+        || hay.contains("ecoli")
+        || Regex::new(r"(?:^|[^a-z0-9])(?:w3110|mg1655)(?:[^a-z0-9]|$)")
+            .expect("static E. coli strain regex")
+            .is_match(hay)
+    {
         taxa.push("Escherichia coli");
     }
     if hay.contains("ht22")
@@ -4970,19 +5090,21 @@ fn infer_deterministic_metadata_scaffold(
 ) -> DeterministicMetadataScaffold {
     let mut out = DeterministicMetadataScaffold::default();
 
-    let organism = structured_text_field_value(evidence, "Organism").or_else(|| {
-        structured_project_value(
-            evidence,
-            &["organism.name", "organisms", "species.name", "species"],
-        )
-    });
+    let organism = structured_text_field_value(evidence, "Organism")
+        .or_else(|| {
+            structured_project_value(
+                evidence,
+                &["organism.name", "organisms", "species.name", "species"],
+            )
+        })
+        .or_else(|| single_declared_specific_organism(evidence));
     if let Some((value, refs)) = organism {
-        metadata_scaffold_insert(
-            &mut out,
-            "organism",
-            normalize_project_organism(value),
-            refs,
-        );
+        let value = if environmental_bin_taxon(&value) {
+            environmental_bin_organism(evidence).map_or(value, str::to_string)
+        } else {
+            normalize_project_organism(value)
+        };
+        metadata_scaffold_insert(&mut out, "organism", value, refs);
     }
     let organism_part = publication_packet_field_value(evidence, "organism_part")
         .or_else(|| structured_text_field_value(evidence, "Organism part"))
@@ -9396,6 +9518,14 @@ fn apply_late_acquisition_method(
     if !rows.iter().any(|row| is_missing_cell_value(&row[j])) {
         return Vec::new();
     }
+    let split = late_library_acquisition::apply_library_dda_sample_dia_rows(
+        headers,
+        rows,
+        &evidence.evidence,
+    );
+    if !split.is_empty() {
+        return split;
+    }
     let Some((value, refs)) = infer_acquisition_method_repair(&evidence.evidence) else {
         return Vec::new();
     };
@@ -9451,7 +9581,18 @@ fn species_organ_pairs(evidence_text: &str) -> BTreeMap<String, BTreeSet<&'stati
 /// camel-case boundaries ("Figure2_MouseLiverTitration" -> figure2, mouse,
 /// liver, titration).
 fn archive_name_tokens(archive: &str) -> Vec<String> {
-    let stem = archive.split('.').next().unwrap_or("");
+    let base = archive.rsplit(['/', '\\']).next().unwrap_or(archive);
+    let stem = match base.rsplit_once('.') {
+        Some((stem, extension))
+            if matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "raw" | "mzml" | "mzxml" | "d" | "wiff" | "baf" | "fasta"
+            ) =>
+        {
+            stem
+        }
+        _ => base,
+    };
     let mut spaced = String::new();
     let mut prev_lower = false;
     for ch in stem.chars() {
@@ -9831,19 +9972,41 @@ fn apply_declared_taxon_row_identity(
             || v.eq_ignore_ascii_case("not available")
             || v.split([',', ';']).filter(|t| !t.trim().is_empty()).count() > 1
     };
+    let mut issues = apply_environmental_bin_rows(org_idx, rows, evidence);
     if !rows
         .iter()
         .any(|row| row.get(org_idx).is_some_and(|v| unresolved(v)))
     {
-        return Vec::new();
+        return issues;
     }
-    let declared = evidence_project_values(evidence, "organisms")
+    let declared_map = declared_specific_organisms(&evidence.evidence)
         .into_iter()
-        .map(|v| normalize_project_organism(v).to_ascii_lowercase())
-        .collect::<BTreeSet<_>>();
-    if declared.is_empty() {
-        return Vec::new();
+        .map(|(key, (name, _))| (key, name))
+        .collect::<BTreeMap<_, _>>();
+    if declared_map.is_empty() {
+        return issues;
     }
+    // Project text that names cell lines (title, description, protocols).
+    let project_text = evidence
+        .evidence
+        .iter()
+        .filter(|item| {
+            item.source_kind == "pride_project"
+                && (matches!(
+                    item.source_label.as_str(),
+                    "project:title"
+                        | "project:projectDescription"
+                        | "project:sampleProcessingProtocol"
+                        | "project:sampleProcessingProtocol:tail"
+                ) || item
+                    .source_label
+                    .starts_with("project:sampleProcessingProtocol:continuation:"))
+        })
+        .map(|item| item.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text_cell_lines = crate::template_cell_lines::text_cell_lines(&project_text);
+    let project_fallback = single_declared_specific_organism(&evidence.evidence).map(|(n, _)| n);
     let source_idx = header_first_index(headers, "source name");
     let evidence_text = evidence
         .evidence
@@ -9868,7 +10031,7 @@ fn apply_declared_taxon_row_identity(
         let source = cell(row, source_idx);
         let file = cell(row, file_idx);
         let archive = data_file_basename(&cell(row, uri_idx));
-        let from_row = row_scoped_organism_from_identity(&source, &file)
+        let from_row = row_scoped_declared_organism(&source, &file, &evidence.evidence)
             .or_else(|| blastomere_row_taxon(&file, &evidence_text));
         let taxon = match from_row.as_deref() {
             // Mixed proteomes and blanks are not a single taxon; the
@@ -9876,7 +10039,7 @@ fn apply_declared_taxon_row_identity(
             Some("not applicable") => Some("not applicable".to_string()),
             Some(t) => Some(t.to_string()),
             None if !archive.is_empty() && !archive.eq_ignore_ascii_case(&file) => {
-                row_scoped_organism_from_identity(&archive, "")
+                row_scoped_declared_organism(&archive, "", &evidence.evidence)
                     .filter(|t| t != "not applicable")
                     .or_else(|| archive_dataset_taxon(&archive, &evidence_text))
             }
@@ -9888,17 +10051,24 @@ fn apply_declared_taxon_row_identity(
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("single cell"));
             single.then(|| single_cell_line_taxon.clone()).flatten()
         });
+        let taxon = match taxon {
+            Some(t) if t == "not applicable" => Some(t),
+            Some(t) => declared_taxon_match(&t, &declared_map),
+            None => cell_line_declared_taxon(&file, &text_cell_lines, &declared_map)
+                .or_else(|| abbreviated_declared_taxon(&[&source, &file], &declared_map))
+                .or_else(|| {
+                    let empty = row.get(org_idx).is_some_and(|v| is_missing_cell_value(v));
+                    empty.then(|| project_fallback.clone()).flatten()
+                }),
+        };
         let Some(taxon) = taxon else { continue };
-        if taxon != "not applicable" && !declared.contains(&taxon.to_ascii_lowercase()) {
-            continue;
-        }
         row[org_idx] = taxon.clone();
         *applied.entry(taxon).or_default() += 1;
     }
     if applied.is_empty() {
-        return Vec::new();
+        return issues;
     }
-    vec![ValidationIssue {
+    issues.push(ValidationIssue {
         level: "warning".into(),
         code: "row_identity_organism_matches_declared_taxon".into(),
         row: 0,
@@ -9910,6 +10080,119 @@ fn apply_declared_taxon_row_identity(
                 .map(|(t, n)| format!("{t}={n}"))
                 .collect::<Vec<_>>()
                 .join(", ")
+        ),
+    });
+    issues
+}
+
+/// A row taxon named by identity, as a declared organism: the same name, or
+/// the one declared subspecies/strain of it (`Bacillus subtilis` ->
+/// `Bacillus subtilis subsp. subtilis str. 168`).
+fn declared_taxon_match(taxon: &str, declared: &BTreeMap<String, String>) -> Option<String> {
+    let key = taxon.trim().to_ascii_lowercase();
+    if declared.contains_key(&key) {
+        return Some(taxon.trim().to_string());
+    }
+    let prefix = format!("{key} ");
+    let hits = declared
+        .iter()
+        .filter(|(k, _)| k.starts_with(&prefix))
+        .map(|(_, name)| name.clone())
+        .collect::<Vec<_>>();
+    match hits.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// Species of the one dictionary cell line that the data file names and the
+/// project text also names (`Calu3_24h_1.d` + "Calu-3 ... cells"), when it is
+/// a declared organism.
+fn cell_line_declared_taxon(
+    file: &str,
+    text_cell_lines: &[usize],
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    if file.is_empty() || text_cell_lines.is_empty() {
+        return None;
+    }
+    let line = crate::template_cell_lines::file_cell_line(file, text_cell_lines)?;
+    let [species] = line.species.as_slice() else {
+        return None;
+    };
+    declared_taxon_match(&normalize_project_organism(species.clone()), declared)
+}
+
+/// A declared binomial abbreviated in a row name as genus initial plus the
+/// start of the epithet (`Pamy` = Paenibacillus amylolyticus, `Bsubtilis`).
+/// Every abbreviation token of the row must point to the same single
+/// declared organism.
+fn abbreviated_declared_taxon(
+    names: &[&str],
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    let binomials = declared
+        .values()
+        .filter_map(|name| {
+            let mut words = name.split_whitespace();
+            let genus = words.next()?.to_ascii_lowercase();
+            let epithet = words.next()?.to_ascii_lowercase();
+            (genus.chars().all(|c| c.is_ascii_alphabetic())
+                && epithet.chars().all(|c| c.is_ascii_alphabetic()))
+            .then(|| (genus, epithet, name.clone()))
+        })
+        .collect::<Vec<_>>();
+    let mut hits = BTreeSet::new();
+    for name in names {
+        let stem = Regex::new(r"(?i)\.(raw|wiff2?|mzml|mzxml|d|d\.zip|zip)$")
+            .expect("static file extension regex")
+            .replace(name, "");
+        for token in stem.split(|c: char| !c.is_ascii_alphabetic()) {
+            if !(4..=20).contains(&token.len()) {
+                continue;
+            }
+            let token = token.to_ascii_lowercase();
+            let (initial, rest) = token.split_at(1);
+            for (genus, epithet, declared_name) in &binomials {
+                if genus.starts_with(initial) && epithet.starts_with(rest) {
+                    hits.insert(declared_name.clone());
+                }
+            }
+        }
+    }
+    (hits.len() == 1).then(|| hits.into_iter().next()).flatten()
+}
+
+/// Rows whose organism is a NEWT environmental bin take `metagenome` when the
+/// project text describes a community analysis.
+fn apply_environmental_bin_rows(
+    org_idx: usize,
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    if !rows
+        .iter()
+        .any(|row| row.get(org_idx).is_some_and(|v| environmental_bin_taxon(v)))
+    {
+        return Vec::new();
+    }
+    let Some(value) = environmental_bin_organism(&evidence.evidence) else {
+        return Vec::new();
+    };
+    let mut changed = 0usize;
+    for row in rows.iter_mut() {
+        if row.get(org_idx).is_some_and(|v| environmental_bin_taxon(v)) {
+            row[org_idx] = value.to_string();
+            changed += 1;
+        }
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "environmental_bin_organism_as_metagenome".into(),
+        row: 0,
+        column: "characteristics[organism]".into(),
+        message: format!(
+            "{changed} row(s) named a NEWT environmental-samples bin; the project describes a community analysis, so the organism is {value}"
         ),
     }]
 }
@@ -13456,7 +13739,25 @@ fn validate_draft_with_policy(
             "multi_organism_part_project_collapsed_to_single_candidate_part",
         ),
     ] {
-        let project_values = evidence_project_values(evidence, collection);
+        let project_values = if collection == "organisms" {
+            // Kingdom-level placeholders next to a specific organism are not
+            // a second sample source. Keep the source spelling in diagnostics,
+            // while using the normalized names for the collapse decision.
+            let declared = declared_specific_organisms(&evidence.evidence);
+            evidence
+                .evidence
+                .iter()
+                .filter(|item| item.source_label.starts_with("project:organisms["))
+                .filter_map(|item| {
+                    let normalized = normalize_project_organism(item.text.trim().to_string());
+                    declared
+                        .contains_key(&normalized.to_ascii_lowercase())
+                        .then(|| item.text.trim().to_string())
+                })
+                .collect::<BTreeSet<_>>()
+        } else {
+            evidence_project_values(evidence, collection)
+        };
         if project_values.len() > 1 {
             if let Some(&j) = index.get(header) {
                 let candidate_values = rows
@@ -20754,6 +21055,204 @@ mod v18_generalization_tests {
             Path::new("/a/PXD069039/other.json"),
             &set
         ));
+    }
+
+    fn organism_evidence(names: &[&str], extra: &[(&str, &str)]) -> DatasetEvidence {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.evidence = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| EvidenceItem {
+                id: format!("E{i}"),
+                source_kind: "pride_project".into(),
+                source_label: format!("project:organisms[{i}].name"),
+                text: (*name).into(),
+            })
+            .chain(
+                extra
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (label, text))| EvidenceItem {
+                        id: format!("X{i}"),
+                        source_kind: "pride_project".into(),
+                        source_label: (*label).into(),
+                        text: (*text).into(),
+                    }),
+            )
+            .collect();
+        evidence
+    }
+
+    fn organism_rows(files: &[&str]) -> (Vec<String>, Vec<Vec<String>>) {
+        let headers = [
+            "source name",
+            "characteristics[organism]",
+            "comment[data file]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let rows = files
+            .iter()
+            .map(|f| {
+                vec![
+                    "s".to_string(),
+                    "not available".to_string(),
+                    (*f).to_string(),
+                ]
+            })
+            .collect();
+        (headers, rows)
+    }
+
+    #[test]
+    fn kingdom_placeholder_next_to_specific_organism_is_dropped() {
+        let evidence = organism_evidence(&["Pseudomonas aeruginosa pao1", "Bacteria"], &[]);
+        let scaffold = infer_deterministic_metadata_scaffold(
+            &evidence.evidence,
+            &StudyDesignScaffold::default(),
+        );
+        assert_eq!(
+            scaffold.values.get("organism").map(String::as_str),
+            Some("Pseudomonas aeruginosa pao1")
+        );
+        let (headers, mut rows) = organism_rows(&["WT_1.raw", "dpscV_1.raw"]);
+        apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
+        assert!(rows.iter().all(|r| r[1] == "Pseudomonas aeruginosa pao1"));
+        // The collapse guard no longer counts the placeholder.
+        let issues = validate_draft(&headers, &rows, &evidence);
+        assert!(!issues
+            .iter()
+            .any(|x| x.code == "multiorganism_project_collapsed_to_single_candidate_organism"));
+
+        // Strain parenthetical is normalized like other project organisms.
+        let evidence = organism_evidence(
+            &["Caulobacter crescentus (strain na1000 / cb15n)", "Bacteria"],
+            &[],
+        );
+        assert_eq!(
+            single_declared_specific_organism(&evidence.evidence).map(|x| x.0),
+            Some("Caulobacter crescentus".into())
+        );
+        // Two specific organisms stay unresolved; a lone placeholder is kept.
+        let evidence = organism_evidence(
+            &["Rattus norvegicus (rat)", "Rat cytomegalovirus all-03"],
+            &[],
+        );
+        assert!(single_declared_specific_organism(&evidence.evidence).is_none());
+        let (headers, mut rows) = organism_rows(&["OEI16315.raw"]);
+        apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][1], "not available");
+        assert_eq!(
+            declared_specific_organisms(&organism_evidence(&["Bacteria"], &[]).evidence).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn row_identity_takes_the_declared_strain_and_cell_line_species() {
+        let evidence = organism_evidence(
+            &[
+                "Bacillus subtilis subsp. subtilis str. 168",
+                "Escherichia coli",
+                "Staphylococcus aureus",
+            ],
+            &[],
+        );
+        let (headers, mut rows) = organism_rows(&[
+            "20180428_OR14_SA_2mg_Bsubtilis_IMAC_1.raw",
+            "OR14_A3_20170411_MH_W3110_0129_blk_IMAC_1.raw",
+            "20190215_OR15_SA_2mg_Stp1_1_IMAC_exp7.raw",
+        ]);
+        apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][1], "Bacillus subtilis subsp. subtilis str. 168");
+        assert_eq!(rows[1][1], "Escherichia coli");
+        // `SA` is no abbreviation of a binomial: no project fallback with
+        // several declared organisms.
+        assert_eq!(rows[2][1], "not available");
+
+        let evidence = organism_evidence(
+            &[
+                "Eptesicus fuscus",
+                "Severe acute respiratory syndrome coronavirus 2",
+                "Homo sapiens (human)",
+            ],
+            &[(
+                "project:sampleProcessingProtocol",
+                "Calu-3 and Efk3B-hACE2 cells were seeded and infected with SARS-CoV-2.",
+            )],
+        );
+        let (headers, mut rows) =
+            organism_rows(&["Calu3_24h_1_C2_1_273.d.zip", "EIFK3_24h1_B2_1_243.d.zip"]);
+        apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][1], "Homo sapiens");
+        assert_eq!(rows[1][1], "not available");
+        // The cell line species must be declared.
+        let evidence = organism_evidence(
+            &["Mus musculus", "Rattus norvegicus"],
+            &[(
+                "project:sampleProcessingProtocol",
+                "Calu-3 cells were lysed.",
+            )],
+        );
+        let (headers, mut rows) = organism_rows(&["Calu3_1.raw"]);
+        apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][1], "not available");
+    }
+
+    #[test]
+    fn binomial_abbreviations_name_one_declared_organism() {
+        let evidence = organism_evidence(
+            &[
+                "Paenibacillus amylolyticus",
+                "Xanthomonas retroflexus",
+                "Microbacterium oxydans",
+                "Stenotrophomonas rhizophila",
+            ],
+            &[],
+        );
+        let (headers, mut rows) = organism_rows(&[
+            "20160629_ES803_Pamy_biorep4_elution1.raw",
+            "20160629_ES803_Moxy_biorep5_elution2.raw",
+            "20160412_JHmetaprot_Xretro_biorep2_Elution1_01.raw",
+            "20160909_Fuji_LHB_P127_Srhizo_biorep6_elution1.raw",
+            "20160412_JHmetaprot_Mix_biorep1_Elution1_01.raw",
+            "Pamy_Moxy_coculture.raw",
+        ]);
+        apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][1], "Paenibacillus amylolyticus");
+        assert_eq!(rows[1][1], "Microbacterium oxydans");
+        assert_eq!(rows[2][1], "Xanthomonas retroflexus");
+        assert_eq!(rows[3][1], "Stenotrophomonas rhizophila");
+        // Mixed communities and two-species names stay open.
+        assert_eq!(rows[4][1], "not available");
+        assert_eq!(rows[5][1], "not available");
+    }
+
+    #[test]
+    fn environmental_bin_becomes_metagenome_only_for_community_projects() {
+        let bin = "Environmental samples <ciliates";
+        let evidence = organism_evidence(
+            &[bin],
+            &[("project:title", "Metaproteomic analysis of a tomb wall")],
+        );
+        let scaffold = infer_deterministic_metadata_scaffold(
+            &evidence.evidence,
+            &StudyDesignScaffold::default(),
+        );
+        assert_eq!(
+            scaffold.values.get("organism").map(String::as_str),
+            Some("metagenome")
+        );
+        let (headers, mut rows) = organism_rows(&["a.raw"]);
+        rows[0][1] = bin.into();
+        apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][1], "metagenome");
+
+        let evidence = organism_evidence(&[bin], &[("project:title", "Ciliate proteome")]);
+        let (headers, mut rows) = organism_rows(&["a.raw"]);
+        rows[0][1] = bin.into();
+        apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][1], bin);
     }
 
     #[test]

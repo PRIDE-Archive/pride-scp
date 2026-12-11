@@ -717,8 +717,10 @@ fn well_fractions(files: &[String], fractionated: bool) -> HashMap<String, u32> 
 /// Series of (file, stem) pairs that pass the `fraction_series` rules.
 fn numbered_series(stems: &[(String, String)], reruns: bool) -> HashMap<String, (String, u32)> {
     let trail = Regex::new(r"^(.*?)[_\-. ]?0*(\d{1,3})$").unwrap();
-    let counted =
-        Regex::new(r"(?i)(rep|replicate|run|r|inj|injection|tr|br|t|time|tp|day|d)$").unwrap();
+    let counted = Regex::new(
+        r"(?i)(?:^|[_\-. ])(?:rep|replicate|run|r|inj|injection|tr|br|biorep|techrep|t|time|tp|day|d)$",
+    )
+    .unwrap();
     let mut groups: BTreeMap<String, BTreeMap<String, u32>> = BTreeMap::new();
     for (file, stem) in stems {
         if let Some(c) = trail.captures(stem) {
@@ -807,6 +809,53 @@ fn technical_replicate_number(file: &str) -> Option<String> {
     )
     .unwrap();
     re.captures(file).map(|c| c[1].to_string())
+}
+
+/// Run numbers of files that differ only by one bounded `RunN` token
+/// (`S1_Run1.raw`, `S1_Run2.raw`). Applies only when the protocol names
+/// injection-scope technical replicates (`Samples were run in technical
+/// triplicates`); a run token alone can name a batch or sequence position.
+/// Each group needs two or more files with distinct numbers starting at 1.
+fn run_token_replicates(files: &[String], injection_tech_reps: bool) -> HashMap<String, String> {
+    if !injection_tech_reps {
+        return HashMap::new();
+    }
+    let token = Regex::new(r"(?i)(?:^|[_\-. ])run[_\-]?0*(\d{1,2})").unwrap();
+    let mut groups: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
+    for file in files {
+        let stem = file_stem(file);
+        let mut found = Vec::new();
+        for c in token.captures_iter(stem) {
+            let number = c.get(1).unwrap();
+            if stem[number.end()..]
+                .chars()
+                .next()
+                .is_some_and(|ch| !matches!(ch, '_' | '-' | '.' | ' '))
+            {
+                continue;
+            }
+            let Ok(n) = number.as_str().parse::<u32>() else {
+                continue;
+            };
+            found.push((c.get(0).unwrap().start(), number.end(), n));
+        }
+        if found.len() != 1 {
+            continue;
+        }
+        let (start, end, n) = found[0];
+        let key = format!("{}|{}", &stem[..start], &stem[end..]).to_ascii_lowercase();
+        groups.entry(key).or_default().push((file.clone(), n));
+    }
+    let mut out = HashMap::new();
+    for members in groups.values() {
+        let numbers: BTreeSet<u32> = members.iter().map(|(_, n)| *n).collect();
+        if members.len() >= 2 && numbers.len() == members.len() && numbers.first() == Some(&1) {
+            for (file, n) in members {
+                out.insert(file.clone(), n.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// Reduction reagents of the PRIDE ontology and their names in protocols.
@@ -914,7 +963,7 @@ fn project_name(title: &str) -> Option<String> {
 fn mentions_fractionation(facts: &ProjectFacts) -> bool {
     let t = format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
     let not_sample = Regex::new(
-        r"(?:zip-?tips?|stage-?tips?|spin[- ]?tips?)[\s-]*\(?\s*scx|\bscx[\s-]*(?:stage-?tips?|zip-?tips?|tips?|clean)|(?:volume|amino acid)[\s-]+fractions?\b",
+        r"(?:zip-?tips?|stage-?tips?|spin[- ]?tips?)[\s-]*\(?\s*scx|\bscx[\s-]*(?:stage-?tips?|zip-?tips?|tips?|clean)|(?:\bscx\b|strong cation[\s-]*exchange)\s+(?:solid[\s-]*phase[\s-]*extraction|\bspe\b)(?:\s+clean[\s-]*up)?|(?:volume|amino acid)[\s-]+fractions?\b",
     )
     .unwrap();
     let t = not_sample.replace_all(&t, " ");
@@ -963,16 +1012,31 @@ fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
         r"(?i)(?:isotop\w*[\s-]+(?:label\w*|coded|tag\w*)|deuterat\w*|heavy[\s-]+isotope\w*)[\s-]+\(?[\w-]*(?:suberate|succ\w*imid\w*|cross-?link\w*|dss|bs3|bs\(3\)|dsso|dsbu|dsg|bs2g)|\b(?:dss|bs3|bs2g|dsg)[\s-]*d\d+\b",
     )
     .unwrap();
-    let text = format!(
-        "{} {} {} {} {}",
-        facts.title,
-        facts.description,
-        facts.sample_protocol,
-        facts.data_protocol,
-        facts.quantification_methods.join(" ")
+    let prose = format!(
+        "{} {} {} {}",
+        facts.title, facts.description, facts.sample_protocol, facts.data_protocol,
     );
-    let text = crosslinker.replace_all(&text, " ");
-    !re.is_match(&text) && !files.iter().any(|f| file_re.is_match(&f.replace('_', " ")))
+    let prose = crosslinker.replace_all(&prose, " ");
+    if re.is_match(&prose) || files.iter().any(|f| file_re.is_match(&f.replace('_', " "))) {
+        return false;
+    }
+    // PRIDE quantification methods that name two mutually exclusive isobaric
+    // chemistries (TMT and iTRAQ) with no reagent word anywhere in the record
+    // or file names contradict themselves; they are not label evidence.
+    let methods = facts.quantification_methods.join(" ").to_ascii_lowercase();
+    let isobaric_kinds = ["tmt", "itraq"]
+        .iter()
+        .filter(|kind| methods.contains(**kind))
+        .count();
+    let methods = if isobaric_kinds >= 2 {
+        Regex::new(r"tmt|itraq|tandem mass tag|isobaric")
+            .unwrap()
+            .replace_all(&methods, " ")
+            .into_owned()
+    } else {
+        methods
+    };
+    !re.is_match(&methods)
 }
 
 /// Data-dependent acquisition when the protocol names no acquisition method
@@ -1125,7 +1189,7 @@ fn technical_replicate_scope(sentence: &str) -> TechRepScope {
 fn mentions_technical_replicates(facts: &ProjectFacts) -> bool {
     let t = format!("{}\n{}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
     let mention = Regex::new(
-        r"technical (?:replicate|duplicate|triplicate)|injected (?:twice|thrice|in (?:duplicate|triplicate))",
+        r"technical (?:replicate|duplicate|triplicate)s?|injected (?:twice|thrice|in (?:duplicate|triplicate))",
     )
     .unwrap();
     let explicit_acquisition = Regex::new(
@@ -1314,6 +1378,13 @@ pub(crate) fn project_to_templates(
         .unwrap_or_default();
     let series = fraction_series(&files, fractionated);
     let wells = well_fractions(&files, fractionated);
+    let unique_files: Vec<String> = files
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let run_reps = run_token_replicates(&unique_files, tech_reps);
     let label_free_by_absence = no_label_reagent(facts, &files);
     // The DDA default does not apply when detection declared the DIA template
     // (its evidence can be a project keyword that `dda_by_absence` does not
@@ -1645,6 +1716,11 @@ pub(crate) fn project_to_templates(
                         set(v.clone(), format!("depositor table {source}"));
                     } else if let Some(n) = technical_replicate_number(&data_file) {
                         set(n, "file name technical replicate token".into());
+                    } else if let Some(n) = run_reps.get(&data_file) {
+                        set(
+                            n.clone(),
+                            "file name run token of a replicate run group with injection-scope technical replicates in the protocol".into(),
+                        );
                     } else if !tech_reps {
                         // Each run is the only injection of its sample. When the
                         // protocol names repeated injections without a file
@@ -2144,6 +2220,16 @@ mod tests {
         // Three files are more often replicates than fractions.
         let three: Vec<String> = (1..=3).map(|n| format!("S_{n}.raw")).collect();
         assert!(fraction_series(&three, true).is_empty());
+        let repeat_series: Vec<String> = (1..=6)
+            .map(|n| format!("phospho_exp1_repeat_{n}.raw"))
+            .collect();
+        assert_eq!(
+            fraction_series(&repeat_series, true)["phospho_exp1_repeat_3.raw"].1,
+            3
+        );
+        let bioreps: Vec<String> = (1..=6).map(|n| format!("sample_biorep{n}.raw")).collect();
+        assert!(fraction_series(&bioreps, true).is_empty());
+        // A counted token must be a complete suffix token, not merely the last letter of a word.
         // Fractions run again on another day, and a timestamp suffix.
         let mut rerun: Vec<String> = (1..=8)
             .filter(|n| *n != 3 && *n != 5)
@@ -2221,6 +2307,18 @@ mod tests {
             ..Default::default()
         };
         assert!(!mentions_fractionation(&tips));
+        let cleanup_scx = ProjectFacts {
+            sample_protocol:
+                "peptides were cleaned by strong cation exchange solid-phase extraction (SPE)"
+                    .into(),
+            ..Default::default()
+        };
+        assert!(!mentions_fractionation(&cleanup_scx));
+        let explicit_scx = ProjectFacts {
+            sample_protocol: "SCX fractionation followed by SPE cleanup".into(),
+            ..Default::default()
+        };
+        assert!(mentions_fractionation(&explicit_scx));
         let files = vec!["WT_1.raw".to_string()];
         assert!(no_label_reagent(&sub, &files));
         let mods = ProjectFacts {
@@ -2261,6 +2359,30 @@ mod tests {
             ..Default::default()
         };
         assert!(!no_label_reagent(&n15, &files));
+        // Contradictory isobaric quantification methods with no reagent in
+        // the record are not label evidence; one method or any reagent word is.
+        let both = ProjectFacts {
+            sample_protocol: "IP eluates were digested with trypsin".into(),
+            quantification_methods: vec!["iTRAQ".into(), "TMT".into()],
+            ..Default::default()
+        };
+        assert!(no_label_reagent(&both, &files));
+        assert!(!no_label_reagent(&both, &["IP_TMT_1.raw".to_string()]));
+        let one = ProjectFacts {
+            quantification_methods: vec!["TMT".into()],
+            ..both.clone()
+        };
+        assert!(!no_label_reagent(&one, &files));
+        let both_silac = ProjectFacts {
+            quantification_methods: vec!["iTRAQ".into(), "TMT".into(), "SILAC".into()],
+            ..both.clone()
+        };
+        assert!(!no_label_reagent(&both_silac, &files));
+        let named = ProjectFacts {
+            sample_protocol: "peptides were labelled with TMT10plex".into(),
+            ..both.clone()
+        };
+        assert!(!no_label_reagent(&named, &files));
         assert!(dda_by_absence(&mods, &files).is_some());
         assert!(dda_by_absence(&mods, &["WT_DIA_1.raw".to_string()]).is_none());
         let prm = ProjectFacts {
@@ -2793,6 +2915,58 @@ mod tests {
                 &["sample_a_TR1.raw", "sample_a_TR2.raw"]
             ),
             Some(vec!["1".to_string(), "2".to_string()])
+        );
+        // A RunN token gives the number only inside a replicate run group
+        // and only with injection-scope wording.
+        let runs = ["S1_Run1.raw", "S1_Run2.raw", "S1_Run3.raw", "S1.mzML"];
+        assert_eq!(
+            technical_replicate_column("Samples were run in technical triplicates.", &runs),
+            Some(vec![
+                "1".to_string(),
+                "2".to_string(),
+                "3".to_string(),
+                "not available".to_string()
+            ])
+        );
+        assert_eq!(
+            technical_replicate_column("Peptides were separated on a column.", &runs),
+            Some(vec!["1".to_string(); 4])
+        );
+        // A lone run number (batch or sequence position) is not a replicate.
+        assert_eq!(
+            technical_replicate_column(
+                "Samples were run in technical triplicates.",
+                &["A_Run1.raw", "B_Run2.raw"]
+            ),
+            None
+        );
+        assert_eq!(
+            technical_replicate_column(
+                "Samples were run in technical triplicates.",
+                &["S_Run1_Run3.raw", "S_Run2_Run3.raw"]
+            ),
+            None
+        );
+        assert_eq!(
+            technical_replicate_column(
+                "Samples were run in technical triplicates.",
+                &[
+                    "S_Run1.raw",
+                    "S_Run2.raw",
+                    "S_Run3.raw",
+                    "S_Run1.raw",
+                    "S_Run2.raw",
+                    "S_Run3.raw",
+                ]
+            ),
+            Some(vec![
+                "1".to_string(),
+                "2".to_string(),
+                "3".to_string(),
+                "1".to_string(),
+                "2".to_string(),
+                "3".to_string(),
+            ])
         );
     }
 }
