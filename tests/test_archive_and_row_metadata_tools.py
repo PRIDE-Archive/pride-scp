@@ -8,8 +8,10 @@ import json
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -306,6 +308,127 @@ class DepositorRowMetadataTest(unittest.TestCase):
             self.assertEqual(ROWS.extract("PXD000001", [groups], known)[0], [])
             out, _ = ROWS.extract("PXD000001", [runs], known)
         self.assertEqual([(r["data_file"], r["value"]) for r in out], [("a.raw", "1"), ("b.raw", "2")])
+
+    def test_sdrf_style_table_gives_technical_replicate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdrf = Path(tmp) / "design.tsv"
+            sdrf.write_text(
+                "source name\tcomment[technical replicate]\tcomment[fraction identifier]\tcomment[data file]\n"
+                "s1\t1\t1\ta.raw\ns1\t2\t2\tb.raw\ns2\t1\t1\tc.raw\n"
+            )
+            out, _ = ROWS.extract(
+                "PXD000001", [sdrf], {"a.raw": "a.raw", "b.raw": "b.raw", "c.raw": "c.raw"}
+            )
+        # Different fractions are retained for one source, while one value is
+        # omitted when it is not a search setting.
+        self.assertEqual(
+            [(r["data_file"], r["field"], r["value"]) for r in out],
+            [
+                ("a.raw", "fraction_identifier", "1"),
+                ("a.raw", "technical_replicate", "1"),
+                ("b.raw", "fraction_identifier", "2"),
+                ("b.raw", "technical_replicate", "2"),
+                ("c.raw", "fraction_identifier", "1"),
+                ("c.raw", "technical_replicate", "1"),
+            ],
+        )
+
+    def test_listed_cell_lines_use_the_match_for_each_suffix(self):
+        project = {
+            "projectDescription": (
+                "H3255, PC9 and H1975 cell lines were controls, whereas "
+                "H3255, 11-18 and PC9 cell lines were treated."
+            )
+        }
+        dictionary = {DEPOSITOR.name_key(n) for n in ("H3255", "PC9", "H1975")}
+        self.assertEqual(DEPOSITOR.listed_cell_lines(project, dictionary), ["11-18"])
+
+    def test_listed_cell_line_files_match_extension_only_and_boundaries(self):
+        project = {"projectDescription": "Sites in H3255, 11-18,PC9, and H1975 cell lines were quantified."}
+        known = {
+            "11-18.raw": "11-18.raw",
+            "11-18_run1.raw": "11-18_run1.raw",
+            "11-180.raw": "11-180.raw",
+        }
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            DEPOSITOR, "cellosaurus_accession", return_value=("CVCL_1234", "ok")
+        ):
+            count, status = DEPOSITOR.write_listed_cell_lines("PXD000001", project, known, Path(tmp))
+            rows = list(
+                csv.DictReader(
+                    (Path(tmp) / "PXD000001.listed_cell_line.row_metadata.tsv").read_text().splitlines(),
+                    delimiter="\t",
+                )
+            )
+        self.assertEqual((count, status), (2, "ok"))
+        self.assertEqual(sorted({row["data_file"] for row in rows}), ["11-18.raw", "11-18_run1.raw"])
+
+    def test_no_match_does_not_discard_valid_cell_line_rows(self):
+        project = {"projectDescription": "H3255, 11-18 and mystery cell lines were quantified."}
+        known = {"11-18.raw": "11-18.raw", "mystery.raw": "mystery.raw"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            DEPOSITOR,
+            "cellosaurus_accession",
+            side_effect=[("CVCL_1234", "ok"), (None, "no_match")],
+        ):
+            count, status = DEPOSITOR.write_listed_cell_lines("PXD000001", project, known, Path(tmp))
+            rows = list(
+                csv.DictReader(
+                    (Path(tmp) / "PXD000001.listed_cell_line.row_metadata.tsv").read_text().splitlines(),
+                    delimiter="\t",
+                )
+            )
+        self.assertEqual((count, status), (1, "ok"))
+        self.assertEqual({row["data_file"] for row in rows}, {"11-18.raw"})
+
+    def test_failed_cellosaurus_refresh_preserves_existing_metadata(self):
+        project = {"projectDescription": "Sites in H3255, 11-18,PC9, and H1975 cell lines were quantified."}
+        known = {"11-18.raw": "11-18.raw"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            DEPOSITOR, "cellosaurus_accession", return_value=(None, "error:Timeout")
+        ):
+            out = Path(tmp) / "PXD000001.listed_cell_line.row_metadata.tsv"
+            out.write_text("old metadata\n")
+            result = DEPOSITOR.write_listed_cell_lines("PXD000001", project, known, Path(tmp))
+            self.assertEqual(result, (None, "lookup_failed:11-18:error:Timeout"))
+            self.assertEqual(out.read_text(), "old metadata\n")
+
+    def test_reuse_does_not_repeat_cellosaurus_lookup(self):
+        project = {"projectDescription": "H3255, 11-18 and mystery cell lines were quantified."}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            snapshot = Path(tmp) / "snapshot"
+            (snapshot / "projects").mkdir(parents=True)
+            (snapshot / "files").mkdir()
+            (snapshot / "projects" / "PXD000001.json").write_text(json.dumps(project))
+            (snapshot / "files" / "PXD000001.json").write_text(json.dumps([{"fileName": "11-18.raw"}]))
+            acc_dir = root / "PXD000001"
+            sources = acc_dir / "sources"
+            sources.mkdir(parents=True)
+            (sources / "manifest.tsv").write_text("url\tfile\tbytes\tstatus\n")
+            listed = acc_dir / "PXD000001.listed_cell_line.row_metadata.tsv"
+            row = {field: "" for field in ROWS.FIELDS}
+            row.update({"data_file": "11-18.raw", "field": "cell_line", "value": "11-18"})
+            with listed.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=ROWS.FIELDS, delimiter="\t", lineterminator="\n")
+                writer.writeheader()
+                writer.writerow(row)
+            args = SimpleNamespace(reuse=True, max_table_mb=1)
+            with patch.object(DEPOSITOR, "write_referenced_protocol", return_value="none"), patch.object(
+                DEPOSITOR, "write_listed_cell_lines", side_effect=AssertionError("lookup repeated")
+            ), patch.object(DEPOSITOR, "extract_accession", return_value={}) as extract:
+                result = DEPOSITOR.fetch_accession("PXD000001", snapshot, root, args)
+        self.assertEqual(result["listed_cell_line_files"], 1)
+        self.assertEqual(result["listed_cell_line_status"], "reused")
+        extract.assert_called_once()
+
+    def test_listed_cell_lines_outside_the_dictionary(self):
+        project = {"projectDescription": "Sites in H3255, 11-18,PC9, and H1975 cell lines were quantified."}
+        dictionary = {DEPOSITOR.name_key(n) for n in ("NCI-H3255", "H3255", "PC-9", "PC9", "NCI-H1975", "H1975")}
+        self.assertEqual(DEPOSITOR.listed_cell_lines(project, dictionary), ["11-18"])
+        # A list without a dictionary cell line gives nothing.
+        other = {"projectDescription": "Tissues from liver, kidney and heart cells."}
+        self.assertEqual(DEPOSITOR.listed_cell_lines(other, dictionary), [])
 
 
 MQPAR = """<?xml version="1.0"?>

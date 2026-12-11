@@ -177,6 +177,25 @@ sdrf-annotated-datasets. Sources:
   accessions with a publication, 14 have usable tables; all values that a
   curated SDRF can check agree (fraction 264/264, cell line 33/33, cleavage
   agent 9/9, odd accessions).
+- Technical replicate column of a depositor table, also in an SDRF-style
+  table (`comment[technical replicate]`; the brackets name the field). Only
+  positive integers. On the depositor tables of 500 corpus accessions, 2
+  projects have such a column: 30/30 data files agree (even accession) and
+  27/33 (odd accession). The column is the declaration of the depositor, so
+  the agent uses it before the file name rules.
+- Cell lines in a list in the project text ("H3255, 11-18, PC9 and H1975
+  cell lines") that the vendored dictionary does not have
+  (`tools/fetch_depositor_sources.py`). The list must also name a dictionary
+  cell line, and the name must be a Cellosaurus primary name (Cellosaurus API).
+  Data files whose name starts with the name get the cell line and its
+  Cellosaurus accession (`<PXD>.listed_cell_line.row_metadata.tsv`). The
+  curated cell line agrees for 53/53 data files (6 projects, even) and 8/8
+  (9 projects, odd).
+- Publication title instrument: when PRIDE lists two or more instruments and
+  the publication titles (PRIDE reference lines) name exactly one of them, the
+  runs without an instrument get it. A name inside a longer named name does
+  not count. The curated instrument agrees for 191/191 data files (3
+  projects, even) and 150/150 (4 projects, odd).
 - Publication abstracts (Europe PMC): added to the project text for the cell
   line rule.
 - RAW file headers (`tools/raw_header_instruments.py`), for projects with two

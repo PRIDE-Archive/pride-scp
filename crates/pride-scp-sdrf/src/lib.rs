@@ -2531,6 +2531,7 @@ const DEPOSITOR_ROW_FIELDS: &[&str] = &[
     "cellosaurus_accession",
     "fraction_identifier",
     "maxquant_no_fraction",
+    "technical_replicate",
     "search_cleavage_agent",
     "search_modifications",
 ];
@@ -4016,6 +4017,19 @@ fn canonical_depositor_value(
                     "Saccharomyces cerevisiae".into()
                 }
                 "xlaevis" | "xenopuslaevis" => "Xenopus laevis".into(),
+                // A lowercase binomial (`desmodus rotundus`) that PRIDE lists:
+                // the genus starts with a capital letter.
+                _ if Regex::new(r"^[a-z]+ [a-z]+$").unwrap().is_match(v)
+                    && evidence.evidence.iter().any(|item| {
+                        item.source_kind == "pride_project"
+                            && item.source_label.starts_with("project:organisms[")
+                            && item.text.trim().to_ascii_lowercase().starts_with(v)
+                    }) =>
+                {
+                    let mut name = v.to_string();
+                    name[..1].make_ascii_uppercase();
+                    name
+                }
                 _ => v.to_string(),
             })
         }
@@ -20881,6 +20895,26 @@ mod v18_generalization_tests {
         );
         assert_eq!(c("organism", "Strain X").as_deref(), Some("Strain X"));
         assert_eq!(c("disease", "Ecoli"), None);
+        // A lowercase binomial gets a capital genus only when PRIDE lists it.
+        assert_eq!(
+            c("organism", "desmodus rotundus").as_deref(),
+            Some("desmodus rotundus")
+        );
+        let mut listed = evidence_with(DeterministicMetadataScaffold::default());
+        listed.evidence.push(EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:organisms[0].name".into(),
+            text: "Desmodus rotundus".into(),
+        });
+        assert_eq!(
+            canonical_depositor_value("organism", "desmodus rotundus", &listed).as_deref(),
+            Some("Desmodus rotundus")
+        );
+        assert_eq!(
+            canonical_depositor_value("organism", "not applicable", &listed).as_deref(),
+            Some("not applicable")
+        );
     }
 
     #[test]

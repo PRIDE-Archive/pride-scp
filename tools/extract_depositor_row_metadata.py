@@ -16,8 +16,10 @@ exactly one organism; mixtures (HYE, "HeLa+Yeast") give "not applicable".
 
 Only columns whose header names a supported SDRF field are exported:
 organism/species, label (a channel set such as ``dimethyl_0_4_8``), scan mode
-(acquisition), instrument, target (the target-channel material), cell line
-and fraction. Values are copied verbatim; canonicalisation happens in the
+(acquisition), instrument, target (the target-channel material), cell line,
+fraction and technical replicate. SDRF-style headers name the field inside
+the brackets (``characteristics[organism]``, ``comment[technical replicate]``).
+Values are copied verbatim; canonicalisation happens in the
 generator. Search result tables (more than 40 rows per data file on average,
 for example one row per peptide, or two or more identification or score
 columns, for example MaxQuant ``summary.txt``) are not used. A fraction column
@@ -70,7 +72,11 @@ FIELD_HEADERS = {
     "fraction_identifier": re.compile(
         r"(?i)^\s*(?:offline[ _-]?)?fraction(?:[ _-]?(?:number|no\.?|id|identifier))?\s*$"
     ),
+    "technical_replicate": re.compile(r"(?i)^\s*tech(?:nical)?[ _-]?rep(?:licate)?\s*$"),
 }
+# SDRF-style headers (`characteristics[organism]`, `comment[data file]`) name
+# the field inside the brackets.
+SDRF_HEADER = re.compile(r"(?i)^\s*(?:characteristics|comment|factor ?value)\s*\[(.*)\]\s*$")
 CELLOSAURUS = re.compile(r"^CVCL_[A-Z0-9]{4}$")
 DIANN_TRYPSIN_CUT = re.compile(r"--cut\s+['\"]?K\*,R\*(?:,!\*P)?['\"]?(?:\s|$)")
 TRYPSIN = "NT=Trypsin;AC=MS:1001251"
@@ -102,7 +108,7 @@ FIELDS = [
 ]
 BLANK = {"", "-", "n/a", "na"}
 # Sample column of a run table (MaxQuant experimentalDesign "Experiment").
-GROUP_HEADER = re.compile(r"(?i)^\s*(experiment|sample(?: ?name)?)\s*$")
+GROUP_HEADER = re.compile(r"(?i)^\s*(experiment|sample(?: ?name)?|source name)\s*$")
 # Some depositor tables hold long free text (protocols) in one cell.
 csv.field_size_limit(1 << 24)
 
@@ -347,7 +353,10 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
             for data_file in known.values():
                 if ACQUISITION.search(data_file):
                     values.setdefault((data_file, "search_cleavage_agent"), {}).setdefault(TRYPSIN, prov)
-        header_row = next((i for i, r in enumerate(rows[:20]) if any(FILE_HEADER.match(c) for c in r)), None)
+        header_row = next(
+            (i for i, r in enumerate(rows[:20]) if any(FILE_HEADER.match(SDRF_HEADER.sub(r"\1", c)) for c in r)),
+            None,
+        )
         found = file_column(rows, known, stems)
         if found is not None and (header_row is None or found[0] == header_row):
             header_row = found[0]
@@ -357,7 +366,7 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
                 for value, prov in by_value.items():
                     values.setdefault(key, {}).setdefault(value, prov)
             continue
-        header = rows[header_row]
+        header = [SDRF_HEADER.sub(r"\1", c) for c in rows[header_row]]
         if found is not None and found[0] == header_row:
             file_col = found[1]
         else:
