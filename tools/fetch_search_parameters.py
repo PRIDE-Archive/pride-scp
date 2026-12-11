@@ -64,7 +64,9 @@ import list_archive_members as archives  # noqa: E402
 import extract_depositor_row_metadata as rows_tool  # noqa: E402
 
 UNIMOD_JSON = Path(__file__).resolve().parents[1] / "crates/pride-scp-sdrf/templates/unimod.json"
-PARAM_FILE = re.compile(r"(?i)(?:^|/)([^/]*mqpar[^/]*\.xml|summary\.txt)$")
+PARAM_FILE = re.compile(
+    r"(?i)(?:^|/)([^/]*(?:mqpar[^/]*\.xml|summary\.txt|experimentalDesign(?:Template)?\.txt))$"
+)
 # mzIdentML: the search protocol (enzymes) and the input spectra files are in
 # the first part of the file. Only this part is read.
 MZID_FILE = re.compile(r"(?i)(?:^|/)[^/]*\.mzid(?:\.gz)?$")
@@ -289,10 +291,63 @@ def parse_summary_enzymes(text: str) -> dict[str, str | None]:
     return out
 
 
-def parse_summary_unfractionated(text: str) -> set[str]:
-    """Raw files (lowercase) that MaxQuant searched without fractions.
+def parse_summary_fractions(text: str) -> dict[str, str]:
+    """Raw file (lowercase) -> fraction from a MaxQuant summary.txt.
 
-    summary.txt has a ``Fraction`` column only when the experimental design
+    MaxQuant writes the experimental fraction only when the row also has an
+    experiment. Aggregate rows without an experiment are ignored.
+    """
+    reader = csv.DictReader(io.StringIO(text), delimiter="\t")
+    fields = set(reader.fieldnames or [])
+    if not {"Raw file", "Experiment", "Fraction"} <= fields:
+        return {}
+    return {
+        raw.lower(): fraction
+        for row in reader
+        if (raw := (row.get("Raw file") or "").strip())
+        and raw.lower() != "total"
+        and (row.get("Experiment") or "").strip()
+        and (fraction := (row.get("Fraction") or "").strip()).isdigit()
+        and 0 < int(fraction) < 32767
+    }
+
+
+def parse_summary_fraction_values(text: str) -> dict[str, str]:
+    """Raw file (lowercase) -> valid fraction, with or without Experiment."""
+    reader = csv.DictReader(io.StringIO(text), delimiter="\t")
+    fields = set(reader.fieldnames or [])
+    if not {"Raw file", "Fraction"} <= fields:
+        return {}
+    return {
+        raw.lower(): fraction
+        for row in reader
+        if (raw := (row.get("Raw file") or "").strip())
+        and raw.lower() != "total"
+        and (fraction := (row.get("Fraction") or "").strip()).isdigit()
+        and 0 < int(fraction) < 32767
+    }
+
+
+def parse_experimental_design_fractions(text: str) -> dict[str, str]:
+    """Raw file (lowercase) -> fraction from experimentalDesign.txt."""
+    reader = csv.DictReader(io.StringIO(text), delimiter="\t")
+    fields = set(reader.fieldnames or [])
+    if not {"Name", "Experiment", "Fraction"} <= fields:
+        return {}
+    return {
+        raw.lower(): fraction
+        for row in reader
+        if (raw := (row.get("Name") or "").strip())
+        and (row.get("Experiment") or "").strip()
+        and (fraction := (row.get("Fraction") or "").strip()).isdigit()
+        and 0 < int(fraction) < 32767
+    }
+
+
+def parse_summary_unfractionated(text: str) -> set[str]:
+    """Raw files from a summary.txt without a Fraction column.
+
+    A summary.txt has a ``Fraction`` column only when the experimental design
     has fractions. A raw file with an experiment name in a summary.txt
     without this column is one unfractionated sample in MaxQuant. The agent
     uses ``1`` for these files only when the file name and the protocol give
@@ -380,6 +435,22 @@ def parse_mqpar_fractions(text: str) -> dict[str, str]:
         DATA_EXT.sub("", f).lower(): str(int(fraction))
         for f, fraction, experiment in zip(files, fractions, experiments)
         if experiment and fraction.isdigit()
+    }
+
+
+def parse_mqpar_fraction_values(text: str) -> dict[str, str]:
+    """All valid mqpar file fractions, including empty experiments."""
+    root = mqpar_root(text)
+    if root is None:
+        return {}
+    files = mqpar_files(root)
+    fractions = [(el.text or "").strip() for el in root.findall("fractions/short")]
+    if len(files) != len(fractions):
+        return {}
+    return {
+        DATA_EXT.sub("", f).lower(): str(int(fraction))
+        for f, fraction in zip(files, fractions)
+        if fraction.isdigit() and 0 < int(fraction) < 32767
     }
 
 
@@ -591,6 +662,8 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     # Per source kind (0: mqpar.xml, 1: summary.txt): data file -> {value: source}.
     by_kind: list[dict[str, dict[str, str]]] = [{}, {}]
     fractions: dict[str, dict[str, str]] = {}
+    mqpar_fraction_values: dict[str, dict[str, str]] = {}
+    summary_fraction_values: dict[str, dict[str, str]] = {}
     # Data files that MaxQuant searched without fractions (summary.txt).
     unfractionated: dict[str, dict[str, str]] = {}
     all_sets: set[str | None] = set()
@@ -620,21 +693,42 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
         if lower.endswith(".xml"):
             kind, per_file = 0, parse_mqpar(text, unimod)
             add_enzymes(0, parse_mqpar_enzymes(text), path.name)
+            for stem, value in parse_mqpar_fraction_values(text).items():
+                mqpar_fraction_values.setdefault(stem, {})[value] = path.name
             for stem, value in parse_mqpar_fractions(text).items():
                 for data_file in by_stem.get(stem, []):
                     fractions.setdefault(data_file, {})[value] = path.name
         elif lower.endswith("summary.txt"):
             kind, per_file = 1, parse_summary(text, unimod)
             add_enzymes(1, parse_summary_enzymes(text), path.name)
+            for stem, value in parse_summary_fraction_values(text).items():
+                summary_fraction_values.setdefault(stem, {})[value] = path.name
+            for stem, value in parse_summary_fractions(text).items():
+                for data_file in by_stem.get(stem, []):
+                    fractions.setdefault(data_file, {})[value] = path.name
             for stem in parse_summary_unfractionated(text):
                 for data_file in by_stem.get(stem, []):
                     unfractionated.setdefault(data_file, {"1": path.name})
+        elif lower.endswith("experimentaldesign.txt") or lower.endswith("experimentaldesigntemplate.txt"):
+            kind, per_file = 1, {}
+            for stem, value in parse_experimental_design_fractions(text).items():
+                for data_file in by_stem.get(stem, []):
+                    fractions.setdefault(data_file, {})[value] = path.name
         else:
             continue
         all_sets.update(per_file.values())
         for stem, value in per_file.items():
             for data_file in by_stem.get(stem, []):
                 by_kind[kind].setdefault(data_file, {})[value or ""] = path.name
+    for stem in set(mqpar_fraction_values) & set(summary_fraction_values):
+        mqpar_values = mqpar_fraction_values[stem]
+        summary_values = summary_fraction_values[stem]
+        if len(mqpar_values) != 1 or len(summary_values) != 1 or set(mqpar_values) != set(summary_values):
+            continue
+        value = next(iter(mqpar_values))
+        source = f"{next(iter(mqpar_values.values()))}+{next(iter(summary_values.values()))}"
+        for data_file in by_stem.get(stem, []):
+            fractions.setdefault(data_file, {})[value] = source
     # mqpar.xml has priority: it has the fixed modifications of each group.
     values = {**by_kind[1], **by_kind[0]}
     if not values and len(all_sets) == 1 and None not in all_sets:

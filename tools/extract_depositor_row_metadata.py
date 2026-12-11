@@ -80,7 +80,7 @@ SDRF_HEADER = re.compile(r"(?i)^\s*(?:characteristics|comment|factor ?value)\s*\
 CELLOSAURUS = re.compile(r"^CVCL_[A-Z0-9]{4}$")
 DIANN_TRYPSIN_CUT = re.compile(r"--cut\s+['\"]?K\*,R\*(?:,!\*P)?['\"]?(?:\s|$)")
 TRYPSIN = "NT=Trypsin;AC=MS:1001251"
-ACQUISITION = re.compile(r"(?i)\.(raw|wiff2?|mzml|mzxml|d|d\.zip)$")
+ACQUISITION = re.compile(r"(?i)(?:\.(?:c|centroid|profile))?\.(raw|wiff2?|mzml|mzxml|d|d\.zip)$")
 FILE_COLUMN_SCAN_ROWS = 2000
 # More rows per data file than this marks a search result table (a TMTpro
 # design table has at most 18 channel rows per file).
@@ -109,6 +109,12 @@ FIELDS = [
 BLANK = {"", "-", "n/a", "na"}
 # Sample column of a run table (MaxQuant experimentalDesign "Experiment").
 GROUP_HEADER = re.compile(r"(?i)^\s*(experiment|sample(?: ?name)?|source name)\s*$")
+CONDITION_HEADER = re.compile(r"(?i)^\s*condition(?:[_ -]?id)?\s*$")
+EMBEDDED_FRACTION = re.compile(r"(?i)(?:^|[_ -])fraction[_ -]?([a-z]{1,2}|\d{1,2})$")
+TECHNICAL_REPLICATE_TOKEN = re.compile(
+    r"(?i)(?<![a-z0-9])(?:inj|injection|tr|tech[_ -]?rep(?:licate)?|technical[_ -]?rep(?:licate)?)"
+    r"[_ -]?0*(\d{1,2})(?![a-z0-9])"
+)
 # Some depositor tables hold long free text (protocols) in one cell.
 csv.field_size_limit(1 << 24)
 
@@ -220,6 +226,93 @@ def stem_index(known: dict[str, str]) -> dict[str, str]:
 def resolve(name: str, known: dict[str, str], stems: dict[str, str]) -> str | None:
     lower = name.strip().rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
     return known.get(lower) or stems.get(ACQUISITION.sub("", lower))
+
+
+def sibling_technical_replicates(known: dict[str, str]) -> dict[str, str]:
+    """Read a strict replicate series from non-acquisition sibling names.
+
+    A value is accepted only when every acquisition file has one uniquely
+    matching sibling, every sibling names one acquisition, and the values are
+    a balanced contiguous series. This keeps words such as ``inj2ul`` and
+    unrelated result files out of the metadata.
+    """
+    acquisitions = [name for name in known.values() if ACQUISITION.search(name)]
+    siblings = [name for name in known.values() if not ACQUISITION.search(name)]
+    if len(acquisitions) < 2 or not siblings:
+        return {}
+    matches: dict[str, list[tuple[str, str]]] = {}
+    for sibling in siblings:
+        found: list[tuple[str, str]] = []
+        sibling_lower = sibling.lower()
+        for data_file in acquisitions:
+            stem = ACQUISITION.sub("", data_file.lower())
+            if len(Path(stem).name) < 6:
+                continue
+            marker = re.compile(rf"(?<![a-z0-9]){re.escape(Path(stem).name)}(?![a-z0-9])")
+            if not marker.search(sibling_lower):
+                continue
+            residual = marker.sub(" ", sibling_lower)
+            token = TECHNICAL_REPLICATE_TOKEN.search(residual)
+            if token:
+                found.append((data_file, token.group(1).lstrip("0") or "0"))
+        if len(found) == 1:
+            matches[sibling] = found
+    by_file: dict[str, set[str]] = {}
+    for found in matches.values():
+        data_file, value = found[0]
+        by_file.setdefault(data_file, set()).add(value)
+    if set(by_file) != set(acquisitions) or any(len(values) != 1 for values in by_file.values()):
+        return {}
+    values = {next(iter(found)) for found in by_file.values()}
+    numbers = sorted(int(value) for value in values)
+    if len(numbers) < 2 or numbers != list(range(1, len(numbers) + 1)):
+        return {}
+    counts = {value: sum(next(iter(found)) == value for found in by_file.values()) for value in values}
+    if len(set(counts.values())) != 1:
+        return {}
+    return {data_file: next(iter(found)) for data_file, found in by_file.items()}
+
+
+def embedded_fraction_values(
+    rows: list[list[str]], header_row: int, file_col: int,
+    known: dict[str, str], stems: dict[str, str]
+) -> dict[str, tuple[str, int]]:
+    """Return guarded ordinal fractions embedded at the end of Condition."""
+    header = rows[header_row]
+    condition_col = next((i for i, value in enumerate(header) if CONDITION_HEADER.match(value)), None)
+    if condition_col is None:
+        return {}
+    records: list[tuple[str, str, str, int]] = []
+    for offset, row in enumerate(rows[header_row + 1:], start=header_row + 2):
+        if max(file_col, condition_col) >= len(row):
+            continue
+        data_file = resolve(row[file_col], known, stems)
+        match = EMBEDDED_FRACTION.search(row[condition_col].strip())
+        if not data_file or not match:
+            continue
+        prefix = row[condition_col][:match.start()].rstrip("_ -").lower()
+        records.append((data_file, prefix, match.group(1).upper(), offset))
+    groups: dict[str, set[str]] = {}
+    for _, prefix, code, _ in records:
+        groups.setdefault(prefix, set()).add(code)
+    if len(groups) < 2 or any(len(codes) < 2 for codes in groups.values()):
+        return {}
+    code_sets = {tuple(sorted(codes)) for codes in groups.values()}
+    if len(code_sets) != 1:
+        return {}
+    codes = next(iter(code_sets))
+    if all(code.isdigit() for code in codes):
+        mapping = {code: str(int(code)) for code in codes if int(code) > 0}
+        if len(mapping) != len(codes):
+            return {}
+    else:
+        mapping = {code: str(index) for index, code in enumerate(codes, start=1)}
+    out: dict[str, tuple[str, int]] = {}
+    for data_file, _, code, offset in records:
+        if code not in mapping or data_file in out and out[data_file][0] != mapping[code]:
+            return {}
+        out[data_file] = (mapping[code], offset)
+    return out
 
 
 def file_column(rows: list[list[str]], known: dict[str, str], stems: dict[str, str]) -> tuple[int, int] | None:
@@ -376,7 +469,8 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
         }
         range_col = next((i for i, c in enumerate(header) if RANGE_HEADER.match(c)), None)
         archive_col = next((i for i, c in enumerate(header) if ARCHIVE_HEADER.match(c)), None)
-        if not field_cols:
+        embedded = embedded_fraction_values(rows, header_row, file_col, known, stems)
+        if not field_cols and not embedded:
             continue
         if result_table(header, rows[header_row + 1:], file_col, known, stems):
             continue
@@ -398,6 +492,10 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
                 del field_cols["fraction_identifier"]
                 if not field_cols:
                     continue
+        for data_file, (value, source_row) in embedded.items():
+            values.setdefault((data_file, "fraction_identifier"), {}).setdefault(
+                value, {"source_file": source.name, "source_sheet": sheet, "source_row": str(source_row)}
+            )
         for offset, row in enumerate(rows[header_row + 1:], start=header_row + 2):
             if file_col >= len(row):
                 continue
@@ -427,6 +525,11 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
                 accession_value = cell_line_accessions.get(value.lower()) if field == "cell_line" else None
                 if accession_value:
                     values.setdefault((data_file, "cellosaurus_accession"), {}).setdefault(accession_value, prov)
+    for data_file, value in sibling_technical_replicates(known).items():
+        values.setdefault((data_file, "technical_replicate"), {}).setdefault(
+            value,
+            {"source_file": "PRIDE sibling file name", "source_sheet": "", "source_row": ""},
+        )
     out, conflicts = [], []
     for (data_file, field), by_value in sorted(values.items()):
         if len(by_value) != 1:

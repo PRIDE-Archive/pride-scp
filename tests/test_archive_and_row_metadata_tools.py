@@ -279,6 +279,58 @@ class DepositorRowMetadataTest(unittest.TestCase):
         self.assertEqual(got[("RUN_a_2.raw", "fraction_identifier")], "2")
         self.assertEqual(got[("RUN_b_1.raw", "cellosaurus_accession")], "CVCL_1079")
 
+    def test_sibling_search_names_give_balanced_technical_replicates(self):
+        known = {
+            "Fusion_111.raw": "Fusion_111.raw",
+            "Fusion_112.raw": "Fusion_112.raw",
+            "Fusion_115.raw": "Fusion_115.raw",
+            "Fusion_116.raw": "Fusion_116.raw",
+            "search_111.msf": "search_111.msf",
+            "search_112.msf": "search_112.msf",
+            "search_115.msf": "search_115.msf",
+            "search_116.msf": "search_116.msf",
+        }
+        # The sibling names contain the raw stem and a bounded inj token.
+        known.update({
+            "2950-inj1_Ecoli_Fusion_111.msf": "2950-inj1_Ecoli_Fusion_111.msf",
+            "2950-inj2_Ecoli_Fusion_112.msf": "2950-inj2_Ecoli_Fusion_112.msf",
+            "2950-inj1_Ecoli_Fusion_115.msf": "2950-inj1_Ecoli_Fusion_115.msf",
+            "2950-inj2_Ecoli_Fusion_116.msf": "2950-inj2_Ecoli_Fusion_116.msf",
+        })
+        out = ROWS.sibling_technical_replicates(known)
+        self.assertEqual(
+            out,
+            {
+                "Fusion_111.raw": "1", "Fusion_112.raw": "2",
+                "Fusion_115.raw": "1", "Fusion_116.raw": "2",
+            },
+        )
+        unsafe = dict(known)
+        unsafe["2950-inj1_Ecoli_Fusion_111.msf"] = "2950-inj2ul_Ecoli_Fusion_111.msf"
+        self.assertEqual(ROWS.sibling_technical_replicates(unsafe), {})
+
+    def test_condition_fraction_suffixes_are_ordinal_and_centroid_stems_resolve(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp) / "annotation.tsv"
+            table.write_text(
+                "MS_ID\tID\tCondition\tMethod\n"
+                "run_01\tA\tphase-separated_Bik1_rep_1_fraction_A\tSEC\n"
+                "run_02\tB\tphase-separated_Bik1_rep_1_fraction_B\tSEC\n"
+                "run_03\tC\tphase-separated_Bik1_rep_1_fraction_C\tSEC\n"
+                "run_04\tDE\tphase-separated_Bik1_rep_1_fraction_DE\tSEC\n"
+                "run_05\tA\tphase-separated_Bik1_rep_2_fraction_A\tSEC\n"
+                "run_06\tB\tphase-separated_Bik1_rep_2_fraction_B\tSEC\n"
+                "run_07\tC\tphase-separated_Bik1_rep_2_fraction_C\tSEC\n"
+                "run_08\tDE\tphase-separated_Bik1_rep_2_fraction_DE\tSEC\n"
+            )
+            known = {f"run_{i:02d}.c.mzXML": f"run_{i:02d}.c.mzXML" for i in range(1, 9)}
+            out, conflicts = ROWS.extract("PXD000001", [table], known)
+        self.assertEqual(conflicts, [])
+        self.assertEqual(
+            {r["data_file"]: r["value"] for r in out if r["field"] == "fraction_identifier"},
+            {f"run_{i:02d}.c.mzXML": str((i - 1) % 4 + 1) for i in range(1, 9)},
+        )
+
     def test_diann_trypsin_rule_gives_cleavage_agent_for_acquisitions(self):
         with tempfile.TemporaryDirectory() as tmp:
             params = Path(tmp) / "params.tsv"
@@ -519,7 +571,29 @@ class SearchParametersTest(unittest.TestCase):
         self.assertEqual(SEARCH.name_numbers("x_" + "0" * 20000 + "a"), set())
         self.assertEqual(SEARCH.name_numbers("x_000_F007"), {"0", "7"})
 
-    def test_conflicting_mqpar_fractions_give_no_value(self):
+    def test_summary_and_experimental_design_fractions(self):
+        summary = (
+            "Raw file\tExperiment\tFraction\n"
+            "run_01\tctrl\t1\nrun_02\ttreated\t2\nrun_03\t\t3\nTotal\t\t\n"
+        )
+        self.assertEqual(SEARCH.parse_summary_fractions(summary), {"run_01": "1", "run_02": "2"})
+        self.assertEqual(
+            SEARCH.parse_summary_fraction_values(summary),
+            {"run_01": "1", "run_02": "2", "run_03": "3"},
+        )
+        design = "Name\tFraction\tExperiment\nrun_01\t1\tctrl\nrun_02\t2\ttreated\n"
+        self.assertEqual(
+            SEARCH.parse_experimental_design_fractions(design),
+            {"run_01": "1", "run_02": "2"},
+        )
+        self.assertEqual(
+            SEARCH.parse_mqpar_fraction_values(
+                "<MaxQuantParams><filePaths><string>D:\\run_01.raw</string></filePaths>"
+                "<fractions><short>1</short></fractions></MaxQuantParams>"
+            ),
+            {"run_01": "1"},
+        )
+
         mqpar = """<MaxQuantParams>
   <filePaths><string>D:\\s_R03.raw</string><string>D:\\t_R05.raw</string></filePaths>
   <experiments><string>liver</string><string>liver</string></experiments>
@@ -549,11 +623,15 @@ class SearchParametersTest(unittest.TestCase):
             zf.writestr("combined/txt/summary.txt", "x" * 500)
             zf.writestr("combined/txt/peptides.txt", "y" * 50)
             zf.writestr("mqpar.xml", MQPAR)
+            zf.writestr("experimentalDesignTemplate.txt", "Name\tFraction\tExperiment\na\t1\tctrl\n")
         payload = buf.getvalue()
         url = ArchiveMemberListingTest.serve(self, payload)
         members = SEARCH.zip_members(url, len(payload), 1 << 20)
-        self.assertEqual([m[0] for m in members], ["combined/txt/summary.txt", "mqpar.xml"])
-        name, method, csize, offset = members[1]
+        self.assertEqual(
+            [m[0] for m in members],
+            ["combined/txt/summary.txt", "mqpar.xml", "experimentalDesignTemplate.txt"],
+        )
+        name, method, csize, offset = next(m for m in members if m[0] == "mqpar.xml")
         self.assertEqual(SEARCH.read_member(url, method, csize, offset, 1 << 20).decode(), MQPAR)
         # The limit applies to the decompressed data, not only to the declared size.
         with self.assertRaises(ValueError):
