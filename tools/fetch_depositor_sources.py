@@ -411,7 +411,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, max_bytes
         if p.suffix.lower() in TABLE_SUFFIXES and p.name != "manifest.tsv" and p.stat().st_size <= max_bytes
     )
     known = data_inventory(files_path, acc_dir)
-    rows, conflicts = rows_tool.extract(accession, tables, known) if tables else ([], [])
+    rows, conflicts = rows_tool.extract(accession, tables, known)
     out = acc_dir / f"{accession}.depositor.row_metadata.tsv"
     if rows:
         with out.open("w", newline="", encoding="utf-8") as handle:

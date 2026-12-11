@@ -1066,18 +1066,79 @@ fn one_enzyme(text: &str) -> Option<&'static str> {
     }
 }
 
+/// Scope of one protocol sentence that names technical replicates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TechRepScope {
+    /// Replicates made during sample preparation (for example pooled or
+    /// completed preparations). Each sample still has one injection.
+    Preparation,
+    /// Repeated injections or runs of one sample, or wording without a
+    /// clear scope. File-level evidence must give the replicate number.
+    Injection,
+}
+
+/// The scope of one sentence that names technical replicates. Wording that
+/// does not clearly name preparation is injection scope (the safe default).
+fn technical_replicate_scope(sentence: &str) -> TechRepScope {
+    // Words that name repeated injections or runs directly.
+    let injection = Regex::new(
+        r"inject|\bre-?run|\bruns?\b|\b(?:analy[sz]ed|measured|acquired|run) in (?:duplicate|triplicate|quadruplicate)",
+    )
+    .unwrap();
+    // Data processing of replicate runs ("technical replicates were combined
+    // in MaxQuant") means the runs exist.
+    let data = Regex::new(
+        r"\bdata\b|\bfiles?\b|\braw\b|\bsearch|\bsoftware\b|maxquant|spectronaut|dia-?nn|proteome discoverer|fragpipe|\blfq\b|\bquantif",
+    )
+    .unwrap();
+    // Replicates pooled after preparation give one sample and one injection.
+    let pooled = Regex::new(
+        r"\b(?:were|was|are|been|then|and) (?:subsequently |then |each )?(?:pooled|combined|merged)\b",
+    )
+    .unwrap();
+    // Words that name acquisition without a preparation context.
+    let acquisition = Regex::new(
+        r"\banaly[sz]|\bmeasur|\bacquir|\bacquisition|\bms\b|\bms/ms\b|lc-?ms|mass spectromet",
+    )
+    .unwrap();
+    let preparation = Regex::new(
+        r"\bcomplet|\bprepar|\bdigest|\blys(?:ed|is)\b|\bextract|\bcultur|\bgrown\b|\bharvest",
+    )
+    .unwrap();
+    if injection.is_match(sentence) || data.is_match(sentence) {
+        TechRepScope::Injection
+    } else if pooled.is_match(sentence) {
+        TechRepScope::Preparation
+    } else if acquisition.is_match(sentence) {
+        TechRepScope::Injection
+    } else if preparation.is_match(sentence) {
+        TechRepScope::Preparation
+    } else {
+        TechRepScope::Injection
+    }
+}
+
+/// True when the protocols name technical replicates of injection scope (or
+/// of unclear scope). Mentions that are all preparation scope (for example
+/// "technical replicates were completed" or "technical duplicates were
+/// pooled") do not count, because each sample still has one injection.
 fn mentions_technical_replicates(facts: &ProjectFacts) -> bool {
-    let t = format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
-    [
-        "technical replicate",
-        "injected twice",
-        "injected in duplicate",
-        "injected in triplicate",
-        "technical duplicate",
-        "technical triplicate",
-    ]
-    .iter()
-    .any(|k| t.contains(k))
+    let t = format!("{}\n{}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
+    let mention = Regex::new(
+        r"technical (?:replicate|duplicate|triplicate)|injected (?:twice|thrice|in (?:duplicate|triplicate))",
+    )
+    .unwrap();
+    let explicit_acquisition = Regex::new(
+        r"(?:\b(?:sample|aliquot|digest|peptide|fraction|extract|lysate|specimen)\w*|\blc-?ms\b|\bms/ms\b|\bmass spectrom\w*)[^.;!?]{0,80}\b(?:analy[sz]ed|measured|acquired|run)\b[^.;!?]{0,40}(?:in )?(?:duplicate|triplicate|quadruplicate)",
+    )
+    .unwrap();
+    // Sentence ends; a period inside a number (0.1%) is not an end.
+    let sentence_end = Regex::new(r"[.;!?](?:\s+|$)|\n").unwrap();
+    let injection_scope = sentence_end
+        .split(&t)
+        .filter(|s| mention.is_match(s) || explicit_acquisition.is_match(s))
+        .any(|s| technical_replicate_scope(s) == TechRepScope::Injection);
+    injection_scope
 }
 
 fn issue(column: &str, code: &str, message: String) -> ValidationIssue {
@@ -1588,6 +1649,8 @@ pub(crate) fn project_to_templates(
                         // Each run is the only injection of its sample. When the
                         // protocol names repeated injections without a file
                         // name number, the column stays unresolved.
+                        // Preparation-scope technical replicates (completed or
+                        // pooled preparations) do not block this default.
                         set(
                             "1".into(),
                             "no repeated injection in protocol or file names".into(),
@@ -2607,6 +2670,129 @@ mod tests {
             )
             .as_deref(),
             Some("NT=SDS PAGE;AC=PRIDE:0000568")
+        );
+    }
+
+    fn protocol_facts(sample: &str, data: &str) -> ProjectFacts {
+        ProjectFacts {
+            sample_protocol: sample.into(),
+            data_protocol: data.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn technical_replicate_scope_from_wording() {
+        // Preparation scope: each sample still has one injection.
+        for sample in [
+            "Technical replicates were completed for each condition.",
+            "Technical duplicates were pooled before LC-MS/MS analysis.",
+            "Technical triplicates were combined after digestion.",
+            "Cells were lysed and digested in technical triplicate.",
+            "Technical replicates were prepared from 0.5 mg of lysate.",
+        ] {
+            assert!(
+                !mentions_technical_replicates(&protocol_facts(sample, "")),
+                "{sample}"
+            );
+        }
+        // Injection scope (or unclear scope): file-level evidence is needed.
+        for sample in [
+            "Each sample was injected in duplicate.",
+            "Peptides were injected twice.",
+            "Samples were analyzed by LC-MS/MS in technical triplicate.",
+            "Technical duplicates were pooled and injected in duplicate.",
+            "Technical replicate runs were completed for each sample.",
+            "Three technical replicates were acquired per sample.",
+            "Technical replicates were used.",
+            "Technical replicates were digested. Each digest was injected in triplicate.",
+            "Technical replicates were prepared. Each sample was analyzed in triplicate.",
+        ] {
+            assert!(
+                mentions_technical_replicates(&protocol_facts(sample, "")),
+                "{sample}"
+            );
+        }
+        // Data processing of replicate runs means the runs exist.
+        assert!(mentions_technical_replicates(&protocol_facts(
+            "",
+            "Technical replicates were combined in MaxQuant."
+        )));
+        // One preparation-scope sentence does not hide an injection-scope one.
+        assert!(mentions_technical_replicates(&protocol_facts(
+            "Technical duplicates were pooled.",
+            "Each sample was injected in duplicate."
+        )));
+        assert!(!mentions_technical_replicates(&protocol_facts(
+            "Peptides were separated on a 50 cm column.",
+            ""
+        )));
+        assert!(!mentions_technical_replicates(&protocol_facts(
+            "Protein concentration was measured in triplicate using a BCA assay.",
+            ""
+        )));
+    }
+
+    /// The technical replicate cells, or `None` when the column has no value
+    /// in any row (the projection then leaves the recommended column out).
+    fn technical_replicate_column(sample_protocol: &str, files: &[&str]) -> Option<Vec<String>> {
+        let rows: Vec<Vec<String>> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| vec![format!("source_{i}"), (*f).to_string()])
+            .collect();
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: Default::default(),
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: TemplateContext {
+                mode: "ms-proteomics".into(),
+                templates: vec!["ms-proteomics".into()],
+                detection: Value::Null,
+                facts: protocol_facts(sample_protocol, ""),
+            },
+        };
+        let headers = vec!["source name".into(), "comment[data file]".into()];
+        let (projected_headers, projected, _) = project_to_templates(&headers, &rows, &evidence);
+        let col = projected_headers
+            .iter()
+            .position(|h| h == "comment[technical replicate]")?;
+        Some(projected.iter().map(|r| r[col].clone()).collect())
+    }
+
+    #[test]
+    fn preparation_technical_replicates_keep_default_injection() {
+        let files = ["sample_a.raw", "sample_b.raw"];
+        for protocol in [
+            "Technical replicates were completed for each condition.",
+            "Technical duplicates were pooled before LC-MS/MS analysis.",
+        ] {
+            assert_eq!(
+                technical_replicate_column(protocol, &files),
+                Some(vec!["1".to_string(), "1".to_string()]),
+                "{protocol}"
+            );
+        }
+        // Injection wording without a file name number stays unresolved.
+        assert_eq!(
+            technical_replicate_column("Each sample was injected in duplicate.", &files),
+            None
+        );
+        // File-level evidence still gives the number.
+        assert_eq!(
+            technical_replicate_column(
+                "Each sample was injected in duplicate.",
+                &["sample_a_TR1.raw", "sample_a_TR2.raw"]
+            ),
+            Some(vec!["1".to_string(), "2".to_string()])
         );
     }
 }
