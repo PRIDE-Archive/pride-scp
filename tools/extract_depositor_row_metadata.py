@@ -548,6 +548,8 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
                 if accession_value:
                     values.setdefault((data_file, "cellosaurus_accession"), {}).setdefault(accession_value, prov)
     for data_file, value in sibling_technical_replicates(known).items():
+        if (data_file, "technical_replicate") in values:
+            continue
         values.setdefault((data_file, "technical_replicate"), {}).setdefault(
             value,
             {"source_file": "PRIDE sibling file name", "source_sheet": "", "source_row": ""},

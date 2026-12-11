@@ -1129,7 +1129,7 @@ fn mentions_technical_replicates(facts: &ProjectFacts) -> bool {
     )
     .unwrap();
     let explicit_acquisition = Regex::new(
-        r"\b(?:analy[sz]ed|measured|acquired|run) in (?:duplicate|triplicate|quadruplicate)|\binjected (?:twice|thrice|in (?:duplicate|triplicate))",
+        r"(?:\b(?:sample|aliquot|digest|peptide|fraction|extract|lysate|specimen)\w*|\blc-?ms\b|\bms/ms\b|\bmass spectrom\w*)[^.;!?]{0,80}\b(?:analy[sz]ed|measured|acquired|run)\b[^.;!?]{0,40}(?:in )?(?:duplicate|triplicate|quadruplicate)",
     )
     .unwrap();
     // Sentence ends; a period inside a number (0.1%) is not an end.
@@ -2725,6 +2725,10 @@ mod tests {
         )));
         assert!(!mentions_technical_replicates(&protocol_facts(
             "Peptides were separated on a 50 cm column.",
+            ""
+        )));
+        assert!(!mentions_technical_replicates(&protocol_facts(
+            "Protein concentration was measured in triplicate using a BCA assay.",
             ""
         )));
     }
