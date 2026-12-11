@@ -181,6 +181,27 @@ sdrf-annotated-datasets. Sources:
   accessions with a publication, 14 have usable tables; all values that a
   curated SDRF can check agree (fraction 264/264, cell line 33/33, cleavage
   agent 9/9, odd accessions).
+- MaxQuant fraction sources (`tools/fetch_search_parameters.py`): a `Fraction` column in
+  `summary.txt` is used only for rows with a non-empty `Experiment`, and only when
+  the number is also a token in the data file name. `experimentalDesign.txt` and
+  `experimentalDesignTemplate.txt` use the same guard. When an `mqpar.xml` has
+  empty experiment names, its fraction is used only when a `summary.txt` gives
+  the same raw-file value. A uniquely bounded raw-name correction can add one
+  trailing digit when the explicit fraction is also a file-name token. These
+  rules keep search fractions ahead of ambiguous numeric file-name series.
+- Depositor run annotations (`tools/extract_depositor_row_metadata.py`): a
+  `Condition` value ending in `fraction_A`, `fraction_B`, and similar codes is
+  converted to an ordinal only when every sample group has the same set of at
+  least two codes. Acquisition names with a centroid suffix such as
+  `.c.mzXML` resolve to tables that omit that suffix. Search-result tables are
+  still excluded.
+- PRIDE sibling file names: a non-RAW file that contains one complete raw-file
+  stem and a bounded `inj1`, `inj2`, or technical-replicate token can provide
+  technical replicate values. The rule requires every acquisition to have one
+  sibling, balanced contiguous values, and no ambiguous sibling. Preparation
+  wording such as `technical replicates were completed` or `technical
+  duplicates were pooled` keeps the default technical replicate `1`; injection
+  wording still needs file-level evidence.
 - Technical replicate column of a depositor table, also in an SDRF-style
   table (`comment[technical replicate]`; the brackets name the field). Only
   positive integers. On the depositor tables of 500 corpus accessions, 2

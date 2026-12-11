@@ -472,6 +472,18 @@ def named_fraction(data_file: str, fraction: str) -> bool:
     return 0 < int(fraction) < 32767 and fraction in name_numbers(stem)
 
 
+def typo_stem_match(source_stem: str, data_stem: str) -> bool:
+    """True for one extra trailing digit in an otherwise identical token."""
+    source_match = re.fullmatch(r"(.*[_-])(\d{1,3})", source_stem)
+    data_match = re.fullmatch(r"(.*[_-])(\d{1,4})", data_stem)
+    return bool(
+        source_match and data_match
+        and source_match.group(1) == data_match.group(1)
+        and len(data_match.group(2)) == len(source_match.group(2)) + 1
+        and data_match.group(2).startswith(source_match.group(2))
+    )
+
+
 def parse_summary(text: str, unimod) -> dict[str, str | None]:
     """Raw file (lowercase) -> joined terms, from MaxQuant summary.txt."""
     reader = csv.DictReader(io.StringIO(text), delimiter="\t")
@@ -729,6 +741,23 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
         source = f"{next(iter(mqpar_values.values()))}+{next(iter(summary_values.values()))}"
         for data_file in by_stem.get(stem, []):
             fractions.setdefault(data_file, {})[value] = source
+    # One deposited MaxQuant raw name in PXD015839 has an extra trailing
+    # digit (sdb3_043 versus sdb3_04). Keep this rescue narrow: the source
+    # stem must have one value, the data stem must differ only by one extra
+    # trailing digit, and the explicit fraction must be a file-name token.
+    for source_stem, found in summary_fraction_values.items():
+        if source_stem in by_stem or len(found) != 1:
+            continue
+        value, source = next(iter(found.items()))
+        candidates = [
+            data_stem for data_stem in by_stem
+            if typo_stem_match(source_stem, data_stem)
+            and named_fraction(data_stem, value)
+        ]
+        if len(candidates) != 1:
+            continue
+        for data_file in by_stem[candidates[0]]:
+            fractions.setdefault(data_file, {})[value] = f"{source} (bounded raw-name correction)"
     # mqpar.xml has priority: it has the fixed modifications of each group.
     values = {**by_kind[1], **by_kind[0]}
     if not values and len(all_sets) == 1 and None not in all_sets:

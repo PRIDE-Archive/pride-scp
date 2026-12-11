@@ -593,6 +593,9 @@ class SearchParametersTest(unittest.TestCase):
             ),
             {"run_01": "1"},
         )
+        self.assertTrue(SEARCH.typo_stem_match("run_sdb3_04", "run_sdb3_043"))
+        self.assertFalse(SEARCH.typo_stem_match("run_sdb3_04", "run_sdb3_05"))
+        self.assertFalse(SEARCH.typo_stem_match("run_sdb3_04", "other_sdb3_043"))
 
         mqpar = """<MaxQuantParams>
   <filePaths><string>D:\\s_R03.raw</string><string>D:\\t_R05.raw</string></filePaths>
