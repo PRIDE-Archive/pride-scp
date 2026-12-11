@@ -141,8 +141,12 @@ sdrf-annotated-datasets. Sources:
 - MaxQuant without fractions (`tools/fetch_search_parameters.py`): a raw file
   with an experiment name in a `summary.txt` that has an `Experiment` column
   and no `Fraction` column gets fraction `1`, when the file name and the
-  protocol give no fraction number. Precision 0.971 even (1563 files) and
-  0.961 odd (1494 files), files without a fraction token.
+  protocol give no fraction number. This evidence has priority over an
+  ambiguous numeric file-name token. Precision 0.971 even (1563 files) and
+  0.961 odd (1494 files), files without a fraction token. When PRIDE stores a
+  wrapped acquisition such as `run.d.zip`, archive listings map the inner
+  `run.d` search name to the repository file. The SDRF keeps the repository
+  file name and does not expand the wrapped acquisition into extra rows.
 - Protocol text enzyme: when the sample and data processing protocols name
   exactly one enzyme, it is the cleavage agent of the rows without a value
   (precision 0.986 even and odd). When the protocols name no enzyme and the
