@@ -13712,10 +13712,19 @@ fn validate_draft_with_policy(
     ] {
         let project_values = if collection == "organisms" {
             // Kingdom-level placeholders next to a specific organism are not
-            // a second sample source.
-            declared_specific_organisms(&evidence.evidence)
-                .into_values()
-                .map(|(name, _)| name)
+            // a second sample source. Keep the source spelling in diagnostics,
+            // while using the normalized names for the collapse decision.
+            let declared = declared_specific_organisms(&evidence.evidence);
+            evidence
+                .evidence
+                .iter()
+                .filter(|item| item.source_label.starts_with("project:organisms["))
+                .filter_map(|item| {
+                    let normalized = normalize_project_organism(item.text.trim().to_string());
+                    declared
+                        .contains_key(&normalized.to_ascii_lowercase())
+                        .then(|| item.text.trim().to_string())
+                })
                 .collect::<BTreeSet<_>>()
         } else {
             evidence_project_values(evidence, collection)
