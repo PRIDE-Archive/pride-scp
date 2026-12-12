@@ -4,15 +4,16 @@
 //! turns source lines into small, provenance-carrying claims for a later,
 //! row-aware consumer.
 
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SearchParameterEvidenceKind {
     FastaDatabase,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchParameterEvidenceClaim {
     pub row_key: String,
     pub kind: SearchParameterEvidenceKind,

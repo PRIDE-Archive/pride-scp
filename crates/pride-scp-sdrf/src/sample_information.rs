@@ -24,6 +24,10 @@ pub struct SampleGroupClaim {
     pub sample: String,
     pub experiment: String,
     pub biological_replicate: String,
+    #[serde(default)]
+    pub technical_replicate: String,
+    #[serde(default)]
+    pub fraction_identifier: String,
     pub provenance: ClaimProvenance,
 }
 
@@ -51,6 +55,23 @@ impl SampleGroupInformationParser {
                 "biological replicate number",
             ],
         );
+        let technical_replicate = find_header(
+            &headers,
+            &[
+                "technical replicate",
+                "technical replicates",
+                "technical replicate number",
+            ],
+        );
+        let fraction_identifier = find_header(
+            &headers,
+            &[
+                "fraction identifier",
+                "fraction",
+                "fraction number",
+                "fraction id",
+            ],
+        );
         let mut claims = Vec::new();
         for (offset, line) in lines.enumerate() {
             let line_number = offset + 2;
@@ -72,9 +93,13 @@ impl SampleGroupInformationParser {
             let sample_value = get(sample);
             let experiment_value = get(experiment);
             let biological_replicate_value = get(biological_replicate);
+            let technical_replicate_value = get(technical_replicate);
+            let fraction_identifier_value = get(fraction_identifier);
             if sample_value.is_empty()
                 && experiment_value.is_empty()
                 && biological_replicate_value.is_empty()
+                && technical_replicate_value.is_empty()
+                && fraction_identifier_value.is_empty()
             {
                 bail!("line {line_number} has no sample/group information");
             }
@@ -83,6 +108,8 @@ impl SampleGroupInformationParser {
                 sample: sample_value.to_owned(),
                 experiment: experiment_value.to_owned(),
                 biological_replicate: biological_replicate_value.to_owned(),
+                technical_replicate: technical_replicate_value.to_owned(),
+                fraction_identifier: fraction_identifier_value.to_owned(),
                 provenance: ClaimProvenance {
                     source: source.clone(),
                     line: line_number,
@@ -302,7 +329,20 @@ mod tests {
         assert_eq!(claims[0].raw_file, "run_01.raw");
         assert_eq!(claims[0].experiment, "Mono-culture Sample 1");
         assert_eq!(claims[0].biological_replicate, "3");
+        assert!(claims[0].technical_replicate.is_empty());
+        assert!(claims[0].fraction_identifier.is_empty());
         assert_eq!(claims[0].provenance.line, 2);
+    }
+
+    #[test]
+    fn parses_optional_structural_replicate_columns() {
+        let claims = parse_sample_group_information(
+            "x",
+            "Raw File\tSample\tTechnical Replicate\tFraction Number\nrun.raw\tS1\t2\t7\n",
+        )
+        .unwrap();
+        assert_eq!(claims[0].technical_replicate, "2");
+        assert_eq!(claims[0].fraction_identifier, "7");
     }
 
     #[test]

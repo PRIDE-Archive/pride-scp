@@ -3934,7 +3934,7 @@ fn apply_depositor_row_values(
             .iter()
             .filter(|v| v.data_file.to_ascii_lowercase() == data_file)
         {
-            let Some(header) = metadata_scaffold_header(&item.field) else {
+            let Some(header) = field_existing_header(&item.field) else {
                 continue;
             };
             let Some(canonical) = canonical_depositor_value(&item.field, &item.value, evidence)
@@ -4005,6 +4005,190 @@ fn apply_depositor_row_values(
         });
     }
     issues
+}
+
+/// Convert typed source claims into the existing row-value application path.
+///
+/// This adapter is intentionally conservative. It requires an exact or
+/// unambiguous repository-file match, accepts only positive numeric replicate
+/// values, and emits a label only when a file has one unique explicit label.
+/// Conflicting claims are discarded rather than resolved by ordering.
+fn typed_claim_row_values(
+    raw_files: &[RawFile],
+    sample_group_claims: &[SampleGroupClaim],
+    sample_label_claims: &[SampleLabelClaim],
+    search_parameter_claims: &[SearchParameterEvidenceClaim],
+    evidence: &[EvidenceItem],
+) -> Vec<DepositorRowValue> {
+    let mut out = Vec::new();
+    let mut biological_by_file = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut biological_sources = BTreeMap::<(String, String), String>::new();
+    for claim in sample_group_claims {
+        let Ok(raw) = resolve_explicit_raw_file(&claim.raw_file, raw_files) else {
+            continue;
+        };
+        let value = claim.biological_replicate.trim();
+        if value.parse::<u32>().ok().is_none_or(|n| n == 0) {
+            continue;
+        }
+        let file = data_file_basename(&raw.file_name).to_ascii_lowercase();
+        biological_by_file
+            .entry(file.clone())
+            .or_default()
+            .insert(value.to_string());
+        biological_sources.insert(
+            (file, value.to_string()),
+            format!("{}:line={}", claim.provenance.source, claim.provenance.line),
+        );
+    }
+    for (file, values) in biological_by_file {
+        if values.len() == 1 {
+            let value = values.into_iter().next().unwrap_or_default();
+            let source = biological_sources
+                .get(&(file.clone(), value.clone()))
+                .cloned()
+                .unwrap_or_else(|| "typed_sample_group_claim".into());
+            out.push(DepositorRowValue {
+                data_file: file,
+                field: "biological_replicate".into(),
+                value,
+                source,
+            });
+        }
+    }
+
+    let mut structural_by_file = BTreeMap::<(String, &'static str), BTreeSet<String>>::new();
+    let mut structural_sources = BTreeMap::<(String, &'static str, String), String>::new();
+    for claim in sample_group_claims {
+        let Ok(raw) = resolve_explicit_raw_file(&claim.raw_file, raw_files) else {
+            continue;
+        };
+        let file = data_file_basename(&raw.file_name).to_ascii_lowercase();
+        for (field, value) in [
+            ("technical_replicate", claim.technical_replicate.trim()),
+            ("fraction_identifier", claim.fraction_identifier.trim()),
+        ] {
+            if value.parse::<u32>().ok().is_none_or(|n| n == 0) {
+                continue;
+            }
+            structural_by_file
+                .entry((file.clone(), field))
+                .or_default()
+                .insert(value.to_string());
+            structural_sources.insert(
+                (file.clone(), field, value.to_string()),
+                format!("{}:line={}", claim.provenance.source, claim.provenance.line),
+            );
+        }
+    }
+    for ((file, field), values) in structural_by_file {
+        if values.len() != 1 {
+            continue;
+        }
+        let value = values.into_iter().next().unwrap_or_default();
+        let source = structural_sources
+            .get(&(file.clone(), field, value.clone()))
+            .cloned()
+            .unwrap_or_else(|| "typed_sample_group_claim".into());
+        out.push(DepositorRowValue {
+            data_file: file,
+            field: field.into(),
+            value,
+            source,
+        });
+    }
+
+    let mut labels_by_file = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut label_sources = BTreeMap::<(String, String), String>::new();
+    for claim in sample_label_claims {
+        let Ok(raw) = resolve_explicit_raw_file(&claim.file, raw_files) else {
+            continue;
+        };
+        let label = claim.label.trim();
+        if label.is_empty() || canonical_reserved_alias(label).is_some_and(|v| v == "not available")
+        {
+            continue;
+        }
+        let file = data_file_basename(&raw.file_name).to_ascii_lowercase();
+        labels_by_file
+            .entry(file.clone())
+            .or_default()
+            .insert(label.to_string());
+        label_sources.insert(
+            (file, label.to_string()),
+            format!("{}:line={}", claim.provenance.source, claim.provenance.line),
+        );
+    }
+    for (file, labels) in labels_by_file {
+        if labels.len() == 1 {
+            let label = labels.into_iter().next().unwrap_or_default();
+            let source = label_sources
+                .get(&(file.clone(), label.clone()))
+                .cloned()
+                .unwrap_or_else(|| "typed_sample_label_claim".into());
+            out.push(DepositorRowValue {
+                data_file: file,
+                field: "label".into(),
+                value: label,
+                source,
+            });
+        }
+    }
+
+    let declared = declared_specific_organisms(evidence);
+    let mut database_matches = BTreeSet::<String>::new();
+    let mut database_source = String::new();
+    for claim in search_parameter_claims {
+        if claim.kind != SearchParameterEvidenceKind::FastaDatabase {
+            continue;
+        }
+        let value = compact_claim_token(&claim.value);
+        let matches = declared
+            .values()
+            .filter_map(|(name, _)| {
+                let compact = compact_claim_token(name);
+                let parts = name.split_whitespace().collect::<Vec<_>>();
+                let short = (parts.len() >= 2)
+                    .then(|| {
+                        format!(
+                            "{}{}",
+                            parts[0].chars().take(3).collect::<String>(),
+                            parts[1].chars().take(3).collect::<String>()
+                        )
+                    })
+                    .map(|v| compact_claim_token(&v));
+                (value.contains(&compact)
+                    || short
+                        .as_deref()
+                        .is_some_and(|v| !v.is_empty() && value.contains(v)))
+                .then_some(name.clone())
+            })
+            .collect::<BTreeSet<_>>();
+        if matches.len() == 1 {
+            database_matches.extend(matches);
+            database_source = format!("{}:line={}", claim.source_path, claim.source_line);
+        }
+    }
+    if database_matches.len() == 1 && !database_source.is_empty() {
+        let organism = database_matches.into_iter().next().unwrap_or_default();
+        for raw in raw_files {
+            out.push(DepositorRowValue {
+                data_file: data_file_basename(&raw.file_name).to_ascii_lowercase(),
+                field: "organism".into(),
+                value: organism.clone(),
+                source: database_source.clone(),
+            });
+        }
+    }
+    out
+}
+
+fn compact_claim_token(value: &str) -> String {
+    value
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
 }
 
 /// Dimethyl channel tokens in a depositor `label` set (`dimethyl_0_4_8`).
@@ -4263,6 +4447,20 @@ fn canonical_depositor_value(
             } else {
                 project_declared_instrument(&evidence.evidence, v)
             }
+        }
+        "biological_replicate" | "fraction_identifier" | "technical_replicate" => {
+            let number = v.parse::<u32>().ok()?;
+            (number > 0).then(|| number.to_string())
+        }
+        "label" => {
+            let lower = v.to_ascii_lowercase();
+            let explicit = lower.starts_with("nt=")
+                || lower.contains("label free")
+                || lower.contains("silac")
+                || lower.contains("tmt")
+                || lower.contains("itraq")
+                || lower.contains("dimethyl");
+            explicit.then(|| v.to_string())
         }
         _ => None,
     }
@@ -5918,6 +6116,9 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
     );
 
     let mut annotation_sources = Vec::new();
+    let mut typed_sample_group_claims = Vec::new();
+    let mut typed_sample_label_claims = Vec::new();
+    let mut typed_search_parameter_claims = Vec::new();
     for path in annotation_evidence_text_paths(&opts.annotations_dir, accession)?
         .into_iter()
         .filter(|p| !path_is_misattached_publication(p, &misattached))
@@ -5985,6 +6186,7 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
                             .unwrap_or("parameters"),
                         &source,
                     ) {
+                        typed_search_parameter_claims.push(claim.clone());
                         push_evidence(
                             &mut evidence,
                             "typed_search_parameter_claim",
@@ -6002,6 +6204,7 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
                     if let Ok(claims) =
                         crate::sample_information::parse_sample_information(&source, &text)
                     {
+                        typed_sample_label_claims.extend(claims.iter().cloned());
                         for claim in claims {
                             push_evidence(
                                 &mut evidence,
@@ -6026,6 +6229,7 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
                     if let Ok(claims) =
                         crate::sample_information::parse_sample_group_information(&source, &text)
                     {
+                        typed_sample_group_claims.extend(claims.iter().cloned());
                         for claim in claims {
                             push_evidence(
                                 &mut evidence,
@@ -6218,6 +6422,13 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         &raw_files,
         &archive_members,
     )?;
+    metadata_scaffold.row_values.extend(typed_claim_row_values(
+        &raw_files,
+        &typed_sample_group_claims,
+        &typed_sample_label_claims,
+        &typed_search_parameter_claims,
+        &evidence,
+    ));
     metadata_scaffold.archive_members = archive_members;
     let template_context = build_template_context(
         &opts.template_mode,
@@ -23528,5 +23739,119 @@ mod v18_generalization_tests {
             filename_acquisition_conflict("run_diaPASEF_01.d", "Data-independent acquisition")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn typed_claim_adapter_applies_only_unambiguous_row_values() {
+        let raw_files = vec![
+            RawFile {
+                file_name: "sample_1.raw".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            },
+            RawFile {
+                file_name: "sample_2.raw".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            },
+        ];
+        let provenance = |line| ClaimProvenance {
+            source: "Sample_Information.txt".into(),
+            line,
+            text: "sample row".into(),
+        };
+        let groups = vec![
+            SampleGroupClaim {
+                raw_file: "sample_1.raw".into(),
+                sample: "S1".into(),
+                experiment: "E1".into(),
+                biological_replicate: "2".into(),
+                technical_replicate: "3".into(),
+                fraction_identifier: "7".into(),
+                provenance: provenance(2),
+            },
+            SampleGroupClaim {
+                raw_file: "sample_2.raw".into(),
+                sample: "S2".into(),
+                experiment: "E1".into(),
+                biological_replicate: "bad".into(),
+                technical_replicate: String::new(),
+                fraction_identifier: String::new(),
+                provenance: provenance(3),
+            },
+        ];
+        let labels = vec![
+            SampleLabelClaim {
+                sample: "S1".into(),
+                label: "SILAC light".into(),
+                file: "sample_1.raw".into(),
+                group: "E1".into(),
+                provenance: provenance(2),
+            },
+            SampleLabelClaim {
+                sample: "S2".into(),
+                label: "light".into(),
+                file: "sample_2.raw".into(),
+                group: "E1".into(),
+                provenance: provenance(3),
+            },
+            SampleLabelClaim {
+                sample: "S2".into(),
+                label: "heavy".into(),
+                file: "sample_2.raw".into(),
+                group: "E1".into(),
+                provenance: provenance(4),
+            },
+        ];
+        let evidence = vec![
+            EvidenceItem {
+                id: "E1".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[0].name".into(),
+                text: "Eptesicus fuscus".into(),
+            },
+            EvidenceItem {
+                id: "E2".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[1].name".into(),
+                text: "Bacteria".into(),
+            },
+        ];
+        let parameters = vec![SearchParameterEvidenceClaim {
+            row_key: "parameters".into(),
+            kind: SearchParameterEvidenceKind::FastaDatabase,
+            value: "GCF_000308155.1_EptFus1.0.fasta".into(),
+            source_path: "Search_EIFK3/parameters.txt".into(),
+            source_line: 7,
+            source_text: "Fasta file\tGCF_000308155.1_EptFus1.0.fasta".into(),
+        }];
+        let values = typed_claim_row_values(&raw_files, &groups, &labels, &parameters, &evidence);
+        assert!(values.iter().any(|value| {
+            value.data_file == "sample_1.raw"
+                && value.field == "biological_replicate"
+                && value.value == "2"
+        }));
+        assert!(values.iter().any(|value| {
+            value.data_file == "sample_1.raw"
+                && value.field == "technical_replicate"
+                && value.value == "3"
+        }));
+        assert!(values.iter().any(|value| {
+            value.data_file == "sample_1.raw"
+                && value.field == "fraction_identifier"
+                && value.value == "7"
+        }));
+        assert!(values.iter().any(|value| {
+            value.data_file == "sample_1.raw"
+                && value.field == "label"
+                && value.value == "SILAC light"
+        }));
+        assert!(!values.iter().any(|value| {
+            value.data_file == "sample_2.raw"
+                && matches!(value.field.as_str(), "biological_replicate" | "label")
+        }));
+        assert!(values
+            .iter()
+            .all(|value| { value.field != "organism" || value.value == "Eptesicus fuscus" }));
     }
 }
