@@ -830,25 +830,14 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
     for path in manifest_sources(acc_dir / "sources"):
         text = path.read_text(encoding="utf-8", errors="replace")
         lower = path.name.lower()
-        if organisms and lower.endswith((".xml", ".txt")):
-            fasta_paths = mqpar_fasta_paths(text) if lower.endswith(".xml") else parameter_fasta_paths(text)
-            matched = {value for value in (fasta_organism(f, organisms) for f in fasta_paths) if value}
+        # mqpar.xml names its FASTA files and its raw files together. The
+        # parameters.txt + summary.txt pair of one archive is joined below.
+        if organisms and lower.endswith(".xml"):
+            matched = {value for value in (fasta_organism(f, organisms) for f in mqpar_fasta_paths(text)) if value}
             if len(matched) == 1:
-                stems = parse_mqpar(text, unimod) if lower.endswith(".xml") else parse_summary(text, unimod)
-                if lower.endswith("parameters.txt"):
-                    url = manifest_urls.get(path.name, "")
-                    for sibling in manifest_sources(acc_dir / "sources"):
-                        if sibling.name.lower().endswith("summary.txt") and manifest_urls.get(sibling.name, "") == url:
-                            summary_text = sibling.read_text(encoding="utf-8", errors="replace")
-                            stems = parse_summary(summary_text, unimod)
-                            if not stems:
-                                reader = csv.DictReader(io.StringIO(summary_text), delimiter="\t")
-                                stems = {(r.get("Raw file") or "").strip().lower(): None for r in reader if (r.get("Raw file") or "").strip() and (r.get("Raw file") or "").strip().lower() != "total"}
-                            break
-                for stem in stems:
+                for stem in parse_mqpar(text, unimod):
                     for data_file in by_stem.get(stem, []):
-                        url = manifest_urls.get(path.name, "")
-                        organism_by_file.setdefault(data_file, {})[next(iter(matched))] = url or path.name
+                        organism_by_file.setdefault(data_file, {})[next(iter(matched))] = path.name
         if lower.endswith(".mzid"):
             enzyme, spectra = parse_mzid(text)
             add_enzymes(2, {stem: enzyme for stem in spectra} or {"": enzyme}, path.name)
@@ -891,7 +880,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
         all_sets.update(per_file.values())
         for stem, value in per_file.items():
             for data_file in by_stem.get(stem, []):
-                    by_kind[kind].setdefault(data_file, {})[value or ""] = path.name
+                by_kind[kind].setdefault(data_file, {})[value or ""] = path.name
     if organisms:
         sources = manifest_sources(acc_dir / "sources")
         for parameter in sources:
@@ -904,11 +893,14 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
             if len(matches) != 1 or not summaries:
                 continue
             reader = csv.DictReader(summaries[0].open(encoding="utf-8", errors="replace"), delimiter="\t")
-            for row in reader:
-                stem = (row.get("Raw file") or "").strip().lower()
+            stems = [(row.get("Raw file") or "").strip().lower() for row in reader]
+            for stem in stems:
                 data_files = by_stem.get(stem, [])
-                if not data_files:
-                    candidates = [key for key in by_stem if key.startswith(stem + "_")]
+                if not data_files and stem:
+                    # A deposited name may extend the searched name
+                    # (`9_2` searched, `9_2_highB.raw` deposited). Accept one
+                    # extension that no other searched name claims.
+                    candidates = [key for key in by_stem if key.startswith(stem + "_") and key not in stems]
                     if len(candidates) == 1:
                         data_files = by_stem[candidates[0]]
                 for data_file in data_files:
@@ -995,7 +987,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
     out = acc_dir / f"{accession}.search_params.row_metadata.tsv"
     if rows:
         with out.open("w", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(handle, fieldnames=rows_tool.FIELDS + [ORGANISM_FIELD], delimiter="\t", lineterminator="\n")
+            writer = csv.DictWriter(handle, fieldnames=rows_tool.FIELDS, delimiter="\t", lineterminator="\n")
             writer.writeheader()
             writer.writerows(rows)
     elif out.exists():
