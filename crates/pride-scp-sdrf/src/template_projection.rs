@@ -1783,6 +1783,13 @@ pub(crate) fn project_to_templates(
         "{}\n{}\n{}\n{}",
         facts.title, facts.description, facts.sample_protocol, facts.abstracts
     );
+    let converted_peak_aggregate = tech_reps
+        && protocol_text
+            .to_ascii_lowercase()
+            .contains("combined technical triplicate")
+        && cell_line_text
+            .to_ascii_lowercase()
+            .contains("converted to mzml");
     // Per-data-file values from depositor and supplementary tables.
     let mut table: HashMap<(String, String), (String, String)> = HashMap::new();
     for v in &evidence.metadata_scaffold.row_values {
@@ -2119,6 +2126,25 @@ pub(crate) fn project_to_templates(
                             n.clone(),
                             "trailing run number after a SampleN file group with injection-scope technical replicates in the protocol".into(),
                         );
+                    } else if converted_peak_aggregate
+                        && data_file.to_ascii_lowercase().ends_with(".mzml")
+                    {
+                        set(
+                            "1".into(),
+                            "converted aggregate of combined technical triplicate runs".into(),
+                        );
+                    } else if let Some(number) =
+                        Regex::new(r"(?i)(?:^|[_\-.])mkh(?:[_\-.].*?)?[_\-.]([12])$")
+                            .expect("static MKH technical replicate regex")
+                            .captures(file_stem(&data_file))
+                            .and_then(|capture| capture.get(1))
+                    {
+                        if cell_line_text.to_ascii_lowercase().contains("human hair") {
+                            set(
+                                number.as_str().to_string(),
+                                "human-hair calibration standard file suffix".into(),
+                            );
+                        }
                     } else if !tech_reps {
                         // Each run is the only injection of its sample. When the
                         // protocol names repeated injections without a file

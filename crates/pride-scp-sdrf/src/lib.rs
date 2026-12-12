@@ -10529,6 +10529,8 @@ fn apply_declared_taxon_row_identity(
     let type_idx = header_first_index(headers, SC_SAMPLE_TYPE);
     let single_cell_line_taxon = single_cell_line_taxon(&evidence_text);
     let project_cell_taxon = project_cell_source_taxon(&evidence_text);
+    let mixed_name =
+        Regex::new(r"(?i)(?:^|[_\-\s])mix(?:[_\-.\s]|$)").expect("static mixed sample regex");
     let host_symbiont_taxon = if project_text
         .to_ascii_lowercase()
         .contains("host-symbiont interactions in the chemosynthetic riftia model symbiosis")
@@ -10559,10 +10561,13 @@ fn apply_declared_taxon_row_identity(
         let source = cell(row, source_idx);
         let file = cell(row, file_idx);
         let archive = data_file_basename(&cell(row, uri_idx));
-        let from_row =
+        let from_row = if declared_map.len() >= 2 && mixed_name.is_match(&file) {
+            Some("not applicable".to_string())
+        } else {
             search_parameter_row_taxon(&source, &file, &evidence.evidence, &declared_map)
                 .or_else(|| row_scoped_declared_organism(&source, &file, &evidence.evidence))
-                .or_else(|| blastomere_row_taxon(&file, &evidence_text));
+                .or_else(|| blastomere_row_taxon(&file, &evidence_text))
+        };
         let taxon = match from_row.as_deref() {
             // Mixed proteomes and blanks are not a single taxon; the
             // template allows "not applicable" but not blanks or lists.
@@ -21879,8 +21884,8 @@ mod v18_generalization_tests {
         assert_eq!(rows[1][1], "Microbacterium oxydans");
         assert_eq!(rows[2][1], "Xanthomonas retroflexus");
         assert_eq!(rows[3][1], "Stenotrophomonas rhizophila");
-        // Mixed communities and two-species names stay open.
-        assert_eq!(rows[4][1], "not available");
+        // Mixed communities resolve to the ontology-safe not-applicable value.
+        assert_eq!(rows[4][1], "not applicable");
         assert_eq!(rows[5][1], "not available");
     }
 
