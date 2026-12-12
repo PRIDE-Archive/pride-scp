@@ -82,6 +82,7 @@ FIELD = "search_modifications"
 FRACTION_FIELD = "fraction_identifier"
 ENZYME_FIELD = "search_cleavage_agent"
 NO_FRACTION_FIELD = "maxquant_no_fraction"
+ORGANISM_FIELD = "organism"
 # MaxQuant enzyme names -> PSI-MS cleavage agent terms (MS:1001045 children).
 # ``Trypsin/P`` and ``LysC/P`` (no proline rule) give the base enzyme: the
 # curated SDRFs name the enzyme of the sample preparation, and the search
@@ -201,6 +202,52 @@ def mqpar_files(root) -> list[str]:
     return [re.split(r"[\\/]", s)[-1] for s in strings(root.find("filePaths"))]
 
 
+def mqpar_fasta_paths(text: str) -> list[str]:
+    root = mqpar_root(text)
+    if root is None:
+        return []
+    return [s for el in root.iter() if el.tag.rsplit("}", 1)[-1] == "fastaFilePath" for s in strings(el)]
+
+
+def parameter_fasta_paths(text: str) -> list[str]:
+    for line in text.splitlines():
+        if line.split("\t", 1)[0].strip().lower() == "fasta file":
+            return split_names(line.split("\t", 1)[1] if "\t" in line else "")
+    return []
+
+
+def declared_organisms(project_path: Path) -> list[tuple[str, str, str]]:
+    if not project_path.exists():
+        return []
+    out = []
+    for organism in json.loads(project_path.read_text(encoding="utf-8")).get("organisms", []):
+        name = str(organism.get("name", organism.get("value", ""))).strip()
+        accession = str(organism.get("accession", ""))
+        scientific = re.sub(r"\s*\([^()]*\)\s*$", "", name).strip()
+        common = re.search(r"\(([^()]*)\)", name)
+        taxid = re.search(r"(?i)(?:NEWT|NCBITaxon):([0-9]+)", accession)
+        if name and scientific:
+            out.append((scientific, common.group(1).strip() if common else "", taxid.group(1) if taxid else ""))
+    return out
+
+
+def fasta_organism(path: str, organisms: list[tuple[str, str, str]]) -> str | None:
+    base = Path(re.split(r"[\\/]", path)[-1]).stem
+    normalized = re.sub(r"[^a-z0-9]", "", base.lower())
+    matches = set()
+    for scientific, common, taxid in organisms:
+        sci = re.sub(r"[^a-z0-9]", "", scientific.lower())
+        if sci and sci in normalized:
+            matches.add(scientific)
+            continue
+        if common and re.search(r"(?i)(?<![a-z])" + re.escape(common) + r"(?![a-z])", base.replace("_", " ")):
+            matches.add(scientific)
+            continue
+        if taxid and re.search(r"(?<![0-9])" + re.escape(taxid) + r"(?![0-9])", base):
+            matches.add(scientific)
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
 def parse_mqpar(text: str, unimod) -> dict[str, str | None]:
     """Raw file stem (lowercase) -> joined terms of its parameter group."""
     root = mqpar_root(text)
@@ -246,7 +293,11 @@ def enzyme_value(names: list[str], mode: str) -> str | None:
         return None
     terms = []
     for name in names:
-        term = MQ_ENZYMES.get(name.strip().lower())
+        normalized = re.sub(r"[_-]+", " ", name.strip().lower())
+        if normalized in {"no enzyme", "nonspecific", "non specific", "unspecific"}:
+            term = UNSPECIFIC
+        else:
+            term = MQ_ENZYMES.get(normalized)
         if term is None:
             return None
         if term not in terms:
@@ -425,7 +476,7 @@ def parse_mzid(text: str) -> tuple[str | None, list[str]]:
         term = sample_enzyme(f"NT={names[0][1]};AC={names[0][0]}") if names else None
         if term not in terms:
             terms.append(term)
-    if re.search(r"<(?:\w+:)?NoEnzyme\b", protocol) or re.search(r'accession="MS:1001091"', protocol):
+    if re.search(r"<(?:\w+:)?NoEnzyme\b", protocol) or re.search(r'accession="MS:1001091"', protocol) or re.search(r'(?i)name="(?:no[ _-]?enzyme|nonspecific|non[ _-]?specific|unspecific)"', protocol):
         terms = [UNSPECIFIC]
     spectra = [
         DATA_EXT.sub("", re.split(r"[\\/]", loc)[-1]).lower()
@@ -720,7 +771,7 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
             writer = csv.DictWriter(handle, fieldnames=["url", "member", "file", "status"], delimiter="\t", lineterminator="\n")
             writer.writeheader()
             writer.writerows(manifest)
-    return extract_accession(accession, files_path, root / accession)
+    return extract_accession(accession, files_path, root / accession, snapshot / "projects" / f"{accession}.json")
 
 
 def manifest_sources(src_dir: Path) -> list[Path]:
@@ -734,7 +785,7 @@ def manifest_sources(src_dir: Path) -> list[Path]:
     return [src_dir / n for n in sorted(names) if (src_dir / n).is_file()]
 
 
-def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
+def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_path: Path | None = None) -> dict:
     unimod = unimod_table()
     known = rows_tool.inventory(files_path)
     for member in depositor.archive_member_names(acc_dir):
@@ -758,6 +809,13 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     all_enzymes: set[str | None] = set()
     # Data files that a search file names, with or without a readable enzyme.
     searched: set[str] = set()
+    organism_by_file: dict[str, dict[str, str]] = {}
+    organisms = declared_organisms(project_path or files_path.parent / "projects" / f"{accession}.json")
+    manifest_urls = {}
+    manifest_path = acc_dir / "sources" / "search_manifest.tsv"
+    if manifest_path.exists():
+        with manifest_path.open(newline="", encoding="utf-8") as handle:
+            manifest_urls = {r.get("file", ""): r.get("url", "") for r in csv.DictReader(handle, delimiter="\t")}
 
     def add_enzymes(kind: int, per_file: dict[str, str | None], source: str) -> None:
         all_enzymes.update(per_file.values())
@@ -772,6 +830,25 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     for path in manifest_sources(acc_dir / "sources"):
         text = path.read_text(encoding="utf-8", errors="replace")
         lower = path.name.lower()
+        if organisms and lower.endswith((".xml", ".txt")):
+            fasta_paths = mqpar_fasta_paths(text) if lower.endswith(".xml") else parameter_fasta_paths(text)
+            matched = {value for value in (fasta_organism(f, organisms) for f in fasta_paths) if value}
+            if len(matched) == 1:
+                stems = parse_mqpar(text, unimod) if lower.endswith(".xml") else parse_summary(text, unimod)
+                if lower.endswith("parameters.txt"):
+                    url = manifest_urls.get(path.name, "")
+                    for sibling in manifest_sources(acc_dir / "sources"):
+                        if sibling.name.lower().endswith("summary.txt") and manifest_urls.get(sibling.name, "") == url:
+                            summary_text = sibling.read_text(encoding="utf-8", errors="replace")
+                            stems = parse_summary(summary_text, unimod)
+                            if not stems:
+                                reader = csv.DictReader(io.StringIO(summary_text), delimiter="\t")
+                                stems = {(r.get("Raw file") or "").strip().lower(): None for r in reader if (r.get("Raw file") or "").strip() and (r.get("Raw file") or "").strip().lower() != "total"}
+                            break
+                for stem in stems:
+                    for data_file in by_stem.get(stem, []):
+                        url = manifest_urls.get(path.name, "")
+                        organism_by_file.setdefault(data_file, {})[next(iter(matched))] = url or path.name
         if lower.endswith(".mzid"):
             enzyme, spectra = parse_mzid(text)
             add_enzymes(2, {stem: enzyme for stem in spectra} or {"": enzyme}, path.name)
@@ -814,7 +891,28 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
         all_sets.update(per_file.values())
         for stem, value in per_file.items():
             for data_file in by_stem.get(stem, []):
-                by_kind[kind].setdefault(data_file, {})[value or ""] = path.name
+                    by_kind[kind].setdefault(data_file, {})[value or ""] = path.name
+    if organisms:
+        sources = manifest_sources(acc_dir / "sources")
+        for parameter in sources:
+            if not parameter.name.lower().endswith("parameters.txt"):
+                continue
+            url = manifest_urls.get(parameter.name, "")
+            matches = {fasta_organism(f, organisms) for f in parameter_fasta_paths(parameter.read_text(encoding="utf-8", errors="replace"))}
+            matches.discard(None)
+            summaries = [p for p in sources if p.name.lower().endswith("summary.txt") and manifest_urls.get(p.name, "") == url]
+            if len(matches) != 1 or not summaries:
+                continue
+            reader = csv.DictReader(summaries[0].open(encoding="utf-8", errors="replace"), delimiter="\t")
+            for row in reader:
+                stem = (row.get("Raw file") or "").strip().lower()
+                data_files = by_stem.get(stem, [])
+                if not data_files:
+                    candidates = [key for key in by_stem if key.startswith(stem + "_")]
+                    if len(candidates) == 1:
+                        data_files = by_stem[candidates[0]]
+                for data_file in data_files:
+                    organism_by_file.setdefault(data_file, {})[next(iter(matches))] = url or parameter.name
     for stem in set(mqpar_fraction_values) & set(summary_fraction_values):
         mqpar_values = mqpar_fraction_values[stem]
         summary_values = summary_fraction_values[stem]
@@ -883,6 +981,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
         (FRACTION_FIELD, fractions),
         (ENZYME_FIELD, enzymes),
         (NO_FRACTION_FIELD, unfractionated),
+        (ORGANISM_FIELD, organism_by_file),
     )
     for field, per_file in fields:
         for data_file, found in sorted(per_file.items()):
@@ -896,7 +995,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     out = acc_dir / f"{accession}.search_params.row_metadata.tsv"
     if rows:
         with out.open("w", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(handle, fieldnames=rows_tool.FIELDS, delimiter="\t", lineterminator="\n")
+            writer = csv.DictWriter(handle, fieldnames=rows_tool.FIELDS + [ORGANISM_FIELD], delimiter="\t", lineterminator="\n")
             writer.writeheader()
             writer.writerows(rows)
     elif out.exists():

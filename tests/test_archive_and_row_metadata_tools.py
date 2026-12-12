@@ -544,6 +544,45 @@ MQPAR = """<?xml version="1.0"?>
 
 
 class SearchParametersTest(unittest.TestCase):
+    def test_fasta_organism_taxid_and_common_name(self):
+        organisms = SEARCH.declared_organisms
+        self.assertEqual(
+            SEARCH.fasta_organism("Maus_UP000000589_10090.fasta", [("Mus musculus", "mouse", "10090")]),
+            "Mus musculus",
+        )
+        self.assertEqual(
+            SEARCH.fasta_organism("Human_fasta_reviewed.fasta", [("Homo sapiens", "human", "9606")]),
+            "Homo sapiens",
+        )
+
+    def test_ambiguous_fasta_match_fails_closed(self):
+        self.assertIsNone(SEARCH.fasta_organism("human_mouse.fasta", [("Homo sapiens", "human", "9606"), ("Mus musculus", "mouse", "10090")]))
+
+    def test_no_enzyme_aliases_are_unspecific(self):
+        for name in ("no-enzyme", "nonspecific", "non-specific", "unspecific", "no enzyme", "No_enzyme"):
+            self.assertEqual(SEARCH.enzyme_value([name], ""), SEARCH.UNSPECIFIC)
+
+    def test_organism_rows_conflict_across_search_archives(self):
+        summary = "Raw file\tFixed modifications\tVariable modifications\na\t\t\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text('[{"fileName":"a.raw"}]')
+            (root / "projects").mkdir()
+            (root / "projects" / "PXD000001.json").write_text(json.dumps({"organisms": [
+                {"name": "Homo sapiens (human)", "accession": "NEWT:9606"},
+                {"name": "Mus musculus (mouse)", "accession": "NEWT:10090"},
+            ]}))
+            src = root / "PXD000001" / "sources"
+            src.mkdir(parents=True)
+            mqpar = lambda fasta: f"<MaxQuantParams><filePaths><string>C:\\\\a.raw</string></filePaths><fastaFilePath>{fasta}</fastaFilePath><parameterGroups><parameterGroup><fixedModifications><string>Oxidation (M)</string></fixedModifications></parameterGroup></parameterGroups></MaxQuantParams>"
+            (src / "a_mqpar.xml").write_text(mqpar("Human_fasta.fasta"))
+            (src / "b_mqpar.xml").write_text(mqpar("Mouse_fasta.fasta"))
+            (src / "search_manifest.tsv").write_text("url\tmember\tfile\tstatus\nu1\t\ta_mqpar.xml\tok\nu2\t\tb_mqpar.xml\tok\n")
+            SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            rows = list(csv.DictReader((root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv").read_text().splitlines(), delimiter="\t"))
+        self.assertFalse([r for r in rows if r["field"] == "organism"])
+
     def test_maxquant_names_become_sdrf_terms(self):
         unimod = SEARCH.unimod_table()
         self.assertEqual(
