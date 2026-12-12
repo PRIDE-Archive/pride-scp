@@ -1,5 +1,6 @@
 import argparse
 import csv
+import html
 import gzip
 import http.server
 import importlib.util
@@ -838,6 +839,22 @@ class SearchParametersTest(unittest.TestCase):
     def test_search_parameter_filters_include_parameter_text_and_pepxml_budget(self):
         self.assertIsNotNone(SEARCH.PARAM_FILE.search("txt/parameters.txt"))
         self.assertEqual(SEARCH.PEPXML_HEAD_MB, 4)
+
+    def test_cleavage_agent_from_pdstudy(self):
+        workflow = (
+            '<WorkflowNode><Enzyme Version="1" Name="Trypsin" CleavageSites="KR" '
+            'CleavageSpecificity="SpecificAtBothEnds" /></WorkflowNode>'
+        )
+        study = (
+            '<?xml version="1.0"?><Study><Workflow Xml="' + html.escape(workflow) + '" />'
+            '<File Path="C:\\Raw Files\\run n=1\\071221_Fraction_1.raw" /></Study>'
+        )
+        self.assertIsNotNone(SEARCH.PARAM_FILE.search("Shak_15Plex_TMT.pdStudy"))
+        self.assertEqual(SEARCH.parse_pdstudy(study), {"071221_fraction_1": "NT=Trypsin;AC=MS:1001251"})
+        two = study.replace("</Study>", '<Workflow Xml="' + html.escape(workflow.replace("Trypsin", "LysC")) + '" /></Study>')
+        self.assertEqual(SEARCH.parse_pdstudy(two), {"071221_fraction_1": None})
+        unknown = study.replace("SpecificAtBothEnds", "Strange")
+        self.assertEqual(SEARCH.parse_pdstudy(unknown), {"071221_fraction_1": None})
 
     def test_cleavage_agent_from_pepxml(self):
         pepxml = """<msms_pipeline_analysis>

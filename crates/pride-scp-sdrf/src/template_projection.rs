@@ -1534,6 +1534,10 @@ enum TechRepScope {
     /// Repeated injections or runs of one sample, or wording without a
     /// clear scope. File-level evidence must give the replicate number.
     Injection,
+    /// A statistic computed across replicates ("CV across technical
+    /// replicates"). It names replicates that exist elsewhere and carries no
+    /// scope of its own.
+    Reference,
 }
 
 /// The scope of one sentence that names technical replicates. Wording that
@@ -1564,8 +1568,14 @@ fn technical_replicate_scope(sentence: &str) -> TechRepScope {
         r"\bcomplet|\bprepar|\bdigest|\blys(?:ed|is)\b|\bextract|\bcultur|\bgrown\b|\bharvest",
     )
     .unwrap();
+    let statistic = Regex::new(
+        r"coefficients? of variation|\bcvs?\b|\bcorrelation|\bregression|\bstatistic|\bt-?test|\banova\b",
+    )
+    .unwrap();
     if injection.is_match(sentence) || data.is_match(sentence) {
         TechRepScope::Injection
+    } else if statistic.is_match(sentence) {
+        TechRepScope::Reference
     } else if pooled.is_match(sentence) {
         TechRepScope::Preparation
     } else if acquisition.is_match(sentence) {
@@ -3391,6 +3401,8 @@ mod tests {
             "Technical triplicates were combined after digestion.",
             "Cells were lysed and digested in technical triplicate.",
             "Technical replicates were prepared from 0.5 mg of lysate.",
+            // A statistic across replicates adds no scope.
+            "Methods were tested by preparing 3 technical replicates. Reproducibility was assessed by the median coefficient of variation across technical replicates and regression analysis.",
         ] {
             assert!(
                 !mentions_technical_replicates(&protocol_facts(sample, "")),
@@ -3408,6 +3420,7 @@ mod tests {
             "Technical replicates were used.",
             "Technical replicates were digested. Each digest was injected in triplicate.",
             "Technical replicates were prepared. Each sample was analyzed in triplicate.",
+            "CVs were computed across technical replicates. Each sample was injected in duplicate.",
         ] {
             assert!(
                 mentions_technical_replicates(&protocol_facts(sample, "")),

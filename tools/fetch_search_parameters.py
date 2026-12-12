@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import html
 import io
 import json
 import re
@@ -69,7 +70,7 @@ import extract_depositor_row_metadata as rows_tool  # noqa: E402
 
 UNIMOD_JSON = Path(__file__).resolve().parents[1] / "crates/pride-scp-sdrf/templates/unimod.json"
 PARAM_FILE = re.compile(
-    r"(?i)(?:^|/)([^/]*(?:mqpar[^/]*\.xml|summary\.txt|experimentalDesign(?:Template)?\.txt|parameters(?:\.txt)?))$"
+    r"(?i)(?:^|/)([^/]*(?:mqpar[^/]*\.xml|summary\.txt|experimentalDesign(?:Template)?\.txt|parameters(?:\.txt)?|\.pdStudy))$"
 )
 # mzIdentML: the search protocol (enzymes) and the input spectra files are in
 # the first part of the file. Only this part is read.
@@ -518,6 +519,45 @@ def parse_pepxml(text: str) -> dict[str, str | None]:
     return out
 
 
+# Proteome Discoverer cleavage specificity -> MaxQuant-style enzyme mode.
+PD_SPECIFICITY = {
+    "specificatbothends": "specific",
+    "specificatoneend": "semispecific",
+    "specificatnterminalend": "semispecific",
+    "specificatcterminalend": "semispecific",
+    "nonspecific": "unspecific",
+    "unspecific": "unspecific",
+}
+
+
+def parse_pdstudy(text: str) -> dict[str, str | None]:
+    """Raw-file stem to cleavage agent from a Proteome Discoverer study.
+
+    A ``.pdStudy`` file is XML that embeds its processing workflows as
+    escaped XML, with ``<Enzyme Name=... CleavageSpecificity=...>`` for each
+    search node, and names its raw files by path. One enzyme with one known
+    specificity across all workflows gives the value for every raw file of
+    the study. Several enzymes or an unknown specificity give no value.
+    """
+    body = html.unescape(text)
+    enzymes = set()
+    for tag in re.findall(r"<Enzyme\b[^>]*>", body):
+        name = re.search(r'\bName="([^"]+)"', tag)
+        spec = re.search(r'\bCleavageSpecificity="([^"]+)"', tag)
+        if name:
+            enzymes.add((name.group(1), PD_SPECIFICITY.get((spec.group(1) if spec else "").lower(), "?")))
+    stems = {
+        DATA_EXT.sub("", re.split(r"[\\/>]", path)[-1].strip()).lower()
+        for path in re.findall(r"[^\"<\r\n]+?\.raw\b", body, re.I)
+    }
+    stems.discard("")
+    enzyme = None
+    if len(enzymes) == 1:
+        name, mode = next(iter(enzymes))
+        enzyme = enzyme_value([name], mode) if mode != "?" else None
+    return {stem: enzyme for stem in stems}
+
+
 def name_numbers(stem: str) -> set[str]:
     """Numbers of the file name tokens (``f03`` and ``scx3`` give ``3``)."""
     return {
@@ -844,6 +884,9 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
             continue
         if lower.endswith(".pep.xml"):
             add_enzymes(2, parse_pepxml(text), path.name)
+            continue
+        if lower.endswith(".pdstudy"):
+            add_enzymes(2, parse_pdstudy(text), path.name)
             continue
         if lower.endswith(".xml"):
             kind, per_file = 0, parse_mqpar(text, unimod)

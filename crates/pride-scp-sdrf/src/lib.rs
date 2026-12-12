@@ -11843,7 +11843,27 @@ fn serialized_label_value(value: &str) -> String {
     if v.eq_ignore_ascii_case("unlabeled") || v.eq_ignore_ascii_case("unlabelled") {
         return "NT=label free sample;AC=MS:1002038".into();
     }
+    if is_free_text_tmt_label(v) {
+        // A reagent description ("TMTpro (up to 16-plex)", "TMT 18-plex") is
+        // not an ontology term and names no channel. The run-level PRIDE TMT
+        // term states the chemistry without inventing a channel.
+        return "NT=TMT;AC=PRIDE:0000314".into();
+    }
     v.to_string()
+}
+
+/// A TMT label written as free text: not a key=value term, a reporter channel
+/// (`TMT126`, `TMTpro134N`) or a reagent name (`TMT10plex`).
+fn is_free_text_tmt_label(value: &str) -> bool {
+    static TERM: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let lower = value.trim().to_ascii_lowercase();
+    lower.contains("tmt")
+        && !lower.contains('=')
+        && !TERM
+            .get_or_init(|| {
+                Regex::new(r"^tmt(?:pro)?\d{3}[nc]?$|^tmt\d+plex$").expect("static TMT term regex")
+            })
+            .is_match(&lower)
 }
 
 fn serialized_organism_part_value(value: &str) -> String {
@@ -19279,6 +19299,18 @@ mod tests {
             serialized_label_value("unlabeled"),
             "NT=label free sample;AC=MS:1002038"
         );
+        for free_text in ["TMTpro (up to 16-plex)", "TMT 18-plex", "TMTpro"] {
+            assert_eq!(serialized_label_value(free_text), "NT=TMT;AC=PRIDE:0000314");
+        }
+        for term in [
+            "TMT126",
+            "TMT127N",
+            "TMTpro134C",
+            "TMT10plex",
+            "NT=TMT;AC=PRIDE:0000314",
+        ] {
+            assert_eq!(serialized_label_value(term), term);
+        }
         assert_eq!(
             serialized_field_value(SC_SAMPLE_TYPE, "control sample"),
             "quality control sample"
