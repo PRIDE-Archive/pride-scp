@@ -3934,7 +3934,9 @@ fn apply_depositor_row_values(
             .iter()
             .filter(|v| v.data_file.to_ascii_lowercase() == data_file)
         {
-            let Some(header) = field_existing_header(&item.field) else {
+            let Some(header) = metadata_scaffold_header(&item.field)
+                .or_else(|| field_existing_header(&item.field))
+            else {
                 continue;
             };
             let Some(canonical) = canonical_depositor_value(&item.field, &item.value, evidence)
