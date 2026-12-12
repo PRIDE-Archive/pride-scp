@@ -204,10 +204,19 @@ def mqpar_files(root) -> list[str]:
 
 
 def mqpar_fasta_paths(text: str) -> list[str]:
+    """FASTA paths of an mqpar.xml: ``<fastaFilePath>path</fastaFilePath>``
+    (MaxQuant 1.6 and later) or ``<fastaFiles><string>path</string>`` (older)."""
     root = mqpar_root(text)
     if root is None:
         return []
-    return [s for el in root.iter() if el.tag.rsplit("}", 1)[-1] == "fastaFilePath" for s in strings(el)]
+    paths = []
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "fastaFilePath" and (el.text or "").strip():
+            paths.append(el.text.strip())
+        elif tag == "fastaFiles":
+            paths.extend(strings(el))
+    return paths
 
 
 def parameter_fasta_paths(text: str) -> list[str]:
@@ -948,6 +957,29 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
                         data_files = by_stem[candidates[0]]
                 for data_file in data_files:
                     organism_by_file.setdefault(data_file, {})[next(iter(matches))] = url or parameter.name
+        # A run that no search names (`9_2_highB.raw` next to the searched
+        # `9_2.raw`) takes the organism of its file-name family when every
+        # searched file of that family (at least 10) has the same one. The
+        # family is the first name token with digits masked (`9` and `40`
+        # give `#`, `T17` gives `T#`).
+        family = lambda name: re.sub(r"\d+", "#", Path(name).name.split("_", 1)[0])
+        by_family: dict[str, dict[str, int]] = {}
+        for data_file, found in organism_by_file.items():
+            if len(found) == 1:
+                counts = by_family.setdefault(family(data_file), {})
+                value = next(iter(found))
+                counts[value] = counts.get(value, 0) + 1
+        if len({v for counts in by_family.values() for v in counts}) > 1:
+            for names in by_stem.values():
+                for data_file in names:
+                    counts = by_family.get(family(data_file), {})
+                    if data_file in organism_by_file or len(counts) != 1:
+                        continue
+                    value, support = next(iter(counts.items()))
+                    if support >= 10:
+                        organism_by_file[data_file] = {
+                            value: f"file-name family '{family(data_file)}_' ({support} searched files, one organism)"
+                        }
     for stem in set(mqpar_fraction_values) & set(summary_fraction_values):
         mqpar_values = mqpar_fraction_values[stem]
         summary_values = summary_fraction_values[stem]

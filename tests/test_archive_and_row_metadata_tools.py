@@ -584,6 +584,35 @@ class SearchParametersTest(unittest.TestCase):
             rows = list(csv.DictReader((root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv").read_text().splitlines(), delimiter="\t"))
         self.assertFalse([r for r in rows if r["field"] == "organism"])
 
+    def test_unsearched_run_takes_uniform_file_family_organism(self):
+        human = [f"{i}_1" for i in range(1, 11)]
+        mouse = [f"T{i:02d}_1" for i in range(1, 11)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            names = human + mouse + ["9_2_highB", "X1_1"]
+            files.write_text(json.dumps([{"fileName": f"{n}.raw"} for n in names]))
+            (root / "projects").mkdir()
+            (root / "projects" / "PXD000001.json").write_text(json.dumps({"organisms": [
+                {"name": "Homo sapiens (human)", "accession": "NEWT:9606"},
+                {"name": "Mus musculus (mouse)", "accession": "NEWT:10090"},
+            ]}))
+            src = root / "PXD000001" / "sources"
+            src.mkdir(parents=True)
+            mqpar = lambda fasta, stems: (
+                "<MaxQuantParams><filePaths>" + "".join(f"<string>C:\\{s}.raw</string>" for s in stems)
+                + f"</filePaths><fastaFilePath>{fasta}</fastaFilePath><parameterGroups><parameterGroup><fixedModifications><string>Oxidation (M)</string></fixedModifications></parameterGroup></parameterGroups></MaxQuantParams>"
+            )
+            (src / "a_mqpar.xml").write_text(mqpar("Human_fasta.fasta", human))
+            (src / "b_mqpar.xml").write_text(mqpar("Mouse_fasta.fasta", mouse))
+            (src / "search_manifest.tsv").write_text("url\tmember\tfile\tstatus\nu1\t\ta_mqpar.xml\tok\nu2\t\tb_mqpar.xml\tok\n")
+            SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            rows = list(csv.DictReader((root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv").read_text().splitlines(), delimiter="\t"))
+        organism = {r["data_file"]: r["value"] for r in rows if r["field"] == "organism"}
+        self.assertEqual(organism["9_2_highB.raw"], "Homo sapiens")
+        self.assertEqual(organism["T05_1.raw"], "Mus musculus")
+        self.assertNotIn("X1_1.raw", organism)  # family `X#` has no searched file
+
     def test_maxquant_names_become_sdrf_terms(self):
         unimod = SEARCH.unimod_table()
         self.assertEqual(
