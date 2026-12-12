@@ -2916,17 +2916,45 @@ fn load_depositor_row_values(
             }
         }
     }
+    // Two sources that name one instrument (a depositor table's `LTQ Orbitrap
+    // Elite` and the RAW header's `NT=Orbitrap Elite;AC=MS:1001910`) agree;
+    // the PSI-MS term is kept. Different instruments still conflict.
+    let instrument_key = |value: &str| {
+        let name = value
+            .strip_prefix("NT=")
+            .and_then(|v| v.split(';').next())
+            .unwrap_or(value);
+        Regex::new(r"(?i)\b(?:ltq|thermo(?: scientific)?)\b|[^a-z0-9]")
+            .expect("static instrument key regex")
+            .replace_all(&name.to_ascii_lowercase(), "")
+            .to_string()
+    };
     Ok(by_key
         .into_iter()
-        .filter(|(_, values)| values.len() == 1)
-        .map(|((data_file, field), values)| {
-            let (value, source) = values.into_iter().next().expect("one value");
-            DepositorRowValue {
+        .filter_map(|((data_file, field), values)| {
+            let agree = values.len() == 1
+                || (field == "instrument"
+                    && values
+                        .keys()
+                        .map(|v| instrument_key(v))
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                        == 1);
+            if !agree {
+                return None;
+            }
+            let (value, source) = values
+                .iter()
+                .find(|(v, _)| v.starts_with("NT="))
+                .or_else(|| values.iter().next())
+                .map(|(v, s)| (v.clone(), s.clone()))
+                .expect("one value");
+            Some(DepositorRowValue {
                 data_file,
                 field,
                 value,
                 source,
-            }
+            })
         })
         .collect())
 }
@@ -10856,6 +10884,7 @@ fn apply_declared_taxon_row_identity(
                 && declared_taxon_match(&value, &declared_map).is_some()
         })
     });
+    let protocol_source = protocol_sample_source_taxon(&evidence.evidence, &declared_map);
     let mut applied: BTreeMap<String, usize> = BTreeMap::new();
     for row in rows.iter_mut() {
         if !row.get(org_idx).is_some_and(|v| unresolved(v)) {
@@ -10902,6 +10931,7 @@ fn apply_declared_taxon_row_identity(
                 })
                 .or_else(|| host_symbiont_taxon.clone())
                 .or_else(|| infection_host.clone())
+                .or_else(|| protocol_source.clone())
                 .or_else(|| title_taxon.clone())
                 .or_else(|| {
                     let empty = row.get(org_idx).is_some_and(|v| is_missing_cell_value(v));
@@ -10975,6 +11005,117 @@ fn infection_host_taxon(project_text: &str, declared: &BTreeMap<String, String>)
         .filter(|name| is_host(name))
         .collect::<Vec<_>>();
     (hosts.len() == 1 && declared.len() >= 2).then(|| hosts[0].clone())
+}
+
+/// The sample-source organism of a project that declares several organisms,
+/// read from its protocols:
+///
+/// - the sample processing protocol names exactly one declared organism (full
+///   name, genus, or common name), as in "Toxoplasma extracts" when Homo
+///   sapiens is declared only for the human search database; or
+/// - the data processing protocol names one declared organism as the search
+///   database (by name or NCBI taxon id) and exactly one other declared
+///   organism of the same genus is not searched. A species without its own
+///   proteome is searched against a congeneric reference (Populus cathayana
+///   leaves against the Populus trichocarpa database, taxon 3694).
+///
+/// `None` when the protocols name no organism, several, or a reference of
+/// another genus (a spike-in or contaminant species is not the sample).
+fn protocol_sample_source_taxon(
+    evidence: &[EvidenceItem],
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    if declared.len() < 2 {
+        return None;
+    }
+    let text_of = |prefix: &str| {
+        evidence
+            .iter()
+            .filter(|item| {
+                item.source_kind == "pride_project" && item.source_label.starts_with(prefix)
+            })
+            .map(|item| item.text.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let sample = text_of("project:sampleProcessingProtocol");
+    let data = text_of("project:dataProcessingProtocol");
+    // Declared name -> NCBI taxon id (`NEWT:3694` or `NCBITaxon:3694`).
+    let mut taxids: BTreeMap<String, String> = BTreeMap::new();
+    for item in evidence {
+        let Some(index) = item
+            .source_label
+            .strip_prefix("project:organisms[")
+            .and_then(|rest| rest.strip_suffix("].accession"))
+        else {
+            continue;
+        };
+        let name_label = format!("project:organisms[{index}].name");
+        let Some(name) = evidence.iter().find(|e| e.source_label == name_label) else {
+            continue;
+        };
+        let key = normalize_project_organism(name.text.trim().to_string()).to_ascii_lowercase();
+        if let Some(id) = item
+            .text
+            .rsplit(':')
+            .next()
+            .filter(|id| id.chars().all(|c| c.is_ascii_digit()))
+        {
+            taxids.insert(key, id.to_string());
+        }
+    }
+    let word = |text: &str, term: &str| {
+        !term.is_empty()
+            && Regex::new(&format!(r"\b{}\b", regex::escape(term)))
+                .is_ok_and(|re| re.is_match(text))
+    };
+    let genus = |key: &str| key.split_whitespace().next().unwrap_or("").to_string();
+    // Genera shared by two declared organisms do not identify either one.
+    let shared_genus = |g: &str| declared.keys().filter(|k| genus(k) == g).count() > 1;
+    let names_in = |text: &str, key: &str, _name: &str| {
+        let binomial = key.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+        let common = match binomial.as_str() {
+            "homo sapiens" => "human",
+            "mus musculus" => "mouse",
+            "rattus norvegicus" => "rat",
+            _ => "",
+        };
+        let g = genus(key);
+        word(text, &binomial)
+            || (!shared_genus(&g) && g.len() > 3 && word(text, &g))
+            || word(text, common)
+    };
+    let in_sample: Vec<&String> = declared
+        .iter()
+        .filter(|(key, name)| names_in(&sample, key, name))
+        .map(|(_, name)| name)
+        .collect();
+    if in_sample.len() == 1 {
+        return Some(in_sample[0].clone());
+    }
+    if !in_sample.is_empty() {
+        return None;
+    }
+    let searched: Vec<&String> = declared
+        .keys()
+        .filter(|key| {
+            let binomial = key.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+            word(&data, &binomial) || taxids.get(*key).is_some_and(|id| word(&data, id))
+        })
+        .collect();
+    let [reference] = searched.as_slice() else {
+        return None;
+    };
+    if !Regex::new(r"databas|fasta|uniprot|swiss-?prot|searched").is_ok_and(|re| re.is_match(&data))
+    {
+        return None;
+    }
+    let congeneric: Vec<&String> = declared
+        .iter()
+        .filter(|(key, _)| key != reference && genus(key) == genus(reference))
+        .map(|(_, name)| name)
+        .collect();
+    (congeneric.len() == 1 && declared.len() == 2).then(|| congeneric[0].clone())
 }
 
 /// Bovine standard proteins named as a delimited data file token (`BSA2`,
@@ -22512,6 +22653,129 @@ mod v18_generalization_tests {
         );
         assert_eq!(values[0].source, "PXD000001.row_metadata.tsv:map.xlsx:S1:2");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn depositor_and_raw_header_instruments_agree_by_model() {
+        let root = scratch("instrument_rows");
+        let header = "accession\tdata_file\tfield\tvalue\tsource_file\n";
+        fs::write(
+            root.join("PXD000001/PXD000001.depositor.row_metadata.tsv"),
+            format!(
+                "{header}PXD000001\ta.raw\tinstrument\tLTQ Orbitrap Elite\tmeta.xlsx\n\
+                 PXD000001\tb.raw\tinstrument\tLTQ Orbitrap XL\tmeta.xlsx\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("PXD000001/PXD000001.raw_header.row_metadata.tsv"),
+            format!(
+                "{header}PXD000001\ta.raw\tinstrument\tNT=Orbitrap Elite;AC=MS:1001910\ta.raw\n\
+                 PXD000001\tb.raw\tinstrument\tNT=Orbitrap Fusion Lumos;AC=MS:1002732\tb.raw\n"
+            ),
+        )
+        .unwrap();
+        let inventory = vec![raw("a.raw", "RAW"), raw("b.raw", "RAW")];
+        let values = load_depositor_row_values(&root, "PXD000001", &inventory, &[]).unwrap();
+        let got = values
+            .iter()
+            .map(|v| (v.data_file.as_str(), v.value.as_str()))
+            .collect::<Vec<_>>();
+        // a: one model in both sources, the PSI-MS term is kept. b: two models.
+        assert_eq!(got, vec![("a.raw", "NT=Orbitrap Elite;AC=MS:1001910")]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn protocols_name_the_sample_source_of_multi_organism_projects() {
+        let declared = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| (n.to_ascii_lowercase(), n.to_string()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let project = |sample: &str, data: &str, taxids: &[&str]| {
+            let mut items = vec![
+                item(
+                    "E0001",
+                    "pride_project",
+                    "project:sampleProcessingProtocol",
+                    sample,
+                ),
+                item(
+                    "E0002",
+                    "pride_project",
+                    "project:dataProcessingProtocol",
+                    data,
+                ),
+            ];
+            for (i, id) in taxids.iter().enumerate() {
+                items.push(item(
+                    &format!("E01{i}"),
+                    "pride_project",
+                    &format!("project:organisms[{i}].accession"),
+                    &format!("NEWT:{id}"),
+                ));
+            }
+            items
+        };
+        let toxo = declared(&["Toxoplasma gondii", "Homo sapiens"]);
+        assert_eq!(
+            protocol_sample_source_taxon(
+                &project(
+                    "Toxoplasma extracts from RH parasites were purified.",
+                    "Searched against the Toxoplasma gondii database and the Uniprot Homo sapiens database.",
+                    &[],
+                ),
+                &toxo,
+            )
+            .as_deref(),
+            Some("Toxoplasma gondii")
+        );
+        // Both organisms in the sample protocol: no value.
+        assert_eq!(
+            protocol_sample_source_taxon(
+                &project("Toxoplasma-infected human fibroblasts were lysed.", "", &[]),
+                &toxo,
+            ),
+            None
+        );
+        // Congeneric reference database: the other declared species.
+        let poplar = declared(&["Populus cathayana", "Populus trichocarpa"]);
+        let mut items = project(
+            "Total proteins from the leaves were isolated.",
+            "The data were searched against the Populus UniProt database (3694).",
+            &["688333", "3694"],
+        );
+        items.push(item(
+            "E0201",
+            "pride_project",
+            "project:organisms[0].name",
+            "Populus cathayana",
+        ));
+        items.push(item(
+            "E0202",
+            "pride_project",
+            "project:organisms[1].name",
+            "Populus trichocarpa",
+        ));
+        assert_eq!(
+            protocol_sample_source_taxon(&items, &poplar).as_deref(),
+            Some("Populus cathayana")
+        );
+        // A reference of another genus (spike-in, contaminant): no value.
+        let spike = declared(&["Homo sapiens", "Bos taurus"]);
+        assert_eq!(
+            protocol_sample_source_taxon(
+                &project(
+                    "Plasma was digested.",
+                    "Searched against the Homo sapiens UniProt database.",
+                    &[]
+                ),
+                &spike,
+            ),
+            None
+        );
     }
 
     #[test]
