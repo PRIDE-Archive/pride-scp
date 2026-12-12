@@ -11703,6 +11703,22 @@ fn push_harness_feedback(
     pending_feedback.push(message);
 }
 
+/// Feedback for supported claims that the compiler did not write to rows.
+/// The adjudication alone reports such a claim as supported, so without this
+/// message the agent repeats the same edit.
+fn withheld_claim_feedback(issues: &[ValidationIssue]) -> Vec<String> {
+    issues
+        .iter()
+        .filter(|issue| issue.code == "scientific_agent_multi_taxon_project_organism_withheld")
+        .map(|issue| {
+            format!(
+                "CLAIM WITHHELD: {}. Each row takes one NCBI taxon. Give each species to the branch or rows whose samples come from it, or, when one species is the sample source and another is only the search database, reference genome or host, record only the sample-source species. Do not repeat the combined value.",
+                issue.message
+            )
+        })
+        .collect()
+}
+
 fn record_adjudication_snapshot(
     trace: &mut ScientificAgentTrace,
     evidence: &DatasetEvidence,
@@ -12709,6 +12725,13 @@ async fn run_one_scientific_agent(
                         workspace_dir.join("adjudication_history.json"),
                         serde_json::to_string_pretty(&trace.adjudication_history)?,
                     )?;
+                    for message in withheld_claim_feedback(&compiled_now.issues) {
+                        push_harness_feedback(
+                            &mut trace.harness_feedback,
+                            &mut pending_harness_feedback,
+                            format!("turn {turn} {message}"),
+                        );
+                    }
                     finalize_readiness_task_after_edit(
                         &mut state,
                         &edit.task_id,
@@ -13185,6 +13208,23 @@ mod tests {
         assert!(!lists_multiple_taxa("Homo sapiens"));
         assert!(!lists_multiple_taxa("Escherichia coli K-12, strain MG1655"));
         assert!(!lists_multiple_taxa("not available"));
+        let issue = |code: &str| {
+            ValidationIssue {
+            level: "warning".into(),
+            code: code.into(),
+            row: 0,
+            column: "characteristics[organism]".into(),
+            message: "project organism claim 'Populus cathayana and Populus trichocarpa' lists several taxa".into(),
+        }
+        };
+        let feedback = withheld_claim_feedback(&[
+            issue("scientific_agent_multi_taxon_project_organism_withheld"),
+            issue("local_warning"),
+        ]);
+        assert_eq!(feedback.len(), 1);
+        assert!(
+            feedback[0].starts_with("CLAIM WITHHELD: project organism claim 'Populus cathayana")
+        );
     }
 
     #[test]
