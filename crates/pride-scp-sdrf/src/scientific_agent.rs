@@ -11209,6 +11209,19 @@ fn compile_workspace_with_trusted_partial_sdrf(
     })
 }
 
+/// External validator issues of the last externally validated draft.
+fn carried_external_issues(compiled: Option<&CompiledWorkspace>) -> Vec<ValidationIssue> {
+    compiled
+        .map(|c| {
+            c.issues
+                .iter()
+                .filter(|issue| issue.code.starts_with("external_validator"))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn external_validator_field(message: &str) -> Option<&'static str> {
     let value = message.to_ascii_lowercase();
     let mappings = [
@@ -12701,7 +12714,13 @@ async fn run_one_scientific_agent(
                         &edit.task_id,
                         &compiled_now.adjudications,
                     );
-                    refresh_scientific_tasks(&evidence, &mut state, &compiled_now.issues);
+                    // The compile above ran only local checks. External validator
+                    // errors from the last validated draft stay authoritative until
+                    // the next external validation, so validator tasks are not
+                    // closed as resolved by a check that cannot see them.
+                    let mut refresh_issues = compiled_now.issues.clone();
+                    refresh_issues.extend(carried_external_issues(compiled.as_ref()));
+                    refresh_scientific_tasks(&evidence, &mut state, &refresh_issues);
 
                     if let (Some(field), Some(previous)) =
                         (edited_field.as_ref(), previous_field_outcome.as_ref())
@@ -19848,6 +19867,58 @@ mod tests {
             .iter()
             .any(|task| task.id == "task:study_structure"));
         assert_eq!(state.active_task_id, "task:cleavage_agent_details");
+    }
+
+    #[test]
+    fn local_only_compile_keeps_external_validator_tasks_open() {
+        let evidence = evidence_with(Vec::new(), vec!["runA.raw"]);
+        let external = ValidationIssue {
+            level: "error".into(),
+            code: "external_validator_technical_replicate".into(),
+            row: 1,
+            column: "comment[technical replicate]".into(),
+            message: "ERROR: technical replicate requires an actual value".into(),
+        };
+        let mut state = ScientificWorkspaceState::default();
+        refresh_scientific_tasks(&evidence, &mut state, &[external.clone()]);
+        let validated = CompiledWorkspace {
+            proposal: SdrfProposal::default(),
+            headers: Vec::new(),
+            rows: Vec::new(),
+            generation_mode: String::new(),
+            issues: vec![external],
+            deterministic_repairs: Vec::new(),
+            adjudications: Vec::new(),
+            fingerprint: String::new(),
+        };
+
+        // A later local-only compile cannot see external errors; carrying the
+        // last external issues keeps the task open and active.
+        refresh_scientific_tasks(
+            &evidence,
+            &mut state,
+            &carried_external_issues(Some(&validated)),
+        );
+        let task = state
+            .tasks
+            .iter()
+            .find(|task| task.id == "task:technical_replicate")
+            .unwrap();
+        assert_ne!(task.status, "resolved");
+        assert_eq!(state.active_task_id, "task:technical_replicate");
+
+        // Without the carried issues the same refresh closes it, which is the
+        // false resolution this guards against.
+        refresh_scientific_tasks(&evidence, &mut state, &[]);
+        assert_eq!(
+            state
+                .tasks
+                .iter()
+                .find(|task| task.id == "task:technical_replicate")
+                .unwrap()
+                .status,
+            "resolved"
+        );
     }
 
     #[test]

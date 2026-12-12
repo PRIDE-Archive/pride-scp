@@ -598,13 +598,14 @@ async fn main() -> Result<()> {
             force,
         } => {
             log::info!(
-                "command=sdrf-agent snapshot={} output={} model={} turns={} actions={} validators={}",
+                "command=sdrf-agent snapshot={} output={} model={} turns={} actions={} validators={} templates={}",
                 snapshot.display(),
                 output.display(),
                 model,
                 max_agent_turns,
                 max_tool_actions,
-                max_validator_cycles
+                max_validator_cycles,
+                templates
             );
             let summary = run_scientific_sdrf_agent(SdrfScientificAgentOptions {
                 snapshot_dir: snapshot,
