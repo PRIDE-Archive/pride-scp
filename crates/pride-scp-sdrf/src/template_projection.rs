@@ -1340,6 +1340,43 @@ fn declared_fraction_count(facts: &ProjectFacts) -> Option<u32> {
     (counts.len() == 1).then(|| *counts.iter().next().unwrap())
 }
 
+/// Run-level TMT label when TMT is the only labelling chemistry that the
+/// project record or data file names give and no plex resolves the reporter
+/// channels. The rows stay one per run; `template_multiplex_label_unresolved`
+/// still reports the missing channel map.
+fn generic_tmt_label(facts: &ProjectFacts, files: &[String]) -> Option<(&'static str, String)> {
+    let text = format!(
+        "{} {} {} {} {} {}",
+        facts.quantification_methods.join(" "),
+        facts.title,
+        facts.description,
+        facts.sample_protocol,
+        facts.data_protocol,
+        files.join(" ").replace('_', " "),
+    )
+    .to_ascii_lowercase();
+    let turbo_tmt = Regex::new(r"\bturbo\s*-?\s*tmt\b").unwrap();
+    let text = turbo_tmt.replace_all(&text, " ");
+    let tmt = Regex::new(r"\btmt(?:pro)?\b|\btmt(?:pro)?\d|tandem mass tag").unwrap();
+    let other =
+        Regex::new(r"itraq|silac|dimethyl|\bicat\b|neucode|\b15n\b|metabolic(?:ally)? label")
+            .unwrap();
+    let quant_tmt = facts
+        .quantification_methods
+        .iter()
+        .any(|q| name_of(q).to_ascii_lowercase().contains("tmt"));
+    (tmt.is_match(&text) && !other.is_match(&text)).then(|| {
+        (
+            "NT=TMT;AC=PRIDE:0000314",
+            if quant_tmt {
+                "PRIDE quantification method TMT; no reporter channel map in the sources".into()
+            } else {
+                "TMT named in the project record; no reporter channel map in the sources".into()
+            },
+        )
+    })
+}
+
 /// True when no labeling reagent word occurs in the project record or the
 /// data file names. On the manually curated SDRFs of sdrf-annotated-datasets,
 /// the curated label is then label free in 0.994 of the projects (4576/4602,
@@ -1367,6 +1404,14 @@ fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
         facts.title, facts.description, facts.sample_protocol, facts.data_protocol,
     );
     let prose = crosslinker.replace_all(&prose, " ");
+    // Isotope labels of NMR experiments ("NMR spectroscopy of isotopically
+    // labeled Pγ") label a protein for NMR, not the MS samples. The
+    // Orbitrap TurboTMT option names an instrument setting ("TurboTMT was
+    // set as off"), not a reagent.
+    let nmr_sentence = Regex::new(r"(?i)[^.;]*\bnmr\b[^.;]*").unwrap();
+    let prose = nmr_sentence.replace_all(&prose, " ");
+    let turbo_tmt = Regex::new(r"(?i)\bturbo\s*-?\s*tmt\b").unwrap();
+    let prose = turbo_tmt.replace_all(&prose, " ");
     if re.is_match(&prose) || files.iter().any(|f| file_re.is_match(&f.replace('_', " "))) {
         return false;
     }
@@ -1759,6 +1804,7 @@ pub(crate) fn project_to_templates(
         ordered.insert(at, "comment[technical replicate]".into());
     }
     let label_free_by_absence = no_label_reagent(facts, &files);
+    let generic_tmt_label = generic_tmt_label(facts, &files);
     // The DDA default does not apply when detection declared the DIA template
     // (its evidence can be a project keyword that `dda_by_absence` does not
     // read).
@@ -2033,6 +2079,8 @@ pub(crate) fn project_to_templates(
                             "no labeling reagent word in the project record or data file names"
                                 .into(),
                         );
+                    } else if let Some((term, source)) = &generic_tmt_label {
+                        set(term.to_string(), source.clone());
                     }
                 }
                 "comment[label]" => {
@@ -2882,6 +2930,38 @@ mod tests {
             ..both.clone()
         };
         assert!(!no_label_reagent(&named, &files));
+        // NMR isotope labels and the TurboTMT instrument option are not MS
+        // sample labels.
+        let nmr = ProjectFacts {
+            description: "Crosslinking in conjunction with solution NMR spectroscopy of isotopically labeled Pgamma identified the region. Proteins were digested with trypsin.".into(),
+            ..Default::default()
+        };
+        assert!(no_label_reagent(&nmr, &files));
+        let turbo = ProjectFacts {
+            data_protocol: "MS2 at a resolution of 15000 with the TurboTMT was set as off.".into(),
+            ..Default::default()
+        };
+        assert!(no_label_reagent(&turbo, &files));
+        let tmt_and_turbo = ProjectFacts {
+            sample_protocol: "Peptides were TMT labeled; TurboTMT was on.".into(),
+            ..Default::default()
+        };
+        assert!(!no_label_reagent(&tmt_and_turbo, &files));
+        // A run-level TMT label needs TMT as the only labelling chemistry.
+        let tmt_only = ProjectFacts {
+            quantification_methods: vec!["TMT|PRIDE:0000314".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            generic_tmt_label(&tmt_only, &files).map(|(t, _)| t),
+            Some("NT=TMT;AC=PRIDE:0000314")
+        );
+        let tmt_silac = ProjectFacts {
+            sample_protocol: "SILAC heavy cells".into(),
+            ..tmt_only.clone()
+        };
+        assert!(generic_tmt_label(&tmt_silac, &files).is_none());
+        assert!(generic_tmt_label(&turbo, &files).is_none());
         assert!(dda_by_absence(&mods, &files).is_some());
         assert!(dda_by_absence(&mods, &["WT_DIA_1.raw".to_string()]).is_none());
         let prm = ProjectFacts {

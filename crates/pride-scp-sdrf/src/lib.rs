@@ -10846,6 +10846,16 @@ fn apply_declared_taxon_row_identity(
             .map(|v| v.trim().to_string())
             .unwrap_or_default()
     };
+    let infection_host = infection_host_taxon(&project_text, &declared_map).filter(|host| {
+        // Rows that already name a non-host declared organism (pathogen-only
+        // cultures) show that unnamed rows need not be host samples.
+        !rows.iter().any(|row| {
+            let value = cell(row, Some(org_idx));
+            !unresolved(&value)
+                && !value.eq_ignore_ascii_case(host)
+                && declared_taxon_match(&value, &declared_map).is_some()
+        })
+    });
     let mut applied: BTreeMap<String, usize> = BTreeMap::new();
     for row in rows.iter_mut() {
         if !row.get(org_idx).is_some_and(|v| unresolved(v)) {
@@ -10884,12 +10894,14 @@ fn apply_declared_taxon_row_identity(
             Some(t) => declared_taxon_match(&t, &declared_map),
             None => cell_line_declared_taxon(&file, &text_cell_lines, &declared_map)
                 .or_else(|| abbreviated_declared_taxon(&[&source, &file], &declared_map))
+                .or_else(|| standard_protein_declared_taxon(&[&source, &file], &declared_map))
                 .or_else(|| {
                     project_cell_taxon
                         .as_deref()
                         .and_then(|taxon| declared_taxon_match(taxon, &declared_map))
                 })
                 .or_else(|| host_symbiont_taxon.clone())
+                .or_else(|| infection_host.clone())
                 .or_else(|| title_taxon.clone())
                 .or_else(|| {
                     let empty = row.get(org_idx).is_some_and(|v| is_missing_cell_value(v));
@@ -10918,6 +10930,65 @@ fn apply_declared_taxon_row_identity(
         ),
     });
     issues
+}
+
+/// Vertebrate host organisms of host-pathogen studies.
+const VERTEBRATE_HOSTS: &[&str] = &[
+    "homo sapiens",
+    "mus musculus",
+    "rattus norvegicus",
+    "sus scrofa",
+    "bos taurus",
+    "gallus gallus",
+    "danio rerio",
+    "macaca mulatta",
+    "macaca fascicularis",
+    "oryctolagus cuniculus",
+    "canis lupus",
+    "ovis aries",
+    "capra hircus",
+    "equus caballus",
+    "cavia porcellus",
+    "mesocricetus auratus",
+];
+
+/// The host of an infection study: the project text describes infection,
+/// exactly one declared organism is a vertebrate host and every other declared
+/// organism is not. Rows without their own identity are host samples (the
+/// host proteome is the sample; pathogens are its infection agents).
+fn infection_host_taxon(project_text: &str, declared: &BTreeMap<String, String>) -> Option<String> {
+    let text = project_text.to_ascii_lowercase();
+    if !Regex::new(r"\binfect|\bpathogen|\bco-?infection")
+        .expect("static infection regex")
+        .is_match(&text)
+    {
+        return None;
+    }
+    let is_host = |name: &str| {
+        let n = normalize_project_organism(name.to_string()).to_ascii_lowercase();
+        VERTEBRATE_HOSTS
+            .iter()
+            .any(|h| n == *h || n.starts_with(&format!("{h} ")))
+    };
+    let hosts = declared
+        .values()
+        .filter(|name| is_host(name))
+        .collect::<Vec<_>>();
+    (hosts.len() == 1 && declared.len() >= 2).then(|| hosts[0].clone())
+}
+
+/// Bovine standard proteins named as a delimited data file token (`BSA2`,
+/// `117-pDSBE-BSA2.raw`) in a project that declares Bos taurus.
+fn standard_protein_declared_taxon(
+    names: &[&str],
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    let bsa = Regex::new(r"(?i)(?:^|[_\-.\s])bsa\d*(?:[_\-.\s]|$)").expect("static bsa regex");
+    names
+        .iter()
+        .any(|n| bsa.is_match(n))
+        .then(|| declared_taxon_match("Bos taurus", declared))
+        .flatten()
 }
 
 /// A row taxon named by identity, as a declared organism: the same name, or
@@ -23724,6 +23795,41 @@ mod v18_generalization_tests {
         );
         let (linked, _, _, _) = relation_scope_evidence(&[aside, acquisition]);
         assert!(linked.is_empty());
+    }
+
+    #[test]
+    fn infection_host_and_bsa_standard_resolve_declared_taxa() {
+        let declared = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| (n.to_ascii_lowercase(), n.to_string()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let infection = declared(&[
+            "Cryptococcus neoformans var. grubii",
+            "Klebsiella pneumoniae",
+            "Mus musculus",
+        ]);
+        assert_eq!(
+            infection_host_taxon(
+                "Proteomics of cross-kingdom macrophage infection",
+                &infection
+            ),
+            Some("Mus musculus".to_string())
+        );
+        // No infection wording, or two hosts: no host default.
+        assert!(infection_host_taxon("Proteome of three species", &infection).is_none());
+        let two_hosts = declared(&["Homo sapiens", "Mus musculus", "Aspergillus fumigatus"]);
+        assert!(infection_host_taxon("Aspergillus infection", &two_hosts).is_none());
+
+        let bovine = declared(&["Escherichia coli", "Bos taurus"]);
+        assert_eq!(
+            standard_protein_declared_taxon(&["117-pDSBE-BSA2.raw"], &bovine),
+            Some("Bos taurus".to_string())
+        );
+        // A BSA token needs Bos taurus to be declared, and a delimited token.
+        assert!(standard_protein_declared_taxon(&["BSA_1.raw"], &infection).is_none());
+        assert!(standard_protein_declared_taxon(&["mbsab_1.raw"], &bovine).is_none());
     }
 
     #[test]

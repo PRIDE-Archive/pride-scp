@@ -128,11 +128,11 @@ pub(crate) fn expand_multiplex_rows(
     facts: &ProjectFacts,
 ) -> Option<(Vec<Vec<String>>, Vec<ValidationIssue>)> {
     let text = source_text(facts);
-    let (source, labels) = channels(&text)?;
+    let data_i = headers.iter().position(|h| h == "comment[data file]")?;
+    let (source, labels) = channels(&text).or_else(|| file_name_channels(rows, data_i))?;
     let label_i = headers.iter().position(|h| h == "comment[label]")?;
     let source_i = headers.iter().position(|h| h == "source name")?;
     let assay_i = headers.iter().position(|h| h == "assay name")?;
-    let data_i = headers.iter().position(|h| h == "comment[data file]")?;
     let mut out = Vec::with_capacity(rows.len() * labels.len());
     for row in rows {
         for label in &labels {
@@ -151,9 +151,42 @@ pub(crate) fn expand_multiplex_rows(
     Some((out, issues))
 }
 
+/// Reporter channels named by the data file names when the project text names
+/// the chemistry but not the plex (`..._TMTpro16_Expression_Fx01.raw`). Every
+/// data file must name the same plex; a mix of labelled and unlabelled runs,
+/// or of two plexes, gives no channels.
+fn file_name_channels(rows: &[Vec<String>], data_i: usize) -> Option<(&'static str, Vec<String>)> {
+    let mut found = None;
+    for row in rows {
+        let name = row.get(data_i)?.replace(['_', '-', '.'], " ");
+        let here = channels(&name.to_ascii_lowercase())?;
+        match &found {
+            None => found = Some(here),
+            Some(prev) if *prev == here => {}
+            Some(_) => return None,
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_names_give_the_plex_only_when_all_runs_agree() {
+        let row = |f: &str| vec![f.to_string()];
+        let rows = vec![
+            row("20210203_CTAP_TMTpro16_Expression_Fx01.raw"),
+            row("20210203_CTAP_TMTpro16_Expression_Fx02.raw"),
+        ];
+        let (source, labels) = file_name_channels(&rows, 0).unwrap();
+        assert_eq!(source, "TMTpro16plex");
+        assert_eq!(labels.len(), 16);
+        let mixed = vec![row("a_TMTpro16_1.raw"), row("b_label_free_1.raw")];
+        assert!(file_name_channels(&mixed, 0).is_none());
+        // A bare `TMT10` token can be a sample number; it names no plex.
+        assert!(file_name_channels(&[row("WT_TMT10_1.raw")], 0).is_none());
+    }
     #[test]
     fn detects_tmt_and_expands_rows() {
         let facts = ProjectFacts {
