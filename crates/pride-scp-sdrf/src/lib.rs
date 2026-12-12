@@ -20764,6 +20764,66 @@ mod tests {
     }
 
     #[test]
+    fn focused_evidence_actions_select_typed_source_families() {
+        let mut evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![
+                EvidenceItem {
+                    id: "E0001".into(),
+                    source_kind: "typed_search_parameter_claim".into(),
+                    source_label: "parameters.txt:line=4".into(),
+                    text: "row_key=a.raw value=EptFus source_text=Fasta file".into(),
+                },
+                EvidenceItem {
+                    id: "E0002".into(),
+                    source_kind: "typed_sample_group_claim".into(),
+                    source_label: "Sample_Information.txt:line=2".into(),
+                    text: "raw_file=a.raw biological_replicate=2".into(),
+                },
+            ],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        let actions = vec![
+            EvidenceActionRequest {
+                action: "SEARCH_SEARCH_PARAMETERS".into(),
+                reason: "find database identity".into(),
+                target_fields: vec!["organism".into()],
+                queries: vec![EvidenceQuery {
+                    match_kind: "identifier".into(),
+                    value: "EptFus".into(),
+                    ..Default::default()
+                }],
+            },
+            EvidenceActionRequest {
+                action: "SEARCH_SAMPLE_INFORMATION".into(),
+                reason: "find replicate mapping".into(),
+                target_fields: vec!["biological_replicate".into()],
+                queries: vec![EvidenceQuery {
+                    match_kind: "identifier".into(),
+                    value: "a.raw".into(),
+                    ..Default::default()
+                }],
+            },
+        ];
+        let mut attempted = BTreeSet::new();
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].outcome, "matched");
+        assert_eq!(results[0].matched_evidence_refs, vec!["E0001"]);
+        assert_eq!(results[1].outcome, "matched");
+        assert_eq!(results[1].matched_evidence_refs, vec!["E0002"]);
+    }
+
+    #[test]
     fn no_match_reports_registered_sources_and_extraction_tools() {
         let path = std::env::temp_dir().join(format!(
             "pride_scp_missing_design_{}.txt",
