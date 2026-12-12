@@ -8914,6 +8914,18 @@ fn adjudicate_workspace_claim(
     {
         return adjudicate_semantic_fidelity_factor_acquisition_claim(evidence, claim);
     }
+    if claim.concept_type == "organism" && lists_multiple_taxa(&claim.value) {
+        // An organism value that names one sample-source taxon and marks the
+        // others as database, contaminant, reference or host is adjudicated
+        // as that one taxon, not rejected as prose.
+        if let Some(taxon) = sample_source_taxon(&claim.value) {
+            let narrowed = ScientificClaim {
+                value: taxon,
+                ..claim.clone()
+            };
+            return adjudicate_claim(evidence, &narrowed);
+        }
+    }
     adjudicate_claim(evidence, claim)
 }
 
@@ -8931,6 +8943,70 @@ fn adjudication_record(
         evidence_refs: claim.evidence_refs.clone(),
         adjudication: adjudicate_workspace_claim(evidence, state, claim),
     }
+}
+
+/// An organism claim scoped to the only branch of the workspace, where that
+/// branch links no RAW files, describes every row: there is no other branch
+/// and no file subset it could be limited to. Without this the claim masks
+/// the project value and is applied to no row. A project organism claim, or
+/// a branch with linked files, keeps the normal path.
+fn sole_branch_organism_as_project(
+    state: &ScientificWorkspaceState,
+) -> Option<ScientificWorkspaceState> {
+    let [branch] = state.branches.as_slice() else {
+        return None;
+    };
+    let organism = |claim: &ScientificClaim| claim.concept_type == "organism";
+    if !branch.linked_raw_files.is_empty()
+        || state
+            .claims
+            .iter()
+            .any(|claim| organism(claim) && claim.scope == "project")
+    {
+        return None;
+    }
+    let mut lifted = state.clone();
+    let mut changed = false;
+    for claim in &mut lifted.claims {
+        if organism(claim) && claim.scope == "branch" && claim.branch_id == branch.id {
+            claim.scope = "project".into();
+            claim.branch_id = "project".into();
+            changed = true;
+        }
+    }
+    changed.then_some(lifted)
+}
+
+/// The sample-source taxon of an organism value that names several taxa but
+/// marks all except one as a search database, contaminant set, reference,
+/// host or metadata-only listing, for example "Toxoplasma gondii (biological
+/// sample); Homo sapiens used only as contaminant database". `None` unless
+/// exactly one named taxon is left.
+fn sample_source_taxon(value: &str) -> Option<String> {
+    static BINOMIAL: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let binomial = BINOMIAL
+        .get_or_init(|| Regex::new(r"\b([A-Z][a-z]+ [a-z]{3,})\b").expect("static binomial regex"));
+    let non_source = Regex::new(
+        r"(?i)databas|contaminant|\bsearch|\bfasta\b|reference|\bhost\b|listed in (?:the )?metadata|spike|\bstandard\b",
+    )
+    .expect("static non-source regex");
+    let mut sources = Vec::new();
+    let mut named = 0usize;
+    for part in value
+        .replace(" and ", ";")
+        .replace(" + ", ";")
+        .replace(',', ";")
+        .split(';')
+    {
+        let Some(taxon) = binomial.captures(part).map(|c| c[1].to_string()) else {
+            continue;
+        };
+        named += 1;
+        if !non_source.is_match(part) && !sources.contains(&taxon) {
+            sources.push(taxon);
+        }
+    }
+    (named > 1 && sources.len() == 1).then(|| sources.remove(0))
 }
 
 /// True when an organism value names more than one taxon ("A, B", "A and B", "A; B").
@@ -9318,6 +9394,11 @@ fn apply_scientific_overlay(
         }
         let Some((value, refs)) = canonical_workspace_claim_value(evidence, state, claim) else {
             continue;
+        };
+        let value = if field == "organism" && lists_multiple_taxa(&value) {
+            sample_source_taxon(&value).unwrap_or(value)
+        } else {
+            value
         };
         if field == "organism" && lists_multiple_taxa(&value) {
             // A project-wide claim naming several species (e.g. a mixed-proteome
@@ -10958,7 +11039,13 @@ fn compile_workspace_with_trusted_partial_sdrf(
     apply_dynamic_semantic_bootstrap(&mut proposal, evidence, &mut issues);
     harden_factor_isolation_project_baseline(&mut proposal, state, &mut issues);
     harden_factor_acquisition_project_baseline(&mut proposal, state, &mut issues);
-    apply_scientific_overlay(&mut proposal, evidence, state, &mut issues);
+    let overlay_state = sole_branch_organism_as_project(state);
+    apply_scientific_overlay(
+        &mut proposal,
+        evidence,
+        overlay_state.as_ref().unwrap_or(state),
+        &mut issues,
+    );
     issues.extend(apply_publication_compatibility_normalization(&mut proposal));
     if let Some(issue) = sanitize_nonindividual_semantic_proposal(&mut proposal) {
         deterministic_repairs.push(issue.code.clone());
@@ -13225,6 +13312,57 @@ mod tests {
         assert!(
             feedback[0].starts_with("CLAIM WITHHELD: project organism claim 'Populus cathayana")
         );
+    }
+
+    #[test]
+    fn annotated_multi_taxon_value_resolves_to_sample_source() {
+        assert_eq!(
+            sample_source_taxon(
+                "Toxoplasma gondii (biological sample); Homo sapiens used only as contaminant database"
+            )
+            .as_deref(),
+            Some("Toxoplasma gondii")
+        );
+        assert_eq!(
+            sample_source_taxon("Mus musculus and Bos taurus (BSA spike-in standard)").as_deref(),
+            Some("Mus musculus")
+        );
+        // Both annotated as non-source, both plain, or one taxon: no value.
+        for value in [
+            "Populus trichocarpa (database search organism) and Populus cathayana (listed in metadata)",
+            "Homo sapiens and Mus musculus",
+            "Homo sapiens",
+        ] {
+            assert_eq!(sample_source_taxon(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn sole_unlinked_branch_organism_claim_applies_project_wide() {
+        let mut state = ScientificWorkspaceState::default();
+        state.branches.push(AgentBranch {
+            id: "leaf".into(),
+            ..Default::default()
+        });
+        state
+            .claims
+            .push(claim("organism", "Populus trichocarpa", "branch", "leaf"));
+        state
+            .claims
+            .push(claim("cleavage_agent", "trypsin", "branch", "leaf"));
+        let lifted = sole_branch_organism_as_project(&state).expect("lifted");
+        assert_eq!(lifted.claims[0].scope, "project");
+        assert_eq!(lifted.claims[1].scope, "branch");
+        // A branch with linked files, or a second branch, keeps branch scope.
+        let mut linked = state.clone();
+        linked.branches[0].linked_raw_files = vec!["a.raw".into()];
+        assert!(sole_branch_organism_as_project(&linked).is_none());
+        let mut two = state.clone();
+        two.branches.push(AgentBranch {
+            id: "root".into(),
+            ..Default::default()
+        });
+        assert!(sole_branch_organism_as_project(&two).is_none());
     }
 
     #[test]
