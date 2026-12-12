@@ -11258,6 +11258,84 @@ fn external_validator_issue(message: &str, row: usize) -> ValidationIssue {
     }
 }
 
+fn external_validator_unresolved_value(message: &str) -> Option<&'static str> {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("'not available'") {
+        Some("not available")
+    } else if lower.contains("'not applicable'") {
+        Some("not applicable")
+    } else {
+        None
+    }
+}
+
+fn expand_external_validator_issue(
+    candidate: &Path,
+    issue: &ValidationIssue,
+) -> Vec<ValidationIssue> {
+    if issue.row != 0 || external_validator_unresolved_value(&issue.message).is_none() {
+        return vec![issue.clone()];
+    }
+    let Some(field) = external_validator_field(&issue.message) else {
+        return vec![issue.clone()];
+    };
+    let Ok(text) = fs::read_to_string(candidate) else {
+        return vec![issue.clone()];
+    };
+    let mut lines = text.lines();
+    let Some(header_line) = lines.next() else {
+        return vec![issue.clone()];
+    };
+    let headers = header_line.split('\t').map(str::trim).collect::<Vec<_>>();
+    let target_header = field_existing_header(field).unwrap_or(field);
+    let Some(target_col) = headers.iter().position(|header| *header == target_header) else {
+        return vec![issue.clone()];
+    };
+    let data_file_col = headers
+        .iter()
+        .position(|header| *header == "comment[data file]");
+    let unresolved = external_validator_unresolved_value(&issue.message).unwrap();
+    let mut expanded = Vec::new();
+    for (index, line) in lines.enumerate() {
+        let fields = line.split('\t').map(str::trim).collect::<Vec<_>>();
+        let Some(value) = fields.get(target_col) else {
+            continue;
+        };
+        if !value.eq_ignore_ascii_case(unresolved) {
+            continue;
+        }
+        let row = index + 1;
+        let data_file = data_file_col
+            .and_then(|column| fields.get(column).copied())
+            .unwrap_or("<unknown data file>");
+        let mut enriched = issue.clone();
+        enriched.row = row;
+        enriched.message = format!(
+            "{}; row={} data_file={} current_value={}",
+            issue.message.trim(),
+            row,
+            data_file,
+            value
+        );
+        expanded.push(enriched);
+    }
+    if expanded.is_empty() {
+        vec![issue.clone()]
+    } else {
+        expanded
+    }
+}
+
+fn deduplicate_validation_issues(issues: &mut Vec<ValidationIssue>) {
+    let mut seen = BTreeSet::new();
+    issues.retain(|issue| {
+        seen.insert(format!(
+            "{}\t{}\t{}\t{}",
+            issue.level, issue.code, issue.row, issue.message
+        ))
+    });
+}
+
 fn external_validator_messages(run: &ExternalValidatorRun) -> Vec<String> {
     run.stdout
         .lines()
@@ -11380,7 +11458,10 @@ async fn run_external_validation(
             })
             .unwrap_or(0);
         for message in messages {
-            report.issues.push(external_validator_issue(&message, row));
+            let issue = external_validator_issue(&message, row);
+            report
+                .issues
+                .extend(expand_external_validator_issue(candidate, &issue));
         }
         if !run.error.is_empty() {
             report.issues.push(ValidationIssue {
@@ -11409,6 +11490,8 @@ async fn run_external_validation(
         }
         report.runs.push(run);
     }
+
+    deduplicate_validation_issues(&mut report.issues);
 
     report.passed = report
         .runs
