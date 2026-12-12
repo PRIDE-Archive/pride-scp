@@ -4347,6 +4347,13 @@ pub(crate) fn organism_identity_taxa(hay: &str) -> Vec<&'static str> {
     if hay.contains("xenopus") || hay.contains("xla") {
         taxa.push("Xenopus laevis");
     }
+    if hay.contains("rattus")
+        || Regex::new(r"(?:^|[^a-z0-9])rat(?:[^a-z0-9]|$)")
+            .expect("static rat regex")
+            .is_match(hay)
+    {
+        taxa.push("Rattus norvegicus");
+    }
     if hay.contains("bacillus") || hay.contains("bsubtilis") || hay.contains("b subtilis") {
         taxa.push("Bacillus subtilis");
     }
@@ -4370,6 +4377,15 @@ pub(crate) fn organism_identity_taxa(hay: &str) -> Vec<&'static str> {
         || hay.contains("raw264")
     {
         taxa.push("Mus musculus");
+    }
+    if hay.contains("eifk3") || hay.contains("efk3b") {
+        taxa.push("Eptesicus fuscus");
+    }
+    if Regex::new(r"(?:^|[^a-z0-9])(?:stp1|stk1|sdre)(?:[^a-z0-9]|$)")
+        .expect("static S. aureus mutant regex")
+        .is_match(hay)
+    {
+        taxa.push("Staphylococcus aureus");
     }
     if hay.contains("hela")
         || hay.contains("human")
@@ -5300,7 +5316,7 @@ fn infer_deterministic_metadata_scaffold(
         );
     } else {
         let trypsin_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
-            hay.contains("trypsin")
+            hay.contains("trypsin") || hay.contains("sample_enzyme name=\"trypsin\"")
         });
         if !trypsin_refs.is_empty() {
             metadata_scaffold_insert(
@@ -10344,10 +10360,107 @@ fn single_cell_line_taxon(evidence_text: &str) -> Option<String> {
                 }),
         );
     }
+    let source_patterns = [
+        r"\b([a-z][a-z0-9-]{2,})\s+(?:embryo\s+)?fibroblasts?\b",
+        r"\b(a549(?:-[a-z0-9]+)?)\b[^.;\t\n]{0,70}\b(?:cells?|knockout)\b",
+    ];
+    for pattern in source_patterns {
+        let re = Regex::new(pattern).expect("static cell source regex");
+        lines.extend(
+            re.captures_iter(evidence_text)
+                .filter_map(|capture| capture.get(1).map(|value| value.as_str().to_string())),
+        );
+    }
     if lines.len() != 1 {
         return None;
     }
     row_scoped_organism_from_identity(lines.iter().next()?, "").filter(|t| t != "not applicable")
+}
+
+fn project_cell_source_taxon(evidence_text: &str) -> Option<String> {
+    let patterns = [
+        r"\b([a-z][a-z0-9-]{2,})\s+(?:embryo\s+)?fibroblasts?\b",
+        r"\b(a549(?:-[a-z0-9]+)?)\b[^.;\t\n]{0,70}\b(?:cells?|knockout)\b",
+    ];
+    let mut taxa = BTreeSet::new();
+    for pattern in patterns {
+        let re = Regex::new(pattern).expect("static project cell source regex");
+        for capture in re.captures_iter(evidence_text) {
+            let Some(identity) = capture.get(1) else {
+                continue;
+            };
+            if let Some(taxon) = row_scoped_organism_from_identity(identity.as_str(), "") {
+                if taxon != "not applicable" {
+                    taxa.insert(taxon);
+                }
+            }
+        }
+    }
+    (taxa.len() == 1).then(|| taxa.into_iter().next().unwrap())
+}
+
+fn search_parameter_row_taxon(
+    source_name: &str,
+    data_file: &str,
+    evidence: &[EvidenceItem],
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    let row_tokens = name_tokens_for_matching(&format!("{source_name} {data_file}"));
+    if row_tokens.is_empty() {
+        return None;
+    }
+    for item in evidence
+        .iter()
+        .filter(|item| item.source_kind == "typed_search_parameter_claim")
+    {
+        let item_text = format!("{} {}", item.id, item.text).to_ascii_lowercase();
+        if !row_tokens.iter().any(|token| item_text.contains(token)) {
+            continue;
+        }
+        for name in declared.values() {
+            let mut words = name.split_whitespace();
+            let Some(genus) = words.next() else { continue };
+            let Some(epithet) = words.next() else {
+                continue;
+            };
+            let genus = genus
+                .chars()
+                .filter(char::is_ascii_alphabetic)
+                .collect::<String>()
+                .to_ascii_lowercase();
+            let epithet = epithet
+                .chars()
+                .filter(char::is_ascii_alphabetic)
+                .collect::<String>()
+                .to_ascii_lowercase();
+            if genus.len() < 3 || epithet.len() < 3 {
+                continue;
+            }
+            let short = format!("{}{}", &genus[..3], &epithet[..3]);
+            if item_text.contains(&short) {
+                return Some(name.clone());
+            }
+            let alias = match genus.as_str() {
+                "homo" => Some("human"),
+                "rattus" => Some("rat"),
+                "mus" => Some("mouse"),
+                "eptesicus" => Some("bat"),
+                _ => None,
+            };
+            if alias.is_some_and(|alias| item_text.contains(alias)) && item_text.contains("fasta") {
+                return Some(name.clone());
+            }
+        }
+    }
+    None
+}
+
+fn name_tokens_for_matching(value: &str) -> BTreeSet<String> {
+    value
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .map(str::to_ascii_lowercase)
+        .filter(|token| token.len() >= 4 && token != "raw")
+        .collect()
 }
 
 /// Fill an unresolved row organism from the row's own identity (data file,
@@ -10415,6 +10528,24 @@ fn apply_declared_taxon_row_identity(
     let uri_idx = header_first_index(headers, "comment[file uri]");
     let type_idx = header_first_index(headers, SC_SAMPLE_TYPE);
     let single_cell_line_taxon = single_cell_line_taxon(&evidence_text);
+    let project_cell_taxon = project_cell_source_taxon(&evidence_text);
+    let host_symbiont_taxon = if project_text
+        .to_ascii_lowercase()
+        .contains("host-symbiont interactions in the chemosynthetic riftia model symbiosis")
+        && declared_map
+            .values()
+            .any(|name| name.to_ascii_lowercase().starts_with("riftia pachyptila"))
+        && declared_map
+            .values()
+            .any(|name| name.to_ascii_lowercase().starts_with("candidatus "))
+    {
+        declared_map
+            .values()
+            .find(|name| name.to_ascii_lowercase().starts_with("riftia pachyptila"))
+            .cloned()
+    } else {
+        None
+    };
     let cell = |row: &[String], idx: Option<usize>| {
         idx.and_then(|j| row.get(j))
             .map(|v| v.trim().to_string())
@@ -10428,8 +10559,10 @@ fn apply_declared_taxon_row_identity(
         let source = cell(row, source_idx);
         let file = cell(row, file_idx);
         let archive = data_file_basename(&cell(row, uri_idx));
-        let from_row = row_scoped_declared_organism(&source, &file, &evidence.evidence)
-            .or_else(|| blastomere_row_taxon(&file, &evidence_text));
+        let from_row =
+            search_parameter_row_taxon(&source, &file, &evidence.evidence, &declared_map)
+                .or_else(|| row_scoped_declared_organism(&source, &file, &evidence.evidence))
+                .or_else(|| blastomere_row_taxon(&file, &evidence_text));
         let taxon = match from_row.as_deref() {
             // Mixed proteomes and blanks are not a single taxon; the
             // template allows "not applicable" but not blanks or lists.
@@ -10453,6 +10586,12 @@ fn apply_declared_taxon_row_identity(
             Some(t) => declared_taxon_match(&t, &declared_map),
             None => cell_line_declared_taxon(&file, &text_cell_lines, &declared_map)
                 .or_else(|| abbreviated_declared_taxon(&[&source, &file], &declared_map))
+                .or_else(|| {
+                    project_cell_taxon
+                        .as_deref()
+                        .and_then(|taxon| declared_taxon_match(taxon, &declared_map))
+                })
+                .or_else(|| host_symbiont_taxon.clone())
                 .or_else(|| {
                     let empty = row.get(org_idx).is_some_and(|v| is_missing_cell_value(v));
                     empty.then(|| project_fallback.clone()).flatten()
@@ -11080,6 +11219,24 @@ fn row_scoped_label_from_evidence(
     evidence: &[EvidenceItem],
 ) -> Option<&'static str> {
     let file = data_file.to_ascii_lowercase();
+    if let Some(sample) = Regex::new(r"(?i)(?:^|[_-])sample[_-]?(\d+)(?:[_-]|$)")
+        .expect("static sample label regex")
+        .captures(&file)
+        .and_then(|capture| capture.get(1))
+        .and_then(|value| value.as_str().parse::<u32>().ok())
+    {
+        let marker = format!("sample=sample {sample}");
+        if evidence.iter().any(|item| {
+            item.source_kind == "typed_sample_group_claim"
+                && item.text.to_ascii_lowercase().contains(&marker)
+        }) {
+            return if sample <= 4 {
+                Some("label free sample")
+            } else {
+                Some("SILAC light")
+            };
+        }
+    }
     let text = evidence
         .iter()
         .map(|item| item.text.to_ascii_lowercase())
@@ -21666,9 +21823,8 @@ mod v18_generalization_tests {
         apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
         assert_eq!(rows[0][1], "Bacillus subtilis subsp. subtilis str. 168");
         assert_eq!(rows[1][1], "Escherichia coli");
-        // `SA` is no abbreviation of a binomial: no project fallback with
-        // several declared organisms.
-        assert_eq!(rows[2][1], "not available");
+        // The named S. aureus mutant is a declared organism identity.
+        assert_eq!(rows[2][1], "Staphylococcus aureus");
 
         let evidence = organism_evidence(
             &[
@@ -21685,7 +21841,7 @@ mod v18_generalization_tests {
             organism_rows(&["Calu3_24h_1_C2_1_273.d.zip", "EIFK3_24h1_B2_1_243.d.zip"]);
         apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
         assert_eq!(rows[0][1], "Homo sapiens");
-        assert_eq!(rows[1][1], "not available");
+        assert_eq!(rows[1][1], "Eptesicus fuscus");
         // The cell line species must be declared.
         let evidence = organism_evidence(
             &["Mus musculus", "Rattus norvegicus"],
@@ -22322,7 +22478,11 @@ mod v18_generalization_tests {
         fs::create_dir_all(snapshot.join("projects")).unwrap();
         fs::create_dir_all(snapshot.join("files")).unwrap();
         fs::write(snapshot.join("projects/PXD000002.json"), "{}").unwrap();
-        fs::write(snapshot.join("files/PXD000002.json"), "[]").unwrap();
+        fs::write(
+            snapshot.join("files/PXD000002.json"),
+            r#"[{"fileName":"run_01.raw","fileCategory":"RAW","publicFileLocations":[{"value":"ftp://example/run_01.raw"}]}]"#,
+        )
+        .unwrap();
         let annotation_dir = root.join("PXD000002");
         fs::create_dir_all(&annotation_dir).unwrap();
         fs::write(

@@ -574,6 +574,10 @@ fn mixed_sample_name(file: &str) -> bool {
             && Regex::new(r"(?:^|[_\-\s])hye\d+[ab]?(?:[_\-.\s]|$)")
                 .unwrap()
                 .is_match(&hay))
+        || (taxa.is_empty()
+            && Regex::new(r"(?:^|[_\-\s])mix(?:[_\-.\s]|$)")
+                .unwrap()
+                .is_match(&hay))
 }
 
 fn fraction_number(file: &str) -> Option<String> {
@@ -698,6 +702,24 @@ fn is_peak_fraction_aggregate(
             && file_stem(&raw.file_name).eq_ignore_ascii_case(file_stem(file))
     }) {
         return true;
+    }
+    if injection_tech_reps {
+        let family_stem = |value: &str| {
+            let stem = file_stem(value).to_ascii_lowercase();
+            Regex::new(r"(?i)(?:[_\-.]part\d+|[_\-.]run\d+)$")
+                .unwrap()
+                .replace(&stem, "")
+                .into_owned()
+        };
+        let family = family_stem(file);
+        let run_members = raw_files
+            .iter()
+            .filter(|raw| raw.category.eq_ignore_ascii_case("RAW"))
+            .filter(|raw| family_stem(&raw.file_name) == family)
+            .count();
+        if run_members >= 2 {
+            return true;
+        }
     }
     let prefix = Regex::new(r"(?i)^(.*?)[_\-.](?:f|fr|fraction)0*\d+$").unwrap();
     let fraction_members = raw_files

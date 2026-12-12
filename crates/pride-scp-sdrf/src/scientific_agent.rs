@@ -8939,6 +8939,13 @@ fn lists_multiple_taxa(value: &str) -> bool {
         .replace(" and ", ",")
         .replace(';', ",")
         .replace(" + ", ",");
+    if normalized
+        .split(',')
+        .any(|part| part.to_ascii_lowercase().contains("candidatus "))
+        && normalized.matches(',').count() >= 1
+    {
+        return true;
+    }
     normalized
         .split(',')
         .filter(|part| {
