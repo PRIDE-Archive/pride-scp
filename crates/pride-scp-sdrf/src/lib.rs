@@ -13501,6 +13501,22 @@ fn evidence_project_values(evidence: &DatasetEvidence, collection: &str) -> BTre
         .collect()
 }
 
+fn project_organism_is_infectious_agent(evidence: &DatasetEvidence, value: &str) -> bool {
+    let name = value.to_ascii_lowercase();
+    if !name.contains("coronavirus") && !name.contains("virus") {
+        return false;
+    }
+    evidence.evidence.iter().any(|item| {
+        matches!(
+            item.source_kind.as_str(),
+            "pride_project" | "manuscript" | "protocol"
+        ) && {
+            let text = item.text.to_ascii_lowercase();
+            text.contains("infected") || text.contains("infection") || text.contains("infecting")
+        }
+    })
+}
+
 fn validate_draft_with_policy(
     headers: &[String],
     rows: &[Vec<String>],
@@ -14151,6 +14167,7 @@ fn validate_draft_with_policy(
                         .contains_key(&normalized.to_ascii_lowercase())
                         .then(|| item.text.trim().to_string())
                 })
+                .filter(|value| !project_organism_is_infectious_agent(evidence, value))
                 .collect::<BTreeSet<_>>()
         } else {
             evidence_project_values(evidence, collection)
