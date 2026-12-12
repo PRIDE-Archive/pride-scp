@@ -2232,7 +2232,15 @@ pub(crate) fn project_to_templates(
         let q = name_of(q).to_ascii_lowercase();
         q.contains("tmt") || q.contains("itraq") || q.contains("silac") || q.contains("metabolic")
     });
-    if multiplexed && !multiplex_expanded {
+    let labels_resolved = ordered
+        .iter()
+        .position(|column| column == "comment[label]")
+        .is_some_and(|label_idx| {
+            out_rows
+                .iter()
+                .all(|row| row.get(label_idx).is_some_and(|value| !is_missing(value)))
+        });
+    if multiplexed && !multiplex_expanded && !labels_resolved {
         issues.push(ValidationIssue {
             level: "error".into(),
             code: "template_multiplex_label_unresolved".into(),

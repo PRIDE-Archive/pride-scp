@@ -2520,13 +2520,15 @@ fn annotation_structured_text_paths(root: &Path, accession: &str) -> Result<Vec<
                 "evidence",
                 "summary",
                 "annotation",
+                "overview",
+                "search",
             ]
             .iter()
             .any(|term| name.contains(term));
             if hinted
                 && matches!(
                     extension.to_ascii_lowercase().as_str(),
-                    "txt" | "tsv" | "csv"
+                    "txt" | "tsv" | "csv" | "xml"
                 )
             {
                 out.push(path);
@@ -4318,6 +4320,28 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
         || hay.contains("armadillo")
     {
         return Some("not applicable".into());
+    }
+    // Named commercial standards can provide row-level organism evidence when
+    // the project declares the corresponding source organisms. Require the
+    // standard/calibration vocabulary to avoid treating ordinary protein names
+    // such as ADH as a specimen identity.
+    if hay.contains("bdp") || hay.contains("protein standard") || hay.contains("calibration") {
+        if hay.contains("histone") {
+            return Some("not applicable".into());
+        }
+        if hay.contains("adh") {
+            return Some("Saccharomyces cerevisiae".into());
+        }
+        if hay.contains("bsa")
+            || hay.contains("casein")
+            || hay.contains("lactoglobulin")
+            || hay.contains("lactalbumin")
+        {
+            return Some("Bos taurus".into());
+        }
+        if hay.contains("myoglobin") || hay.contains("cytochrome") {
+            return Some("Equus caballus".into());
+        }
     }
     // First named taxon. Template mode treats names of two taxa as mixed
     // samples (`template_projection::mixed_sample_name`).
@@ -10379,7 +10403,7 @@ fn single_cell_line_taxon(evidence_text: &str) -> Option<String> {
 
 fn project_cell_source_taxon(evidence_text: &str) -> Option<String> {
     let patterns = [
-        r"\b([a-z][a-z0-9-]{2,})\s+(?:embryo\s+)?fibroblasts?\b",
+        r"\b(rat|rattus(?:\s+norvegicus)?)\s+(?:embryo\s+)?fibroblasts?\b",
         r"\b(a549(?:-[a-z0-9]+)?)\b[^.;\t\n]{0,70}\b(?:cells?|knockout)\b",
     ];
     let mut taxa = BTreeSet::new();
@@ -10517,6 +10541,22 @@ fn apply_declared_taxon_row_identity(
         .join("\n");
     let text_cell_lines = crate::template_cell_lines::text_cell_lines(&project_text);
     let project_fallback = single_declared_specific_organism(&evidence.evidence).map(|(n, _)| n);
+    let title_taxon = evidence
+        .evidence
+        .iter()
+        .find(|item| item.source_kind == "pride_project" && item.source_label == "project:title")
+        .and_then(|item| {
+            let title = item.text.to_ascii_lowercase();
+            declared_map.values().find_map(|name| {
+                let normalized = normalize_project_organism(name.clone()).to_ascii_lowercase();
+                let words = normalized.split_whitespace().collect::<Vec<_>>();
+                let full_name =
+                    words.len() >= 2 && title.contains(&format!("{} {}", words[0], words[1]));
+                let staph_alias = normalized.starts_with("staphylococcus aureus")
+                    && (title.contains("staphylococcus aureus") || title.contains("s. aureus"));
+                (full_name || staph_alias).then(|| name.clone())
+            })
+        });
     let source_idx = header_first_index(headers, "source name");
     let evidence_text = evidence
         .evidence
@@ -10597,6 +10637,7 @@ fn apply_declared_taxon_row_identity(
                         .and_then(|taxon| declared_taxon_match(taxon, &declared_map))
                 })
                 .or_else(|| host_symbiont_taxon.clone())
+                .or_else(|| title_taxon.clone())
                 .or_else(|| {
                     let empty = row.get(org_idx).is_some_and(|v| is_missing_cell_value(v));
                     empty.then(|| project_fallback.clone()).flatten()
@@ -11230,10 +11271,13 @@ fn row_scoped_label_from_evidence(
         .and_then(|capture| capture.get(1))
         .and_then(|value| value.as_str().parse::<u32>().ok())
     {
-        let marker = format!("sample=sample {sample}");
         if evidence.iter().any(|item| {
             item.source_kind == "typed_sample_group_claim"
-                && item.text.to_ascii_lowercase().contains(&marker)
+                && Regex::new(&format!(
+                    r"(?i)(?:raw_file|sample|source_text)\s*=?\s*sample\s*[-_ ]?{sample}(?:\b|\s)"
+                ))
+                .expect("static typed sample claim matcher")
+                .is_match(&item.text)
         }) {
             return if sample <= 4 {
                 Some("label free sample")
@@ -21858,6 +21902,41 @@ mod v18_generalization_tests {
         let (headers, mut rows) = organism_rows(&["Calu3_1.raw"]);
         apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
         assert_eq!(rows[0][1], "not available");
+    }
+
+    #[test]
+    fn row_identity_uses_typed_search_parameter_claim() {
+        let mut evidence = organism_evidence(
+            &[
+                "Eptesicus fuscus",
+                "Severe acute respiratory syndrome coronavirus 2",
+                "Homo sapiens (human)",
+            ],
+            &[],
+        );
+        evidence.evidence.push(EvidenceItem {
+            id: "E1".into(),
+            source_kind: "typed_search_parameter_claim".into(),
+            source_label: "search_Search_EIFK3__2_0__parameters.txt:line=34".into(),
+            text: "row_key=search_Search_EIFK3__2_0__parameters kind=FastaDatabase value=C:\\Bat\\GCF_000308155.1_EptFus1.0_protein.FASTA source_text=Fasta file C:\\Bat\\GCF_000308155.1_EptFus1.0_protein.FASTA".into(),
+        });
+        let declared = declared_specific_organisms(&evidence.evidence)
+            .into_iter()
+            .map(|(key, (name, _))| (key, name))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            search_parameter_row_taxon(
+                "run_0013",
+                "EIFK3_24h1_B2_1_243.d.zip",
+                &evidence.evidence,
+                &declared,
+            )
+            .as_deref(),
+            Some("Eptesicus fuscus")
+        );
+        let (headers, mut rows) = organism_rows(&["EIFK3_24h1_B2_1_243.d.zip"]);
+        apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][1], "Eptesicus fuscus");
     }
 
     #[test]
