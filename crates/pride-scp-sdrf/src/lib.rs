@@ -6305,6 +6305,31 @@ fn evidence_item_matches_action(item: &EvidenceItem, action: &str) -> bool {
                 || label.ends_with(".txt")
                 || label.ends_with(".json")
         }
+        "SEARCH_SEARCH_PARAMETERS" => {
+            kind.contains("typed_search_parameter")
+                || label.contains("parameter")
+                || label.contains("search")
+                || label.contains("pepxml")
+                || label.contains("evidence")
+        }
+        "SEARCH_SAMPLE_INFORMATION" => {
+            kind.contains("typed_sample_")
+                || label.contains("sample")
+                || label.contains("information")
+                || label.contains("experiment")
+        }
+        "SEARCH_RAW_HEADERS" => {
+            kind.contains("raw_header")
+                || label.contains("raw_header")
+                || label.contains("mzml")
+                || label.contains("instrument")
+        }
+        "SEARCH_ARCHIVE_LISTINGS" => {
+            kind.contains("archive")
+                || label.contains("archive")
+                || label.contains("member")
+                || label.contains("listing")
+        }
         "SEARCH_REPOSITORY_METADATA" => kind.contains("pride") || kind.contains("repository"),
         "SEARCH_EXACT_RAW_NAME" | "EXPAND_EVIDENCE_CONTEXT" | "COMPARE_CONFLICTING_EVIDENCE" => {
             true
@@ -6355,6 +6380,21 @@ fn source_file_is_relevant_to_action(path: &Path, action: &str) -> bool {
                 || name.ends_with(".json")
                 || name.ends_with(".xlsx")
                 || name.ends_with(".txt")
+        }
+        "SEARCH_SEARCH_PARAMETERS" => {
+            name.contains("parameter")
+                || name.contains("search")
+                || name.contains("pepxml")
+                || name.contains("evidence")
+        }
+        "SEARCH_SAMPLE_INFORMATION" => {
+            name.contains("sample") || name.contains("information") || name.contains("experiment")
+        }
+        "SEARCH_RAW_HEADERS" => {
+            name.contains("raw_header") || name.contains("mzml") || name.contains("instrument")
+        }
+        "SEARCH_ARCHIVE_LISTINGS" => {
+            name.contains("archive") || name.contains("member") || name.contains("listing")
         }
         "SEARCH_REPOSITORY_METADATA" => true,
         "SEARCH_EXACT_RAW_NAME" | "EXPAND_EVIDENCE_CONTEXT" | "COMPARE_CONFLICTING_EVIDENCE" => {
