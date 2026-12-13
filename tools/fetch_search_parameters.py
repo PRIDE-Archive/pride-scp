@@ -809,9 +809,10 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 # (PXD061710: one DIAParameters.txt per run in 350 GB ZIPs)
                 # is read only up to --max-members; files of the members not
                 # read get no value (fail closed).
-                if len(members) > args.max_members:
-                    manifest.append({"url": url, "member": "", "file": "", "status": f"truncated:{len(members)}>{args.max_members}"})
-                    members = members[: args.max_members]
+                max_members = getattr(args, "max_members", 100)
+                if len(members) > max_members:
+                    manifest.append({"url": url, "member": "", "file": "", "status": f"truncated:{len(members)}>{max_members}"})
+                    members = members[:max_members]
                 for index, (mname, method, csize, offset) in enumerate(members):
                     local = src_dir / (
                         f"search_{depositor.safe_name(Path(name).stem)[:60]}__{zips}_{index}__"
