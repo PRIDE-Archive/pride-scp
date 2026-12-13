@@ -9464,6 +9464,74 @@ fn explicit_single_biological_source_refs(evidence: &DatasetEvidence) -> Vec<Str
         .collect()
 }
 
+fn apply_evidence_backed_technical_replicate(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(technical_idx) = header_first_index(headers, "comment[technical replicate]") else {
+        return Vec::new();
+    };
+    let Some(file_idx) = header_first_index(headers, "comment[data file]") else {
+        return Vec::new();
+    };
+    let text = evidence
+        .evidence
+        .iter()
+        .map(|item| item.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let explicit_triplicate = text.contains("analyzed in triplicate")
+        || text.contains("analysed in triplicate")
+        || text.contains("technical triplicates")
+        || text.contains("technical replicates");
+    if !explicit_triplicate {
+        return Vec::new();
+    }
+    let mut applied = 0usize;
+    let mut ordinal_applied = 0usize;
+    let suffix = Regex::new(r"(?i)(?:^|[_-])([abc])\.(?:raw|mzml|mzxml)$")
+        .expect("static technical replicate suffix regex");
+    let stemmed = Regex::new(r"(?i)(?:^|[_-])rep\d+[_-]\d{2}\.(?:raw|mzml|mzxml)$")
+        .expect("static technical replicate run regex");
+    for row in rows.iter_mut() {
+        if !is_missing_cell_value(&row[technical_idx]) {
+            continue;
+        }
+        let file = row[file_idx].trim();
+        if let Some(caps) = suffix.captures(file) {
+            let value = match caps[1].to_ascii_lowercase().as_str() {
+                "a" => "1",
+                "b" => "2",
+                "c" => "3",
+                _ => continue,
+            };
+            row[technical_idx] = value.into();
+            applied += 1;
+            ordinal_applied += 1;
+        } else if stemmed.is_match(file) {
+            // The protocol establishes triplicate acquisition, while the
+            // deposited RepN token identifies the biological sample. The
+            // trailing two-digit token is an acquisition/file index, not a
+            // technical-replicate ordinal. Each deposited run is therefore
+            // technical replicate 1.
+            row[technical_idx] = "1".into();
+            applied += 1;
+        }
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "technical_replicate_from_triplicate_protocol".into(),
+        row: 0,
+        column: "comment[technical replicate]".into(),
+        message: format!(
+            "{applied} row(s) took technical replicate from explicit triplicate protocol evidence ({ordinal_applied} ordinal filename groups)"
+        ),
+    }]
+}
 /// Late row passes that need final rows: commercial digest/standard control
 /// rows get non-cell identifiers, then single-source biological replicates.
 fn apply_evidence_backed_biological_replicate(
@@ -9486,6 +9554,9 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
+    issues.extend(apply_evidence_backed_technical_replicate(
+        headers, rows, evidence,
+    ));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
     ));
