@@ -83,12 +83,22 @@ def archive_records(files_json: Path) -> list[tuple[str, str]]:
     data = json.loads(files_json.read_text())
     items = data if isinstance(data, list) else data.get("files") or data.get("_embedded", {}).get("files", [])
     out = []
+    # Peak list archives (`andromeda_*.rar` of MaxQuant .apl files) hold no
+    # acquisitions when the project has RAW files; RAR headers are spread
+    # through the archive, so listing a multi-GB one takes many range reads.
+    has_raw = any(
+        str((i.get("fileCategory") or {}).get("value", "")).upper() == "RAW"
+        and not str(i.get("fileName", "")).lower().endswith((".rar", ".7z", ".zip"))
+        for i in items
+    )
     for item in items:
         name = str(item.get("fileName", ""))
         if not name.lower().endswith((".rar", ".7z")):
             continue
         category = str((item.get("fileCategory") or {}).get("value", "")).upper()
         if category in {"SEARCH", "RESULT", "FASTA", "SPECTRUM_LIBRARY"}:
+            continue
+        if category == "PEAK" and has_raw:
             continue
         urls = [loc.get("value", "") for loc in item.get("publicFileLocations", [])]
         url = next((u for u in urls if u.startswith(("ftp://", "http://", "https://"))), "")
