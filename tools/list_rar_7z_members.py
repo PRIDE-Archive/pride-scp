@@ -131,11 +131,25 @@ def main() -> int:
     args = parser.parse_args()
 
     rows: list[dict[str, str]] = []
+    # A host that refuses every range read (persistent HTTP 503 for files the
+    # HTTP mirror does not serve yet) would cost the full retry backoff for
+    # each of hundreds of archives. After this many consecutive archives that
+    # fail on the HTTP status, the rest of the project is skipped.
+    unavailable_limit = 3
+    unavailable = 0
     for archive, url in archive_records(args.files_json):
         if args.archive and archive not in args.archive:
             continue
+        if unavailable >= unavailable_limit:
+            print(
+                f"{args.accession}\t{archive}\tskipped\tstatus=false\tunits=0\trequests=0\thost unavailable for {unavailable} consecutive archives",
+                file=sys.stderr,
+                flush=True,
+            )
+            continue
         handle = HttpRangeFile(url, remote_size(url))
         names, status, note = member_names(archive, handle)
+        unavailable = unavailable + 1 if status == "false" and "HTTP Error 5" in note else 0
         units = acquisition_units(names)
         method = "rar_headers" if archive.lower().endswith(".rar") else "7z_header"
         print(
