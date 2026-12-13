@@ -72,7 +72,8 @@ def fetch_http(url: str, start: int, length: int, timeout: float, retries: int) 
         except Exception as exc:  # transient network failure
             err = exc
             if attempt + 1 < retries:
-                time.sleep(min(2 ** attempt, 8))
+                # PRIDE FTP answers 503 for minutes under load: back off longer.
+                time.sleep(min(5 * 2 ** attempt, 60))
     raise RuntimeError(f"range read failed {url} @{start}: {err}")
 
 
@@ -114,7 +115,7 @@ def fetch_ftp(url: str, start: int, length: int, timeout: float, retries: int) -
     raise RuntimeError(f"FTP REST read failed {url} @{start}: {err}")
 
 
-def fetch(url: str, start: int, length: int, timeout: float = 30, retries: int = 3) -> bytes:
+def fetch(url: str, start: int, length: int, timeout: float = 30, retries: int = 5) -> bytes:
     if length <= 0:
         return b""
     if url.startswith("ftp://"):
@@ -139,7 +140,7 @@ def remote_size(url: str, declared_size: int | None = None, timeout: float = 30)
         return int(resp.headers["Content-Length"])
 
 
-def central_directory(url: str, size: int, timeout: float = 30, retries: int = 3) -> tuple[bytes, int] | None:
+def central_directory(url: str, size: int, timeout: float = 30, retries: int = 5) -> tuple[bytes, int] | None:
     """Central directory bytes and the entry count from the end records."""
     tail = fetch(url, max(0, size - 65536 - 22), min(size, 65536 + 22), timeout, retries)
     i = tail.rfind(b"PK\x05\x06")
@@ -158,7 +159,7 @@ def central_directory(url: str, size: int, timeout: float = 30, retries: int = 3
     return fetch(url, cd_off, cd_size, timeout, retries), count
 
 
-def central_directory_names(url: str, size: int, timeout: float = 30, retries: int = 3) -> list[str] | None:
+def central_directory_names(url: str, size: int, timeout: float = 30, retries: int = 5) -> list[str] | None:
     found = central_directory(url, size, timeout, retries)
     if found is None:
         return None
@@ -282,7 +283,7 @@ def main() -> int:
     parser.add_argument("--archive", action="append", default=[], help="limit to these archive names")
     parser.add_argument("--progress", action="store_true")
     parser.add_argument("--timeout", type=float, default=30.0, help="connect/read timeout per request")
-    parser.add_argument("--retries", type=int, default=3)
+    parser.add_argument("--retries", type=int, default=5)
     parser.add_argument("--whole-download-limit", type=int, default=64 << 20,
                         help="maximum archive size eligible for a whole download")
     args = parser.parse_args()
