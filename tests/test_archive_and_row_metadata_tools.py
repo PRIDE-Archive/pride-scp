@@ -584,6 +584,36 @@ class SearchParametersTest(unittest.TestCase):
             rows = list(csv.DictReader((root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv").read_text().splitlines(), delimiter="\t"))
         self.assertFalse([r for r in rows if r["field"] == "organism"])
 
+    def test_parameters_pair_with_their_own_summary_in_one_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text(json.dumps([{"fileName": n} for n in ("H_01.raw", "A_01.raw", "A_02.raw")]))
+            (root / "projects").mkdir()
+            (root / "projects" / "PXD000001.json").write_text(json.dumps({"organisms": [
+                {"name": "Homo sapiens (human)", "accession": "NEWT:9606"},
+                {"name": "Arabidopsis thaliana (mouse-ear cress)", "accession": "NEWT:3702"},
+            ]}))
+            src = root / "PXD000001" / "sources"
+            src.mkdir(parents=True)
+            params = lambda fasta: f"Parameter\tValue\nFasta file\tF:\\Proteomes\\{fasta}\n"
+            summary = lambda stems: "Raw file\tExperiment\n" + "".join(f"{s}\tE\n" for s in stems)
+            (src / "s_0_H_parameters.txt").write_text(params("UP000005640_9606-Homo sapiens.fasta"))
+            (src / "s_1_H_summary.txt").write_text(summary(["H_01"]))
+            (src / "s_2_A_parameters.txt").write_text(params("UP000006548_3702-Arabidopsis thaliana.fasta"))
+            (src / "s_3_A_summary.txt").write_text(summary(["A_01", "A_02"]))
+            (src / "search_manifest.tsv").write_text(
+                "url\tmember\tfile\tstatus\n"
+                "u\tResults/H_parameters.txt\ts_0_H_parameters.txt\tok\n"
+                "u\tResults/H_summary.txt\ts_1_H_summary.txt\tok\n"
+                "u\tResults/A_parameters.txt\ts_2_A_parameters.txt\tok\n"
+                "u\tResults/A_summary.txt\ts_3_A_summary.txt\tok\n"
+            )
+            SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            rows = list(csv.DictReader((root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv").read_text().splitlines(), delimiter="\t"))
+        organism = {r["data_file"]: r["value"] for r in rows if r["field"] == "organism"}
+        self.assertEqual(organism, {"H_01.raw": "Homo sapiens", "A_01.raw": "Arabidopsis thaliana", "A_02.raw": "Arabidopsis thaliana"})
+
     def test_unsearched_run_takes_uniform_file_family_organism(self):
         human = [f"{i}_1" for i in range(1, 11)]
         mouse = [f"T{i:02d}_1" for i in range(1, 11)]
@@ -829,8 +859,14 @@ class SearchParametersTest(unittest.TestCase):
         self.assertEqual(SEARCH.parse_mzid(head), ("NT=Trypsin;AC=MS:1001251", ["run_01", "run_02"]))
         no_enzyme = head.replace('accession="MS:1001313" name="Trypsin/P"', 'accession="MS:1001091" name="NoEnzyme"')
         self.assertEqual(SEARCH.parse_mzid(no_enzyme)[0], SEARCH.UNSPECIFIC)
-        # An enzyme without a PSI-MS term: no value, but the spectra stay.
-        self.assertEqual(SEARCH.parse_mzid(head.replace("<cvParam", "<userParam")), (None, ["run_01", "run_02"]))
+        # An enzyme without a PSI-MS term or a known name: no value, but the spectra stay.
+        unknown = head.replace('<cvParam cvRef="PSI-MS" accession="MS:1001313" name="Trypsin/P"/>', '<userParam name="MyProtease"/>')
+        self.assertEqual(SEARCH.parse_mzid(unknown), (None, ["run_01", "run_02"]))
+        # Mascot: the name as a user parameter only.
+        mascot = head.replace('<cvParam cvRef="PSI-MS" accession="MS:1001313" name="Trypsin/P"/>', '<userParam name="Enzyme" value="Trypsin"/>')
+        self.assertEqual(SEARCH.parse_mzid(mascot), ("NT=Trypsin;AC=MS:1001251", ["run_01", "run_02"]))
+        bare = head.replace('<cvParam cvRef="PSI-MS" accession="MS:1001313" name="Trypsin/P"/>', '<userParam name="LysC"/>')
+        self.assertEqual(SEARCH.parse_mzid(bare)[0], "NT=Lys-C;AC=MS:1001309")
         # Namespace prefixes on the protocol tags.
         prefixed = head.replace("<", "<mzid:").replace("<mzid:/", "</mzid:")
         self.assertEqual(SEARCH.parse_mzid(prefixed)[0], "NT=Trypsin;AC=MS:1001251")
@@ -923,8 +959,8 @@ class SearchParametersTest(unittest.TestCase):
 <parameterGroups><parameterGroup></parameterGroup></parameterGroups></MaxQuantParams>"""
         sources = {
             "search_a.mzid": mzid.format("a"),
-            # b: the enzyme has no PSI-MS term.
-            "search_b.mzid": mzid.format("b").replace("<cvParam", "<userParam"),
+            # b: the enzyme has no PSI-MS term and no known name.
+            "search_b.mzid": mzid.format("b").replace('<cvParam accession="MS:1001251" name="Trypsin"/>', '<userParam name="MyProtease"/>'),
             # c: mqpar.xml has no enzyme, the mzIdentML file has trypsin.
             "search_c.mzid": mzid.format("c"),
             "search_mqpar.xml": mqpar,

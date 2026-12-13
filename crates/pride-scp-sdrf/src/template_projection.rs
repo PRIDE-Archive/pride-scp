@@ -1470,6 +1470,20 @@ fn protocol_enzyme(facts: &ProjectFacts) -> Option<(&'static str, String)> {
     if !named_enzymes(&own).is_empty() {
         return one_enzyme(&own).map(|t| (t, "the protocol text names one enzyme".to_string()));
     }
+    // Older submissions keep the methods in the project description and
+    // leave the protocols "Not available" ("Enzyme: trypain, [RK]|{P}").
+    // Only trypsin is read there. On the manually curated SDRFs of
+    // sdrf-annotated-datasets, projects whose protocols name no enzyme and
+    // whose description names trypsin alone: the curated cleavage agent is
+    // trypsin in 19 of the 20 projects with a curated enzyme (even
+    // accessions, the other is unspecific cleavage) and 25 of 25 (odd).
+    // Other single enzymes in descriptions match less often (0/3).
+    if named_enzymes(&facts.description).as_slice() == [TRYPSIN] {
+        return Some((
+            TRYPSIN,
+            "the project description names trypsin and the protocols name no enzyme".to_string(),
+        ));
+    }
     // "BAT samples were processed as in the project with the ID PXD051640":
     // the referenced project's protocols. On the manually curated SDRFs of
     // sdrf-annotated-datasets, projects whose protocols name no enzyme and
@@ -1484,8 +1498,15 @@ fn protocol_enzyme(facts: &ProjectFacts) -> Option<(&'static str, String)> {
     })
 }
 
+const TRYPSIN: &str = "NT=Trypsin;AC=MS:1001251";
+
 const ENZYMES: &[(&str, &str)] = &[
-    (r"\btrypsin\b|\btryptic\b", "NT=Trypsin;AC=MS:1001251"),
+    // `[RK]|{P}` is the X!Tandem/GPM cleavage rule of trypsin (after R or K,
+    // not before P).
+    (
+        r"\btrypsin\b|\btryptic\b|\[(?:rk|kr)\]\|\{p\}",
+        TRYPSIN,
+    ),
     (
         r"\blys[- ]?c\b|lysyl endopeptidase",
         "NT=Lys-C;AC=MS:1001309",
@@ -3019,6 +3040,29 @@ mod tests {
             ..Default::default()
         };
         assert!(protocol_enzyme(&own_two).is_none());
+        // Protocols "Not available": trypsin from the project description,
+        // also as the X!Tandem cleavage rule next to a misspelled name.
+        let described = ProjectFacts {
+            sample_protocol: "Not available".into(),
+            data_protocol: "Not available".into(),
+            description: "Search parameters: Enzyme: trypain, [RK]|{P}; allowed missed cleavage: 2.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            protocol_enzyme(&described).map(|e| e.0),
+            Some("NT=Trypsin;AC=MS:1001251")
+        );
+        // Another enzyme in the description gives no value.
+        let described_lysc = ProjectFacts {
+            description: "Proteins were digested with Lys-C.".into(),
+            ..Default::default()
+        };
+        assert!(protocol_enzyme(&described_lysc).is_none());
+        let described_two = ProjectFacts {
+            description: "Digestion with trypsin and chymotrypsin.".into(),
+            ..Default::default()
+        };
+        assert!(protocol_enzyme(&described_two).is_none());
         // Fractionation words about the LC columns of each run.
         let lc = ProjectFacts {
             sample_protocol: "Peptides were fractionated using a C18 PepMap pre-column hyphenated to an analytical column.".into(),

@@ -470,8 +470,11 @@ def parse_mzid(text: str) -> tuple[str | None, list[str]]:
     from the first part of an mzIdentML file.
 
     The enzyme is the PSI-MS term of ``EnzymeName``. ``semiSpecific`` does not
-    change the term. Two or more enzymes follow ``enzyme_value``. An enzyme
-    without a PSI-MS term gives no value (the spectra files are still
+    change the term. Mascot writes the name as a user parameter only
+    (``<userParam name="Enzyme" value="Trypsin"/>``); a user parameter name
+    (or the value of a parameter named ``Enzyme``) in the MaxQuant enzyme
+    table gives that term. Two or more enzymes follow ``enzyme_value``. An
+    enzyme without a known term gives no value (the spectra files are still
     returned, so that the project-wide value does not fill them).
     """
     end = re.search(r"</(?:\w+:)?AnalysisProtocolCollection>", text)
@@ -484,6 +487,18 @@ def parse_mzid(text: str) -> tuple[str | None, list[str]]:
         ]
         names = [(a.group(1), n.group(1)) for a, n in params if a and n]
         term = sample_enzyme(f"NT={names[0][1]};AC={names[0][0]}") if names else None
+        if term is None:
+            name_block = re.search(r"(?s)<(?:\w+:)?EnzymeName\b.*?</(?:\w+:)?EnzymeName>", enzyme)
+            users = []
+            for tag in re.findall(r"<(?:\w+:)?userParam\b[^>]*>", name_block.group(0) if name_block else ""):
+                name = re.search(r'name="([^"]+)"', tag)
+                value = re.search(r'value="([^"]*)"', tag)
+                if name and name.group(1).strip().lower() == "enzyme":
+                    users.append(value.group(1) if value else "")
+                elif name:
+                    users.append(name.group(1))
+            if len(users) == 1 and users[0].strip().lower() in MQ_ENZYMES:
+                term = MQ_ENZYMES[users[0].strip().lower()]
         if term not in terms:
             terms.append(term)
     if re.search(r"<(?:\w+:)?NoEnzyme\b", protocol) or re.search(r'accession="MS:1001091"', protocol) or re.search(r'(?i)name="(?:no[ _-]?enzyme|nonspecific|non[ _-]?specific|unspecific)"', protocol):
@@ -869,10 +884,13 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
     organism_by_file: dict[str, dict[str, str]] = {}
     organisms = declared_organisms(project_path or files_path.parent / "projects" / f"{accession}.json")
     manifest_urls = {}
+    manifest_members = {}
     manifest_path = acc_dir / "sources" / "search_manifest.tsv"
     if manifest_path.exists():
         with manifest_path.open(newline="", encoding="utf-8") as handle:
-            manifest_urls = {r.get("file", ""): r.get("url", "") for r in csv.DictReader(handle, delimiter="\t")}
+            manifest_rows = list(csv.DictReader(handle, delimiter="\t"))
+        manifest_urls = {r.get("file", ""): r.get("url", "") for r in manifest_rows}
+        manifest_members = {r.get("file", ""): r.get("member", "") or "" for r in manifest_rows}
 
     def add_enzymes(kind: int, per_file: dict[str, str | None], source: str) -> None:
         all_enzymes.update(per_file.values())
@@ -952,7 +970,22 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
             summaries = [p for p in sources if p.name.lower().endswith("summary.txt") and manifest_urls.get(p.name, "") == url]
             if len(matches) != 1 or not summaries:
                 continue
-            reader = csv.DictReader(summaries[0].open(encoding="utf-8", errors="replace"), delimiter="\t")
+            # One archive can hold several searches (`ACE_0154_parameters.txt`
+            # with `ACE_0154_summary.txt`, `ACE_0172_parameters.txt` with
+            # `ACE_0172_summary.txt`). The summary of a parameters file is the
+            # member with the same path up to `summary.txt`; an archive with
+            # one parameters file and one summary pairs them.
+            member = manifest_members.get(parameter.name, "")
+            twin = re.sub(r"(?i)parameters\.txt$", "summary.txt", member) if member else ""
+            paired = [p for p in summaries if twin and manifest_members.get(p.name, "") == twin]
+            parameters_here = [
+                p for p in sources if p.name.lower().endswith("parameters.txt") and manifest_urls.get(p.name, "") == url
+            ]
+            if not paired and len(summaries) == 1 and len(parameters_here) == 1:
+                paired = summaries
+            if len(paired) != 1:
+                continue
+            reader = csv.DictReader(paired[0].open(encoding="utf-8", errors="replace"), delimiter="\t")
             stems = [(row.get("Raw file") or "").strip().lower() for row in reader]
             for stem in stems:
                 data_files = by_stem.get(stem, [])
