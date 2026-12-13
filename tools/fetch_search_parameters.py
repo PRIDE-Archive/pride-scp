@@ -72,6 +72,9 @@ UNIMOD_JSON = Path(__file__).resolve().parents[1] / "crates/pride-scp-sdrf/templ
 PARAM_FILE = re.compile(
     r"(?i)(?:^|/)([^/]*(?:mqpar[^/]*\.xml|summary\.txt|experimentalDesign(?:Template)?\.txt|parameters(?:\.txt)?|\.pdStudy))$"
 )
+SEARCH_BINARY_FILE = re.compile(r"(?i)\.(?:msf|pdresult|sne)$")
+SEARCH_BINARY_HEAD = 16 << 20
+SEARCH_BINARY_RETRY_HEAD = 64 << 20
 # mzIdentML: the search protocol (enzymes) and the input spectra files are in
 # the first part of the file. Only this part is read.
 MZID_FILE = re.compile(r"(?i)(?:^|/)[^/]*\.mzid(?:\.gz)?$")
@@ -548,6 +551,56 @@ def parse_pepxml(text: str) -> dict[str, str | None]:
     return out
 
 
+def _binary_text(data: bytes) -> str:
+    """Printable text from binary search files, including UTF-16 Spectronaut."""
+    parts = [data.decode("utf-8", errors="ignore"), data.decode("utf-16le", errors="ignore")]
+    return "\n".join(parts)
+
+
+def parse_pd_binary(data: bytes) -> str | None:
+    """Extract only an explicit Proteome Discoverer enzyme parameter.
+
+    The `.msf`/`.pdResult` SQLite files also contain an Enzymes table listing
+    every supported enzyme. That table is deliberately ignored. Only a
+    processing-node parameter value is accepted.
+    """
+    text = _binary_text(data)
+    candidates = []
+    names = r"Trypsin/P|Trypsin|Lys-C/P|Lys-C|LysC/P|LysC|Chymotrypsin|Glu-C|GluC|Asp-N|AspN|Arg-C|ArgC|Lys-N|LysN|PepsinA"
+    for match in re.finditer(r"(?is)Enzyme\s+Name(.{0,240})", text):
+        found = re.search(rf"(?i)(?:^|[^A-Za-z])({names})\s*\((?:Full|Partial|Specific)", match.group(1))
+        if found:
+            candidates.append(found.group(1))
+    for match in re.finditer(r"(?is)Enzyme\s*:\s*([A-Za-z][A-Za-z0-9+/ -]*?)\s*\[(?:Full|Partial|Specific)\]", text):
+        candidates.append(match.group(1).strip())
+    terms = []
+    for name in candidates:
+        if name.strip().lower() == "trypsin/p":
+            terms.append("NT=Trypsin/P;AC=MS:1001313")
+        else:
+            terms.append(enzyme_value([name], ""))
+    terms = [term for term in terms if term]
+    return terms[0] if len(set(terms)) == 1 else None
+
+
+def parse_sne_binary(data: bytes) -> str | None:
+    """Extract the explicit Spectronaut VALUES enzyme, not CHOICES."""
+    text = _binary_text(data)
+    values = re.findall(r"(?is)VALUES\s*\{\s*([^{}]+?)\s*\}", text)
+    terms = [enzyme_value([value.strip()], "") for value in values]
+    terms = [term for term in terms if term]
+    return terms[0] if len(set(terms)) == 1 else None
+
+
+def parse_binary_search(data: bytes, name: str) -> str | None:
+    lower = name.lower()
+    if lower.endswith(".sne"):
+        return parse_sne_binary(data)
+    if lower.endswith((".msf", ".pdresult")):
+        return parse_pd_binary(data)
+    return None
+
+
 # Proteome Discoverer cleavage specificity -> MaxQuant-style enzyme mode.
 PD_SPECIFICITY = {
     "specificatbothends": "specific",
@@ -807,7 +860,17 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
             url = file_url(item)
             if not url:
                 continue
-            if MZID_FILE.search(name) and mzids < args.max_mzid:
+            if SEARCH_BINARY_FILE.search(name):
+                local = src_dir / f"search_{depositor.safe_name(name)}"
+                body, status = depositor.download_range(url, SEARCH_BINARY_HEAD)
+                if body is not None and parse_binary_search(body, name) is None:
+                    retry, retry_status = depositor.download_range(url, SEARCH_BINARY_RETRY_HEAD)
+                    if retry is not None:
+                        body, status = retry, retry_status
+                if body is not None:
+                    local.write_bytes(body)
+                manifest.append({"url": url, "member": "", "file": local.name if body is not None else "", "status": status})
+            elif MZID_FILE.search(name) and mzids < args.max_mzid:
                 mzids += 1
                 local = src_dir / f"search_{depositor.safe_name(re.sub(r'(?i)\.gz$', '', name))}"
                 try:
@@ -906,7 +969,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
     unfractionated: dict[str, dict[str, str]] = {}
     all_sets: set[str | None] = set()
     # Cleavage agents per source kind (0: mqpar.xml, 1: summary.txt, 2: mzIdentML).
-    enzymes_by_kind: list[dict[str, dict[str, str]]] = [{}, {}, {}]
+    enzymes_by_kind: list[dict[str, dict[str, str]]] = [{}, {}, {}, {}]
     all_enzymes: set[str | None] = set()
     # Data files that a search file names, with or without a readable enzyme.
     searched: set[str] = set()
@@ -951,6 +1014,10 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
             continue
         if lower.endswith(".pdstudy"):
             add_enzymes(2, parse_pdstudy(text), path.name)
+            continue
+        if lower.endswith((".msf", ".pdresult", ".sne")):
+            value = parse_binary_search(path.read_bytes(), path.name)
+            add_enzymes(3, {"": value}, path.name)
             continue
         if lower.endswith(".xml"):
             kind, per_file = 0, parse_mqpar(text, unimod)
@@ -1155,7 +1222,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
     # files, even accessions) and 0.976 (8197, odd). Per source, even/odd:
     # mqpar.xml 0.98/0.92, summary.txt 0.97/1.0, mzIdentML 0.88/0.97, one
     # value for the project 0.97/1.0.
-    enzymes = {**enzymes_by_kind[2], **enzymes_by_kind[1], **enzymes_by_kind[0]}
+    enzymes = {**enzymes_by_kind[3], **enzymes_by_kind[2], **enzymes_by_kind[1], **enzymes_by_kind[0]}
     named_enzymes = {value for value in all_enzymes if value}
     if len(named_enzymes) == 1:
         only = next(iter(named_enzymes))

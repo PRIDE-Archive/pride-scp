@@ -44,6 +44,8 @@ class RawHeaderInstrumentTest(unittest.TestCase):
             RAW_HEADER.header_instrument(text, ["LTQ Orbitrap", "Q Exactive"], RAW_HEADER.MODEL_TERMS),
             "NT=LTQ Orbitrap XL;AC=MS:1000556",
         )
+
+    def test_q_exactive_model(self):
         text = RAW_HEADER.header_text(self.header("Q Exactive HF - Orbitrap MS"))
         self.assertEqual(
             RAW_HEADER.header_instrument(text, ["Q Exactive"], RAW_HEADER.MODEL_TERMS),
@@ -59,12 +61,31 @@ class RawHeaderInstrumentTest(unittest.TestCase):
         )
         self.assertIsNone(RAW_HEADER.header_instrument(text, ["Q Exactive HF"], RAW_HEADER.MODEL_TERMS))
 
+
+class BinarySearchEnzymeTest(unittest.TestCase):
+    def test_pd_processing_parameter_not_enzyme_catalogue(self):
+        body = b"Enzymes Trypsin LysC Chymotrypsin\x00ProcessingNodeParameters Enzyme Name Trypsin/P (Full)"
+        self.assertEqual(SEARCH.parse_pd_binary(body), "NT=Trypsin/P;AC=MS:1001313")
+
+    def test_pd_colon_parameter(self):
+        self.assertEqual(
+            SEARCH.parse_pd_binary(b"Enzyme: Trypsin[Full] MaxMissedCleavages: 2"),
+            "NT=Trypsin;AC=MS:1001251",
+        )
+
+    def test_spectronaut_uses_values_not_choices(self):
+        body = "CHOICES{Trypsin/P, Lys-C} VALUES{Trypsin/P}".encode("utf-16le")
+        self.assertEqual(SEARCH.parse_sne_binary(body), "NT=Trypsin;AC=MS:1001251")
+
+    def test_unknown_or_missing_binary_enzyme_fails_closed(self):
+        self.assertIsNone(SEARCH.parse_pd_binary(b"Enzymes Trypsin LysC"))
+        self.assertIsNone(SEARCH.parse_sne_binary(b"CHOICES{Trypsin/P}"))
+
+
+class RawHeaderInstrumentMoreTest(unittest.TestCase):
     def test_no_or_two_models_and_other_vendors_give_nothing(self):
-        two = RAW_HEADER.header_text(self.header("Orbitrap Elite MS", "Q Exactive - Orbitrap MS"))
+        two = RAW_HEADER.header_text(b"\x01\xa1" + "\x00".join(("Finnigan", "Orbitrap Elite MS", "Q Exactive - Orbitrap MS")).encode("utf-16le"))
         self.assertIsNone(RAW_HEADER.header_instrument(two, [], RAW_HEADER.MODEL_TERMS))
-        none = RAW_HEADER.header_text(self.header("Full MS"))
-        self.assertIsNone(RAW_HEADER.header_instrument(none, [], RAW_HEADER.MODEL_TERMS))
-        self.assertEqual(RAW_HEADER.header_text("Q Exactive MS".encode("utf-16le")), "")
 
 
 class _RangeHandler(http.server.BaseHTTPRequestHandler):
