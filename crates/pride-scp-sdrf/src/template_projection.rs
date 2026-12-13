@@ -1340,6 +1340,82 @@ fn declared_fraction_count(facts: &ProjectFacts) -> Option<u32> {
     (counts.len() == 1).then(|| *counts.iter().next().unwrap())
 }
 
+/// Count of injection-scope technical replicates explicitly declared in the
+/// sample or data protocol. This deliberately ignores biological counts, and
+/// returns no value when distinct technical-replicate mentions conflict.
+fn declared_technical_replicate_count(facts: &ProjectFacts) -> Option<u32> {
+    let text = format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
+    let number = Regex::new(
+        r"\b(two|three|four|2|3|4)\s+technical\s+(?:replicates?|duplicates?|triplicates?|quadruplicates?)\b|\btechnical\s+(duplicates?|triplicates?|quadruplicates?)\b",
+    )
+    .unwrap();
+    let counts: BTreeSet<u32> = number
+        .captures_iter(&text)
+        .filter_map(|c| {
+            c.get(1)
+                .or_else(|| c.get(2))
+                .and_then(|m| match m.as_str() {
+                    "two" | "duplicates" | "duplicate" => Some(2),
+                    "three" | "triplicates" | "triplicate" => Some(3),
+                    "four" | "quadruplicates" | "quadruplicate" => Some(4),
+                    n => n.parse().ok(),
+                })
+        })
+        .collect();
+    (counts.len() == 1).then(|| *counts.iter().next().unwrap())
+}
+
+/// Infer technical replicate numbers from exactly one bounded `nK` injection
+/// token per file. On the curated sdrf-annotated-datasets corpus, nK tokens
+/// without a technical replicate statement are biological sample numbers (10
+/// projects, 7 disagree), so this rule requires the declared count to equal
+/// every group's complete size.
+fn injection_index_replicates(files: &[String], declared: Option<u32>) -> HashMap<String, String> {
+    let Some(expected) = declared else {
+        return HashMap::new();
+    };
+    if expected < 2 {
+        return HashMap::new();
+    }
+    let token = Regex::new(r"(?i)(?:^|[_\-. ])n0*(\d{1,2})(?:[_\-. ]|$)").unwrap();
+    let counter = Regex::new(r"_\d+$").unwrap();
+    let mut groups: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
+    for file in files {
+        let stem = file_stem(file);
+        let matches: Vec<_> = token.captures_iter(stem).collect();
+        if matches.len() != 1 {
+            return HashMap::new();
+        }
+        let caps = &matches[0];
+        let Ok(n) = caps[1].parse::<u32>() else {
+            return HashMap::new();
+        };
+        if n == 0 || n > expected {
+            return HashMap::new();
+        }
+        let start = caps.get(0).unwrap().start();
+        let end = caps.get(1).unwrap().end();
+        let after = counter.replace(&stem[end..], "");
+        let key = format!("{}|{}", &stem[..start], after).to_ascii_lowercase();
+        groups.entry(key).or_default().push((file.clone(), n));
+    }
+    if groups.len() < 2
+        || groups.values().any(|members| {
+            let numbers: BTreeSet<u32> = members.iter().map(|(_, n)| *n).collect();
+            members.len() != expected as usize
+                || numbers.len() != expected as usize
+                || !numbers.iter().copied().eq(1..=expected)
+        })
+    {
+        return HashMap::new();
+    }
+    groups
+        .values()
+        .flatten()
+        .map(|(file, n)| (file.clone(), n.to_string()))
+        .collect()
+}
+
 /// Run-level TMT label when TMT is the only labelling chemistry that the
 /// project record or data file names give and no plex resolves the reporter
 /// channels. The rows stay one per run; `template_multiplex_label_unresolved`
@@ -1503,10 +1579,7 @@ const TRYPSIN: &str = "NT=Trypsin;AC=MS:1001251";
 const ENZYMES: &[(&str, &str)] = &[
     // `[RK]|{P}` is the X!Tandem/GPM cleavage rule of trypsin (after R or K,
     // not before P).
-    (
-        r"\btrypsin\b|\btryptic\b|\[(?:rk|kr)\]\|\{p\}",
-        TRYPSIN,
-    ),
+    (r"\btrypsin\b|\btryptic\b|\[(?:rk|kr)\]\|\{p\}", TRYPSIN),
     (
         r"\blys[- ]?c\b|lysyl endopeptidase",
         "NT=Lys-C;AC=MS:1001309",
@@ -1816,24 +1889,9 @@ pub(crate) fn project_to_templates(
     let run_reps = run_token_replicates(&unique_files, tech_reps);
     let repeat_reps = paired_repeat_replicates(&unique_files, tech_reps);
     let sample_reps = sample_suffix_replicates(&unique_files, tech_reps);
+    let declared_tech_reps = tech_reps.then(|| declared_technical_replicate_count(facts));
+    let injection_reps = injection_index_replicates(&unique_files, declared_tech_reps.flatten());
     let repeat_token_present = unique_files.iter().any(|f| has_bounded_repeat_token(f));
-    let covered_tech_files: BTreeSet<&String> = run_reps
-        .keys()
-        .chain(repeat_reps.keys())
-        .chain(sample_reps.keys())
-        .collect();
-    if !unique_files.is_empty()
-        && (!tech_reps || covered_tech_files.len() == unique_files.len())
-        && !ordered
-            .iter()
-            .any(|name| name == "comment[technical replicate]")
-    {
-        let at = ordered
-            .iter()
-            .position(|name| name == "comment[sdrf version]")
-            .unwrap_or(ordered.len());
-        ordered.insert(at, "comment[technical replicate]".into());
-    }
     let label_free_by_absence = no_label_reagent(facts, &files);
     let generic_tmt_label = generic_tmt_label(facts, &files);
     // The DDA default does not apply when detection declared the DIA template
@@ -1874,6 +1932,35 @@ pub(crate) fn project_to_templates(
             (v.data_file.to_ascii_lowercase(), v.field.clone()),
             (v.value.trim().to_string(), v.source.clone()),
         );
+    }
+    let table_tech_files: BTreeSet<String> = unique_files
+        .iter()
+        .filter(|file| {
+            table
+                .get(&(file.to_ascii_lowercase(), "technical_replicate".into()))
+                .is_some_and(|(value, _)| value.parse::<u32>().is_ok_and(|n| n > 0))
+        })
+        .cloned()
+        .collect();
+    let covered_tech_files: BTreeSet<String> = run_reps
+        .keys()
+        .chain(repeat_reps.keys())
+        .chain(sample_reps.keys())
+        .chain(injection_reps.keys())
+        .cloned()
+        .chain(table_tech_files)
+        .collect();
+    if !unique_files.is_empty()
+        && (!tech_reps || covered_tech_files.len() == unique_files.len())
+        && !ordered
+            .iter()
+            .any(|name| name == "comment[technical replicate]")
+    {
+        let at = ordered
+            .iter()
+            .position(|name| name == "comment[sdrf version]")
+            .unwrap_or(ordered.len());
+        ordered.insert(at, "comment[technical replicate]".into());
     }
     let table_value = |file: &str, field: &str| {
         table
@@ -2194,6 +2281,11 @@ pub(crate) fn project_to_templates(
                         set(
                             n.clone(),
                             "file name run token of a replicate run group with injection-scope technical replicates in the protocol".into(),
+                        );
+                    } else if let Some(n) = injection_reps.get(&data_file) {
+                        set(
+                            n.clone(),
+                            "file name nK injection token with the declared technical replicate count".into(),
                         );
                     } else if let Some(n) = repeat_reps.get(&data_file) {
                         set(
@@ -3045,7 +3137,8 @@ mod tests {
         let described = ProjectFacts {
             sample_protocol: "Not available".into(),
             data_protocol: "Not available".into(),
-            description: "Search parameters: Enzyme: trypain, [RK]|{P}; allowed missed cleavage: 2.".into(),
+            description:
+                "Search parameters: Enzyme: trypain, [RK]|{P}; allowed missed cleavage: 2.".into(),
             ..Default::default()
         };
         assert_eq!(
@@ -3489,6 +3582,52 @@ mod tests {
             "Protein concentration was measured in triplicate using a BCA assay.",
             ""
         )));
+    }
+
+    #[test]
+    fn declared_technical_replicate_count_is_unambiguous() {
+        assert_eq!(
+            declared_technical_replicate_count(&protocol_facts(
+                "Each sample was analyzed in three technical triplicates.",
+                ""
+            )),
+            Some(3)
+        );
+        assert_eq!(
+            declared_technical_replicate_count(&protocol_facts(
+                "Biological triplicate with two technical replicates each.",
+                ""
+            )),
+            Some(2)
+        );
+        assert_eq!(
+            declared_technical_replicate_count(&protocol_facts(
+                "Two technical replicates were acquired. Three technical replicates were analyzed.",
+                ""
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn injection_index_replicates_requires_complete_declared_groups() {
+        let files: Vec<String> = [
+            "20170915_AlCH_32B_1_n1_5995.raw",
+            "20170915_AlCH_32B_1_n2_5996.raw",
+            "20170915_AlCH_32B_1_n3_5997.raw",
+            "20170915_AlCH_32B_2_n1_6001.raw",
+            "20170915_AlCH_32B_2_n2_6002.raw",
+            "20170915_AlCH_32B_2_n3_6003.raw",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        assert_eq!(injection_index_replicates(&files, Some(3)).len(), 6);
+        assert!(injection_index_replicates(&files, Some(2)).is_empty());
+        assert!(injection_index_replicates(&files[..5], Some(3)).is_empty());
+        let mut missing = files.clone();
+        missing.push("without_index.raw".into());
+        assert!(injection_index_replicates(&missing, Some(3)).is_empty());
     }
 
     /// The technical replicate cells, or `None` when the column has no value
