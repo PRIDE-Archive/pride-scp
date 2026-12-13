@@ -891,9 +891,23 @@ fn numbered_series_with_declared_count(
                 && first <= 1
                 && repeats_ok
         });
+        // Exactly the declared number of runs with contiguous numbers that
+        // start later (`Z20200930-03` .. `-30` for 28 declared fractions):
+        // the fraction is the position in the series.
+        let declared_shifted = declared_count.is_some_and(|expected| {
+            expected >= 5
+                && repeats == 0
+                && first > 1
+                && members.len() == expected as usize
+                && (last - first + 1) as usize == members.len()
+        });
         if members.len() >= 5 && (contiguous || declared_complete) && !counted.is_match(&series) {
             for (file, n) in members {
                 out.insert(file, (series.clone(), n));
+            }
+        } else if members.len() >= 5 && declared_shifted && !counted.is_match(&series) {
+            for (file, n) in members {
+                out.insert(file, (series.clone(), n - first + 1));
             }
         }
     }
@@ -1331,6 +1345,21 @@ fn mentions_fractionation(facts: &ProjectFacts) -> bool {
 fn declared_fraction_count(facts: &ProjectFacts) -> Option<u32> {
     let text = format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
     let number = Regex::new(r"\b(\d{1,3})\s+(?:resulting\s+)?fractions?\b").unwrap();
+    // Collected fractions pooled into the analysed ones: "50 fractions were
+    // collected ... combining early and late fractions into 28 samples" is
+    // 28 runs, not 50.
+    let pooled = Regex::new(
+        r"\b(?:combin|pool|concatenat)\w*[^.;]{0,80}?\binto\s+(\d{1,3})\s+(?:samples|fractions|pools)\b",
+    )
+    .unwrap();
+    let pooled_counts: BTreeSet<u32> = pooled
+        .captures_iter(&text)
+        .filter_map(|c| c[1].parse::<u32>().ok())
+        .filter(|n| (5..=1000).contains(n))
+        .collect();
+    if pooled_counts.len() == 1 {
+        return pooled_counts.iter().next().copied();
+    }
     let counts: BTreeSet<u32> = number
         .find_iter(&text)
         .filter_map(|m| number.captures(m.as_str()))
@@ -1942,6 +1971,25 @@ pub(crate) fn project_to_templates(
         })
         .cloned()
         .collect();
+    // Every run is a different fraction of one fraction series (one series
+    // name, no fraction number repeats): no run is a repeated injection, so
+    // each is technical replicate 1 even when the protocol names technical
+    // replicates (PXD029318: TMT samples, 28 pooled fractions, 28 runs). Two
+    // or more series (`rep1_F01`, `rep2_F01`) can be injection replicates.
+    let single_injection_fractions: BTreeSet<String> = {
+        let mut seen: BTreeSet<(String, u32)> = BTreeSet::new();
+        let all = unique_files.iter().all(|f| {
+            series
+                .get(f)
+                .is_some_and(|(name, n)| seen.insert((name.clone(), *n)))
+        });
+        let names: BTreeSet<&String> = seen.iter().map(|(name, _)| name).collect();
+        if all && names.len() == 1 && unique_files.len() >= 5 {
+            unique_files.iter().cloned().collect()
+        } else {
+            BTreeSet::new()
+        }
+    };
     let covered_tech_files: BTreeSet<String> = run_reps
         .keys()
         .chain(repeat_reps.keys())
@@ -1949,6 +1997,7 @@ pub(crate) fn project_to_templates(
         .chain(injection_reps.keys())
         .cloned()
         .chain(table_tech_files)
+        .chain(single_injection_fractions.iter().cloned())
         .collect();
     if !unique_files.is_empty()
         && (!tech_reps || covered_tech_files.len() == unique_files.len())
@@ -2316,6 +2365,11 @@ pub(crate) fn project_to_templates(
                                 "human-hair calibration standard file suffix".into(),
                             );
                         }
+                    } else if single_injection_fractions.contains(&data_file) {
+                        set(
+                            "1".into(),
+                            "each run is a different fraction of the fraction series (no repeated injection)".into(),
+                        );
                     } else if !tech_reps {
                         // Each run is the only injection of its sample. When the
                         // protocol names repeated injections without a file
@@ -2919,6 +2973,20 @@ mod tests {
         assert!(fraction_series(&incomplete, true).is_empty());
         let series = fraction_series_with_declared_count(&incomplete, true, Some(20));
         assert_eq!(series["phospho_exp5_7.raw"].1, 7);
+        // Exactly the declared count of contiguous runs that start at 3: the
+        // fraction is the position (PXD029318). Another count, a gap, or one
+        // run more gives no shifted series.
+        let shifted: Vec<String> = (3..=30).map(|n| format!("Z20200930-{n:02}.raw")).collect();
+        let series = fraction_series_with_declared_count(&shifted, true, Some(28));
+        assert_eq!(series["Z20200930-03.raw"].1, 1);
+        assert_eq!(series["Z20200930-30.raw"].1, 28);
+        assert!(fraction_series_with_declared_count(&shifted, true, Some(27)).is_empty());
+        assert!(fraction_series_with_declared_count(&shifted[1..], true, Some(28)).is_empty());
+        let pooled = ProjectFacts {
+            sample_protocol: "50 peptide-containing fractions were collected, evaporated and resuspended in 0.1 % formic acid combining early and late chromatographic fractions into 28 samples.".into(),
+            ..Default::default()
+        };
+        assert_eq!(declared_fraction_count(&pooled), Some(28));
         let wells: Vec<String> = (1..=8)
             .map(|n| format!("C57_Heart_Mito_A{n:02}.raw"))
             .collect();
@@ -3663,6 +3731,22 @@ mod tests {
             .iter()
             .position(|h| h == "comment[technical replicate]")?;
         Some(projected.iter().map(|r| r[col].clone()).collect())
+    }
+
+    #[test]
+    fn distinct_fraction_runs_are_single_injections_despite_technical_replicates() {
+        let protocol = "Three biological replicates with each two technical replicates for each group were used. 50 fractions were collected, combining early and late chromatographic fractions into 28 samples.";
+        let files: Vec<String> = (3..=30).map(|n| format!("Z20200930-{n:02}.raw")).collect();
+        let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+        let column = technical_replicate_column(protocol, &refs).expect("technical replicate column");
+        assert!(column.iter().all(|v| v == "1"));
+        // Two series of the same fractions can be repeated injections: no column.
+        let two: Vec<String> = (1..=6)
+            .flat_map(|n| [format!("rep1_F{n:02}.raw"), format!("rep2_F{n:02}.raw")])
+            .collect();
+        let refs: Vec<&str> = two.iter().map(String::as_str).collect();
+        let column = technical_replicate_column("Samples were fractionated into 6 fractions and run as two technical replicates.", &refs);
+        assert!(column.map_or(true, |c| !c.iter().all(|v| v == "1")));
     }
 
     fn fraction_column(sample_protocol: &str, files: &[&str]) -> Vec<String> {
