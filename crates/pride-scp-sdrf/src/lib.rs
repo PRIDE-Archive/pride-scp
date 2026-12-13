@@ -11693,41 +11693,63 @@ fn row_scoped_acquisition_from_evidence(
     let protocol_has_dia_pasef = normalized_text.contains("dia-pasef")
         && (normalized_text.contains("py diaid") || normalized_text.contains("pydiaid"));
     let protocol_has_dda_pasef = normalized_text.contains("dda-pasef");
-    let protocol_has_mixed_modes = normalized_text.contains("data-independent")
-        && normalized_text.contains("data-dependent")
-        && normalized_text.contains("experiment 5");
-    let project_srm_context = evidence.iter().any(|item| {
-        item.source_kind == "pride_project"
-            && item.source_label.contains("instruments")
-            && item.text.to_ascii_lowercase().contains("tsq quantum")
-    }) && evidence.iter().any(|item| {
+    // Acquisition modes stated per sentence of the protocols. PASEF is a
+    // Bruker timsTOF scan mode, so a sentence that pairs data-independent
+    // acquisition with PASEF speaks for the Bruker files only. On the
+    // curated SDRFs of sdrf-annotated-datasets (even/odd accessions):
+    // Bruker files of projects with a DIA-PASEF sentence and no DDA-PASEF
+    // sentence are DIA (or diaPASEF) in 4418/4484 (47 accessions) and
+    // 5838/5983 (56).
+    // Thermo `.raw` files of projects whose only DIA sentences name PASEF
+    // and that state data-dependent acquisition elsewhere are DDA in 39/39
+    // (2 accessions, even; none odd). Files with a whole `SW` token in
+    // projects of PRIDE experiment type SWATH MS are DIA in 1110/1110 (15)
+    // and 1398/1398 (13).
+    let sentences = protocol_text
+        .split(|c| matches!(c, '.' | ';' | '\n'))
+        .collect::<Vec<_>>();
+    // `parallel accumulation serial fragmentation` spells PASEF out.
+    let pasef = |s: &str| s.contains("pasef") || s.contains("parallel accumulation");
+    let dia_pasef = sentences.iter().any(|s| {
+        s.contains("dia-pasef")
+            || s.contains("diapasef")
+            || (s.contains("independent") && pasef(s))
+    });
+    let dda_pasef = sentences.iter().any(|s| {
+        s.contains("dda-pasef")
+            || s.contains("ddapasef")
+            || (s.contains("dependent") && pasef(s) && !s.contains("independent"))
+    });
+    let dda_without_pasef = sentences.iter().any(|s| {
+        (s.contains("data-dependent") || s.contains("data dependent")) && !pasef(s)
+    });
+    let dia_without_pasef = sentences.iter().any(|s| {
+        (s.contains("independent")
+            || s.contains("swath")
+            || Regex::new(r"\bdia\b").expect("static DIA word regex").is_match(s))
+            && !pasef(s)
+    });
+    let bruker_file = file.ends_with(".d") || file.ends_with(".d.zip") || file.ends_with(".tdf");
+    if dia_pasef && !dda_pasef && bruker_file {
+        return Some("data-independent acquisition");
+    }
+    if dia_pasef && dda_without_pasef && !dia_without_pasef && file.ends_with(".raw") {
+        return Some("data-dependent acquisition");
+    }
+    let swath_project = evidence.iter().any(|item| {
         item.source_kind == "pride_project"
             && item.source_label.contains("experimentTypes")
             && item.text.to_ascii_lowercase().contains("swath")
     });
-    if protocol_has_dda_pasef && file.contains("ddapasef") {
-        return Some("data-dependent acquisition");
-    }
-    if protocol_has_dia_pasef && file.contains("pydiaid") {
-        return Some("data-independent acquisition");
-    }
-    if protocol_has_mixed_modes && file.contains("tims") && file.ends_with(".d.zip") {
-        return Some("data-independent acquisition");
-    }
-    if protocol_has_mixed_modes
-        && !file.contains("tims")
-        && (file.ends_with(".raw") || file.ends_with(".raw.scan"))
+    let stem = Regex::new(r"(?:\.wiff2?|\.scan|\.raw|\.mzml)+$")
+        .expect("static data file suffix regex")
+        .replace(&file, "");
+    if swath_project
+        && Regex::new(r"(?:^|[_-])sw(?:[_.-]|$)")
+            .expect("static SW token regex")
+            .is_match(&stem)
     {
-        return Some("data-dependent acquisition");
-    }
-    if project_srm_context && file.contains("_sw") {
         return Some("data-independent acquisition");
-    }
-    if project_srm_context
-        && (file.ends_with(".wiff") || file.ends_with(".wiff.scan"))
-        && !file.contains("_sw")
-    {
-        return Some("selected reaction monitoring");
     }
     let supports_dda = text.contains("data-dependent acquisition")
         || text.contains("data dependent acquisition")
@@ -22798,6 +22820,45 @@ mod v18_generalization_tests {
         // a: one model in both sources, the PSI-MS term is kept. b: two models.
         assert_eq!(got, vec![("a.raw", "NT=Orbitrap Elite;AC=MS:1001910")]);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn protocol_sentences_scope_acquisition_by_vendor_and_swath_token() {
+        let protocol = |text: &str| {
+            vec![item(
+                "E0001",
+                "pride_project",
+                "project:sampleProcessingProtocol",
+                text,
+            )]
+        };
+        let mixed = protocol(
+            "In experiments 1-4 the Orbitrap was operated in data-dependent mode. In experiment 5, the mass spec was operated in data-independent acquisition parallel accumulation serial fragmentation mode.",
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("tims_run1.d.zip", &mixed),
+            Some("data-independent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("orbi_run1.raw", &mixed),
+            Some("data-dependent acquisition")
+        );
+        let mut swath = protocol("Samples were measured on a TripleTOF 5600.");
+        swath.push(item(
+            "E0002",
+            "pride_project",
+            "project:experimentTypes[0].name",
+            "SWATH MS",
+        ));
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("L130417_020_SW.wiff.scan", &swath),
+            Some("data-independent acquisition")
+        );
+        // `sw` inside a word is no token, and no other mode is invented.
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("L120327_015_swissprot.wiff", &swath),
+            None
+        );
     }
 
     #[test]
