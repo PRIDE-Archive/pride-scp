@@ -1012,6 +1012,34 @@ HUMAN_GENES = [f"GENE{i}" for i in range(60)]
 MOUSE_GENES = [f"Gene{i}" for i in range(60)]
 
 
+class SpectronautExperimentTest(unittest.TestCase):
+    @staticmethod
+    def head(fasta: list[str]) -> bytes:
+        def prefixed(s: str) -> bytes:
+            raw = s.encode("utf-16le")
+            return len(raw).to_bytes(4, "little") + raw
+        runs = b"L\x00\x00\x00" + b"".join(prefixed(s) for s in ["workspace", "PFA_SC_01_s1-f1_1_1.d", "PFA_SC_02_s1-f2_1_2.d"])
+        log = gzip.compress("Initializing Pipeline...".encode("utf-16le"))
+        db = gzip.compress(b"\x00\x01".join(s.encode("utf-16le") for s in fasta))
+        return runs + b"\x00" * 16 + log + db
+
+    def test_runs_and_declared_database_organism(self):
+        head = self.head(["contaminants.fasta", "uniprot_sprot_2024-01-01_HUMAN.fasta", "Homo sapiens", "Accession"])
+        rows, status = DEPOSITOR.sne_species_rows(head, ["Homo sapiens", "Mus musculus"])
+        self.assertEqual(status, "ok")
+        self.assertEqual([r["data file"] for r in rows], ["PFA_SC_01_s1-f1_1_1.d", "PFA_SC_02_s1-f2_1_2.d"])
+        self.assertEqual({r["organism"] for r in rows}, {"Homo sapiens"})
+        self.assertEqual(rows[0]["search database"], "uniprot_sprot_2024-01-01_HUMAN.fasta")
+
+    def test_two_declared_organisms_or_unnamed_database_give_no_rows(self):
+        both = self.head(["human.fasta", "Homo sapiens", "mouse.fasta", "Mus musculus"])
+        self.assertEqual(DEPOSITOR.sne_species_rows(both, ["Homo sapiens", "Mus musculus"])[0], [])
+        unnamed = self.head(["custom_db.fasta", "Accession", "Database"])
+        self.assertEqual(DEPOSITOR.sne_species_rows(unnamed, ["Homo sapiens"])[0], [])
+        undeclared = self.head(["human.fasta", "Homo sapiens"])
+        self.assertEqual(DEPOSITOR.sne_species_rows(undeclared, ["Mus musculus"])[0], [])
+
+
 class SearchResultSpeciesTest(unittest.TestCase):
     def test_gene_symbol_species_needs_human_and_one_rodent(self):
         both = ["Homo sapiens", "Mus musculus"]

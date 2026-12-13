@@ -48,6 +48,7 @@ import time
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -165,6 +166,109 @@ def download_head(url: str, max_bytes: int, timeout: float = 120) -> tuple[bytes
         return None, f"error:{type(err).__name__}:{err}"
     end = body.rfind(b"\n")
     return (body[: end + 1], f"head:{end + 1}") if end > 0 else (None, "head:no_line")
+
+
+def download_range(url: str, max_bytes: int, timeout: float = 120, retries: int = 3) -> tuple[bytes | None, str]:
+    """The first ``max_bytes`` of ``url`` (binary)."""
+    status = ""
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Range": f"bytes=0-{max_bytes - 1}"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read(max_bytes), "ok"
+        except Exception as err:  # network errors are recorded, not fatal
+            status = f"error:{type(err).__name__}:{err}"
+            time.sleep(5 * (attempt + 1))
+    return None, status
+
+
+# Spectronaut experiment files (`.sne`) start with the run list (length
+# prefixed UTF-16 strings) and then gzip members; one of the first members
+# names each search FASTA with its organism. The head is read with a range
+# request; the rest (quantities, tens of GB) is not downloaded.
+SNE_HEAD_BYTES = 8 << 20
+SNE_FASTA = re.compile(r"(?i)\.(?:fasta|fas|fa|bgsfasta)$")
+BINOMIAL = re.compile(r"^[A-Z][a-z]+ [a-z]+$")
+CONTAMINANT_FASTA = re.compile(r"(?i)contaminant|\bcrap\b|\bcRAP\b")
+
+
+def spectronaut_experiments(files: list[dict]) -> list[tuple[str, str]]:
+    """(file name, url) of the Spectronaut experiment files of a project."""
+    out = []
+    for f in files:
+        name = str(f.get("fileName", ""))
+        if not name.lower().endswith(".sne"):
+            continue
+        urls = [loc.get("value", "") for loc in f.get("publicFileLocations", [])]
+        url = next((u for u in urls if u.startswith("ftp://")), "") or next(iter(urls), "")
+        if url:
+            out.append((name, http_url(url)))
+    return out
+
+
+def utf16_strings(data: bytes, prefixed: bool) -> list[str]:
+    """Printable UTF-16LE strings of ``data``: int32 length prefixed ones
+    (bytes) for the run list, or any run of printable characters."""
+    if not prefixed:
+        return [m.decode("utf-16le") for m in re.findall(rb"(?:[ -~]\x00){4,}", data)]
+    out, p = [], 0
+    while p + 4 <= len(data):
+        n = int.from_bytes(data[p:p + 4], "little")
+        if not (2 <= n <= 1024 and n % 2 == 0):
+            p += 1
+            continue
+        chunk = data[p + 4:p + 4 + n]
+        if len(chunk) == n and re.fullmatch(rb"(?:[ -~]\x00)+", chunk):
+            out.append(chunk.decode("utf-16le"))
+            p += 4 + n
+        else:
+            p += 1
+    return out
+
+
+def sne_runs_and_databases(head: bytes) -> tuple[list[str], list[tuple[str, str]]]:
+    """(run names, [(FASTA file, organism)]) from the head of a Spectronaut
+    experiment file. The organism is the first Latin binomial within the
+    five strings after the FASTA name."""
+    first_gzip = head.find(b"\x1f\x8b\x08")
+    if first_gzip < 0:
+        return [], []
+    runs = [s for s in utf16_strings(head[:first_gzip], True) if rows_tool.ACQUISITION.search(s)]
+    databases: list[tuple[str, str]] = []
+    for match in re.finditer(rb"\x1f\x8b\x08", head):
+        try:
+            body = zlib.decompressobj(31).decompress(head[match.start():], 4 << 20)
+        except zlib.error:
+            continue
+        strings = utf16_strings(body, False)
+        for i, s in enumerate(strings):
+            if SNE_FASTA.search(s):
+                organism = next((t for t in strings[i + 1:i + 6] if BINOMIAL.match(t)), "")
+                if (s, organism) not in databases:
+                    databases.append((s, organism))
+    return runs, databases
+
+
+def sne_species_rows(head: bytes, organisms: list[str]) -> tuple[list[dict[str, str]], str]:
+    """Per-run organism rows for the runs of a Spectronaut experiment: the
+    one declared organism among the organisms of its search FASTA files.
+    Other organisms (an entrapment E. coli database) are not declared sample
+    organisms and do not count. FASTA files without an organism, or two
+    declared organisms, give no rows."""
+    runs, databases = sne_runs_and_databases(head)
+    # Contaminant FASTA files mix organisms and name none.
+    databases = [(f, o) for f, o in databases if not CONTAMINANT_FASTA.search(f)]
+    if not runs or not databases:
+        return [], f"runs:{len(runs)} databases:{len(databases)}"
+    if any(not organism for _, organism in databases):
+        return [], "database_without_organism"
+    declared = {o.lower(): o for o in organisms}
+    found = {declared[o.lower()] for _, o in databases if o.lower() in declared}
+    if len(found) != 1:
+        return [], f"declared_organisms:{len(found)}"
+    species = found.pop()
+    fasta = ";".join(f for f, o in databases if o == species)
+    return [{"data file": run, "organism": species, "search database": fasta} for run in runs], "ok"
 
 
 def europe_pmc_records(references: list[dict]) -> list[dict]:
@@ -410,6 +514,21 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         if body:
             local.write_bytes(body)
         manifest.append({"url": url, "file": local.name if body else "", "bytes": len(body or b""), "status": status})
+    declared_organisms = [
+        re.sub(r"\s*\([^()]*\)\s*$", "", str(o.get("name", ""))).strip() for o in project.get("organisms", [])
+    ]
+    for name, url in spectronaut_experiments(files):
+        body, status = download_range(url, SNE_HEAD_BYTES)
+        local = src_dir / f"pridesne_{safe_name(name)}.tsv"
+        rows: list[dict[str, str]] = []
+        if body:
+            rows, status = sne_species_rows(body, declared_organisms)
+        if rows:
+            with local.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=list(rows[0]), delimiter="\t", lineterminator="\n")
+                writer.writeheader()
+                writer.writerows(rows)
+        manifest.append({"url": url, "file": local.name if rows else "", "bytes": len(body or b""), "status": f"sne_head:{status}"})
 
     abstracts = []
     for rec in europe_pmc_records(project.get("references") or []):
