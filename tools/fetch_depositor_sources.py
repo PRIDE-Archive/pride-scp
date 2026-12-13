@@ -449,9 +449,12 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
 def extract_accession(accession: str, files_path: Path, acc_dir: Path, max_bytes: int) -> dict:
     """Run the row metadata extraction on the downloaded tables."""
     src_dir = acc_dir / "sources"
+    # `search_*` files belong to fetch_search_parameters.py, which reads them
+    # itself; the result does not depend on which tool ran first.
     tables = sorted(
         p for p in src_dir.iterdir()
         if p.suffix.lower() in TABLE_SUFFIXES and p.name != "manifest.tsv" and p.stat().st_size <= max_bytes
+        and not p.name.startswith("search_")
     )
     known = data_inventory(files_path, acc_dir)
     project_path = files_path.parent.parent / "projects" / f"{accession}.json"
