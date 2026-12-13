@@ -2932,20 +2932,21 @@ fn load_depositor_row_values(
     Ok(by_key
         .into_iter()
         .filter_map(|((data_file, field), values)| {
+            let keys = values
+                .keys()
+                .map(|v| (instrument_key(v), v.contains(";AC=MS:")))
+                .collect::<BTreeMap<_, _>>();
             let agree = values.len() == 1
-                || (field == "instrument"
-                    && values
-                        .keys()
-                        .map(|v| instrument_key(v))
-                        .collect::<BTreeSet<_>>()
-                        .len()
-                        == 1);
+                || (field == "instrument" && (keys.len() == 1 || instrument_typo_pair(&keys)));
             if !agree {
                 return None;
             }
+            // The ontology term (`NT=...;AC=...`) wins over a depositor's
+            // `NT=` free text (`NT=Orbitap Fusion`).
             let (value, source) = values
                 .iter()
-                .find(|(v, _)| v.starts_with("NT="))
+                .find(|(v, _)| v.starts_with("NT=") && v.contains(";AC="))
+                .or_else(|| values.iter().find(|(v, _)| v.starts_with("NT=")))
                 .or_else(|| values.iter().next())
                 .map(|(v, s)| (v.clone(), s.clone()))
                 .expect("one value");
@@ -2957,6 +2958,61 @@ fn load_depositor_row_values(
             })
         })
         .collect())
+}
+
+/// Keys (see `load_depositor_row_values`) of the PSI-MS instrument model
+/// names.
+fn psi_instrument_keys() -> &'static BTreeSet<String> {
+    static KEYS: std::sync::OnceLock<BTreeSet<String>> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| {
+        let json: serde_json::Value =
+            serde_json::from_str(include_str!("../templates/ms_instruments.json"))
+                .expect("bundled PSI-MS instrument list");
+        let drop = Regex::new(r"(?i)\b(?:ltq|thermo(?: scientific)?)\b|[^a-z0-9]").unwrap();
+        json["instruments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i["name"].as_str())
+            .map(|n| drop.replace_all(&n.to_ascii_lowercase(), "").to_string())
+            .collect()
+    })
+}
+
+/// Two instrument values of one data file, where one is a PSI-MS term and the
+/// other is free text that is no PSI-MS instrument name and equals the term
+/// with one letter left out between two letters (a depositor table's
+/// `Orbitap Fusion` against the RAW header's `Orbitrap Fusion`). The free
+/// text is a misspelling of the term. Letters next to a digit or at either
+/// end mark models (`Synapt G2-S`, `6470A`, `BioTOF III`) and do not count;
+/// a free text that is itself a PSI-MS name (`Pegasus HT` against `Pegasus
+/// HRT`) names another instrument. Among the 495 PSI-MS name keys, 9 pairs
+/// differ by such an interior letter (`Pegasus HRT`/`Pegasus HT`,
+/// `micrOTOF-Q III`/`micrOTOF-Q II`); both sides are PSI-MS names there, so
+/// the known-name check keeps them apart.
+fn instrument_typo_pair(keys: &BTreeMap<String, bool>) -> bool {
+    if keys.len() != 2 {
+        return false;
+    }
+    let known = psi_instrument_keys();
+    let (Some((term, _)), Some((text, _))) = (
+        keys.iter().find(|(_, is_term)| **is_term),
+        keys.iter().find(|(_, is_term)| !**is_term),
+    ) else {
+        return false;
+    };
+    if text.len() < 8 || known.contains(text) || !known.contains(term) {
+        return false;
+    }
+    let t = term.as_bytes();
+    t.len() == text.len() + 1
+        && (1..t.len() - 1).any(|i| {
+            t[i].is_ascii_alphabetic()
+                && t[i - 1].is_ascii_alphabetic()
+                && t[i + 1].is_ascii_alphabetic()
+                && t[..i] == text.as_bytes()[..i]
+                && t[i + 1..] == text.as_bytes()[i..]
+        })
 }
 
 /// Load `<annotations>/<PXD>/*.archive_members.tsv` (written by
@@ -22691,6 +22747,60 @@ mod v18_generalization_tests {
             .collect::<Vec<_>>();
         // a: one model in both sources, the PSI-MS term is kept. b: two models.
         assert_eq!(got, vec![("a.raw", "NT=Orbitrap Elite;AC=MS:1001910")]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn misspelled_depositor_instrument_agrees_with_the_raw_header_term() {
+        let keys = |pairs: &[(&str, bool)]| {
+            pairs
+                .iter()
+                .map(|(k, t)| (k.to_string(), *t))
+                .collect::<BTreeMap<_, _>>()
+        };
+        assert!(instrument_typo_pair(&keys(&[
+            ("orbitapfusion", false),
+            ("orbitrapfusion", true)
+        ])));
+        assert!(instrument_typo_pair(&keys(&[
+            ("orbitapvelospro", false),
+            ("orbitrapvelospro", true)
+        ])));
+        // A known name, a model letter next to a digit, two letters.
+        assert!(!instrument_typo_pair(&keys(&[
+            ("pegasusht", false),
+            ("pegasushrt", true)
+        ])));
+        assert!(!instrument_typo_pair(&keys(&[
+            ("synaptg2hdms", false),
+            ("synaptg2shdms", true)
+        ])));
+        assert!(!instrument_typo_pair(&keys(&[
+            ("orbitpfusion", false),
+            ("orbitrapfusion", true)
+        ])));
+    }
+
+    #[test]
+    fn agreeing_instrument_sources_keep_the_ontology_term() {
+        let root = scratch("instrument_typo_rows");
+        let header = "accession\tdata_file\tfield\tvalue\tsource_file\n";
+        fs::write(
+            root.join("PXD000001/PXD000001.depositor.row_metadata.tsv"),
+            format!("{header}PXD000001\ta.raw\tinstrument\tNT=Orbitap Fusion\tmeta.tsv\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("PXD000001/PXD000001.raw_header.row_metadata.tsv"),
+            format!(
+                "{header}PXD000001\ta.raw\tinstrument\tNT=Orbitrap Fusion;AC=MS:1002416\ta.raw\n"
+            ),
+        )
+        .unwrap();
+        let inventory = vec![raw("a.raw", "RAW")];
+        let values = load_depositor_row_values(&root, "PXD000001", &inventory, &[]).unwrap();
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].value, "NT=Orbitrap Fusion;AC=MS:1002416");
         let _ = fs::remove_dir_all(root);
     }
 
