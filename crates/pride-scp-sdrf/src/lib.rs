@@ -9464,74 +9464,6 @@ fn explicit_single_biological_source_refs(evidence: &DatasetEvidence) -> Vec<Str
         .collect()
 }
 
-fn apply_evidence_backed_technical_replicate(
-    headers: &[String],
-    rows: &mut [Vec<String>],
-    evidence: &DatasetEvidence,
-) -> Vec<ValidationIssue> {
-    let Some(technical_idx) = header_first_index(headers, "comment[technical replicate]") else {
-        return Vec::new();
-    };
-    let Some(file_idx) = header_first_index(headers, "comment[data file]") else {
-        return Vec::new();
-    };
-    let text = evidence
-        .evidence
-        .iter()
-        .map(|item| item.text.to_ascii_lowercase())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let explicit_triplicate = text.contains("analyzed in triplicate")
-        || text.contains("analysed in triplicate")
-        || text.contains("technical triplicates")
-        || text.contains("technical replicates");
-    if !explicit_triplicate {
-        return Vec::new();
-    }
-    let mut applied = 0usize;
-    let mut ordinal_applied = 0usize;
-    let suffix = Regex::new(r"(?i)(?:^|[_-])([abc])\.(?:raw|mzml|mzxml)$")
-        .expect("static technical replicate suffix regex");
-    let stemmed = Regex::new(r"(?i)(?:^|[_-])rep\d+[_-]\d{2}\.(?:raw|mzml|mzxml)$")
-        .expect("static technical replicate run regex");
-    for row in rows.iter_mut() {
-        if !is_missing_cell_value(&row[technical_idx]) {
-            continue;
-        }
-        let file = row[file_idx].trim();
-        if let Some(caps) = suffix.captures(file) {
-            let value = match caps[1].to_ascii_lowercase().as_str() {
-                "a" => "1",
-                "b" => "2",
-                "c" => "3",
-                _ => continue,
-            };
-            row[technical_idx] = value.into();
-            applied += 1;
-            ordinal_applied += 1;
-        } else if stemmed.is_match(file) {
-            // The protocol establishes triplicate acquisition, while the
-            // deposited RepN token identifies the biological sample. The
-            // trailing two-digit token is an acquisition/file index, not a
-            // technical-replicate ordinal. Each deposited run is therefore
-            // technical replicate 1.
-            row[technical_idx] = "1".into();
-            applied += 1;
-        }
-    }
-    if applied == 0 {
-        return Vec::new();
-    }
-    vec![ValidationIssue {
-        level: "warning".into(),
-        code: "technical_replicate_from_triplicate_protocol".into(),
-        row: 0,
-        column: "comment[technical replicate]".into(),
-        message: format!(
-            "{applied} row(s) took technical replicate from explicit triplicate protocol evidence ({ordinal_applied} ordinal filename groups)"
-        ),
-    }]
-}
 /// Late row passes that need final rows: commercial digest/standard control
 /// rows get non-cell identifiers, then single-source biological replicates.
 fn apply_evidence_backed_biological_replicate(
@@ -9554,9 +9486,6 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
-    issues.extend(apply_evidence_backed_technical_replicate(
-        headers, rows, evidence,
-    ));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
     ));
@@ -11750,6 +11679,56 @@ fn row_scoped_acquisition_from_evidence(
         .map(|item| item.text.to_ascii_lowercase())
         .collect::<Vec<_>>()
         .join("\n");
+    let protocol_text = evidence
+        .iter()
+        .filter(|item| item.source_kind == "pride_project")
+        .filter(|item| {
+            let label = item.source_label.to_ascii_lowercase();
+            label.contains("sampleprocessingprotocol") || label.contains("dataprocessingprotocol")
+        })
+        .map(|item| item.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let normalized_text = protocol_text.replace('_', " ");
+    let protocol_has_dia_pasef = normalized_text.contains("dia-pasef")
+        && (normalized_text.contains("py diaid") || normalized_text.contains("pydiaid"));
+    let protocol_has_dda_pasef = normalized_text.contains("dda-pasef");
+    let protocol_has_mixed_modes = normalized_text.contains("data-independent")
+        && normalized_text.contains("data-dependent")
+        && normalized_text.contains("experiment 5");
+    let project_srm_context = evidence.iter().any(|item| {
+        item.source_kind == "pride_project"
+            && item.source_label.contains("instruments")
+            && item.text.to_ascii_lowercase().contains("tsq quantum")
+    }) && evidence.iter().any(|item| {
+        item.source_kind == "pride_project"
+            && item.source_label.contains("experimentTypes")
+            && item.text.to_ascii_lowercase().contains("swath")
+    });
+    if protocol_has_dda_pasef && file.contains("ddapasef") {
+        return Some("data-dependent acquisition");
+    }
+    if protocol_has_dia_pasef && file.contains("pydiaid") {
+        return Some("data-independent acquisition");
+    }
+    if protocol_has_mixed_modes && file.contains("tims") && file.ends_with(".d.zip") {
+        return Some("data-independent acquisition");
+    }
+    if protocol_has_mixed_modes
+        && !file.contains("tims")
+        && (file.ends_with(".raw") || file.ends_with(".raw.scan"))
+    {
+        return Some("data-dependent acquisition");
+    }
+    if project_srm_context && file.contains("_sw") {
+        return Some("data-independent acquisition");
+    }
+    if project_srm_context
+        && (file.ends_with(".wiff") || file.ends_with(".wiff.scan"))
+        && !file.contains("_sw")
+    {
+        return Some("selected reaction monitoring");
+    }
     let supports_dda = text.contains("data-dependent acquisition")
         || text.contains("data dependent acquisition")
         || Regex::new(r"\bdda\b")
