@@ -75,6 +75,9 @@ PARAM_FILE = re.compile(
 SEARCH_BINARY_FILE = re.compile(r"(?i)\.(?:msf|pdresult|sne)$")
 SEARCH_BINARY_HEAD = 16 << 20
 SEARCH_BINARY_RETRY_HEAD = 64 << 20
+# Each binary head is a slow range read (16-64 MB). Projects with one search
+# file per run would read all of them; a few agreeing files are enough.
+MAX_SEARCH_BINARIES = 3
 # mzIdentML: the search protocol (enzymes) and the input spectra files are in
 # the first part of the file. Only this part is read.
 MZID_FILE = re.compile(r"(?i)(?:^|/)[^/]*\.mzid(?:\.gz)?$")
@@ -854,6 +857,7 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         zips = 0
         mzids = 0
         pepxmls = 0
+        binaries = 0
         for item in items:
             name = str(item.get("fileName", ""))
             size = int(item.get("fileSizeBytes") or 0)
@@ -861,6 +865,9 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
             if not url:
                 continue
             if SEARCH_BINARY_FILE.search(name):
+                if binaries >= MAX_SEARCH_BINARIES:
+                    continue
+                binaries += 1
                 local = src_dir / f"search_{depositor.safe_name(name)}"
                 body, status = depositor.download_range(url, SEARCH_BINARY_HEAD)
                 if body is not None and parse_binary_search(body, name) is None:
