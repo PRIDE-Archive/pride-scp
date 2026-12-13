@@ -967,10 +967,22 @@ fn instrument_term(fact: &str) -> Option<String> {
 fn instrument_vendor(name: &str) -> Option<&'static str> {
     let n = name.to_ascii_lowercase();
     let vendors: [(&str, &str); 5] = [
-        ("thermo", r"orbitrap|\bltq\b|exactive|\btsq\b|velos|fusion|eclipse|lumos|exploris|astral|\blcq\b|finnigan"),
-        ("bruker", r"timstof|\bimpact\b|maxis|amazon|solarix|flex\b|\bcompact\b|bruker|esquire"),
-        ("sciex", r"triple ?tof|qtrap|q trap|zenotof|sciex|\b(?:4000|5500|5600|6500|6600|7600)\b"),
-        ("waters", r"synapt|xevo|waters|q-?tof premier|q-?tof ultima|\bvion\b|select series"),
+        (
+            "thermo",
+            r"orbitrap|\bltq\b|exactive|\btsq\b|velos|fusion|eclipse|lumos|exploris|astral|\blcq\b|finnigan",
+        ),
+        (
+            "bruker",
+            r"timstof|\bimpact\b|maxis|amazon|solarix|flex\b|\bcompact\b|bruker|esquire",
+        ),
+        (
+            "sciex",
+            r"triple ?tof|qtrap|q trap|zenotof|sciex|\b(?:4000|5500|5600|6500|6600|7600)\b",
+        ),
+        (
+            "waters",
+            r"synapt|xevo|waters|q-?tof premier|q-?tof ultima|\bvion\b|select series",
+        ),
         ("agilent", r"agilent|\b6[0-9]{3}\b"),
     ];
     let hits: Vec<&str> = vendors
@@ -1003,23 +1015,24 @@ fn vendor_instrument(instruments: &[String], data_file: &str) -> Option<String> 
         .collect();
     let has = |v: &str| declared.iter().any(|(d, _)| *d == v);
     let file = data_file.to_ascii_lowercase();
-    let vendor = if file.ends_with(".wiff") || file.ends_with(".wiff2") || file.ends_with(".wiff.scan") {
-        "sciex"
-    } else if file.ends_with(".baf") || file.ends_with(".tdf") {
-        "bruker"
-    } else if file.ends_with(".d") || file.ends_with(".d.zip") {
-        if has("agilent") {
+    let vendor =
+        if file.ends_with(".wiff") || file.ends_with(".wiff2") || file.ends_with(".wiff.scan") {
+            "sciex"
+        } else if file.ends_with(".baf") || file.ends_with(".tdf") {
+            "bruker"
+        } else if file.ends_with(".d") || file.ends_with(".d.zip") {
+            if has("agilent") {
+                return None;
+            }
+            "bruker"
+        } else if file.ends_with(".raw") {
+            if has("waters") {
+                return None;
+            }
+            "thermo"
+        } else {
             return None;
-        }
-        "bruker"
-    } else if file.ends_with(".raw") {
-        if has("waters") {
-            return None;
-        }
-        "thermo"
-    } else {
-        return None;
-    };
+        };
     let matching: Vec<&&String> = declared
         .iter()
         .filter(|(d, _)| *d == vendor)
@@ -1561,7 +1574,11 @@ fn generic_tmt_label(facts: &ProjectFacts, files: &[String]) -> Option<(&'static
 /// label.
 fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     const ISOTOPES: &str = r"\b18o\b|\b15n\b|\b13c\b";
-    const REAGENTS: &str = r"tmt|itraq|silac|dimethyl|\bh2\s*18o|\bicat\b|\bicpl\b|neucode|\blys-?[468]\b|\barg-?(?:6|10)\b|heavy[\s-]+(?:lysine|arginine|amino|isotope|label)|\blabel(?:l)?ed with|isobaric|reporter ion|tandem mass tag|isotop\w*[\s-]+(?:label|coded|tag)|metabolic(?:ally)? label|\bdeuterat";
+    // `dimethyl` starts a word: `carbamidimethylation` (a fixed
+    // modification typo) and `polydimethylcyclosiloxane` (a lock mass) name
+    // no label. On the curated corpus, the 61 projects whose only reagent
+    // word was such an inner `dimethyl` are all label free (2447/2447 rows).
+    const REAGENTS: &str = r"tmt|itraq|silac|\bdimethyl|\bh2\s*18o|\bicat\b|\bicpl\b|neucode|\blys-?[468]\b|\barg-?(?:6|10)\b|heavy[\s-]+(?:lysine|arginine|amino|isotope|label)|\blabel(?:l)?ed with|isobaric|reporter ion|tandem mass tag|isotop\w*[\s-]+(?:label|coded|tag)|metabolic(?:ally)? label|\bdeuterat";
     let re = Regex::new(&format!("(?i){ISOTOPES}|{REAGENTS}")).unwrap();
     let file_re = Regex::new(&format!("(?i){REAGENTS}")).unwrap();
     // Isotope words attached to a crosslinker name ("isotope labelled
@@ -3807,6 +3824,23 @@ mod tests {
     }
 
     #[test]
+    fn inner_dimethyl_words_are_not_label_reagents() {
+        let facts = |protocol: &str| ProjectFacts {
+            sample_protocol: protocol.into(),
+            ..Default::default()
+        };
+        let files = vec!["a.raw".to_string()];
+        assert!(no_label_reagent(
+            &facts("carbamidimethylation of cysteine was a fixed modification; lock mass polydimethylcyclosiloxane"),
+            &files
+        ));
+        assert!(!no_label_reagent(
+            &facts("peptides were dimethyl labeled"),
+            &files
+        ));
+    }
+
+    #[test]
     fn vendor_instrument_needs_one_listed_instrument_of_the_file_vendor() {
         let listed = vec![
             "TripleTOF 5600|MS:1000932".to_string(),
@@ -3843,14 +3877,18 @@ mod tests {
         let protocol = "Three biological replicates with each two technical replicates for each group were used. 50 fractions were collected, combining early and late chromatographic fractions into 28 samples.";
         let files: Vec<String> = (3..=30).map(|n| format!("Z20200930-{n:02}.raw")).collect();
         let refs: Vec<&str> = files.iter().map(String::as_str).collect();
-        let column = technical_replicate_column(protocol, &refs).expect("technical replicate column");
+        let column =
+            technical_replicate_column(protocol, &refs).expect("technical replicate column");
         assert!(column.iter().all(|v| v == "1"));
         // Two series of the same fractions can be repeated injections: no column.
         let two: Vec<String> = (1..=6)
             .flat_map(|n| [format!("rep1_F{n:02}.raw"), format!("rep2_F{n:02}.raw")])
             .collect();
         let refs: Vec<&str> = two.iter().map(String::as_str).collect();
-        let column = technical_replicate_column("Samples were fractionated into 6 fractions and run as two technical replicates.", &refs);
+        let column = technical_replicate_column(
+            "Samples were fractionated into 6 fractions and run as two technical replicates.",
+            &refs,
+        );
         assert!(column.map_or(true, |c| !c.iter().all(|v| v == "1")));
     }
 
