@@ -10236,6 +10236,14 @@ fn apply_late_acquisition_method(
     if !rows.iter().any(|row| is_missing_cell_value(&row[j])) {
         return Vec::new();
     }
+    let named = late_library_acquisition::apply_file_named_acquisition_rows(
+        headers,
+        rows,
+        &evidence.evidence,
+    );
+    if !named.is_empty() {
+        return named;
+    }
     let split = late_library_acquisition::apply_library_dda_sample_dia_rows(
         headers,
         rows,

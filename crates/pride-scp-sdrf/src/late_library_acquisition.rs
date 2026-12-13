@@ -5,6 +5,7 @@
 use crate::{archive_name_tokens, header_first_index, is_missing_cell_value};
 use crate::{serialized_acquisition_value, EvidenceItem, ValidationIssue};
 use regex::Regex;
+use std::collections::BTreeSet;
 
 /// Evidence refs when every acquisition statement fits the split: DDA only in
 /// sentences about a library, at least one non-library DIA acquisition
@@ -68,7 +69,93 @@ fn has_explicit_mode_token(data_file: &str) -> bool {
     })
 }
 
-/// Fill missing acquisition cells for a library-DDA / sample-DIA design.
+pub(crate) fn apply_file_named_acquisition_rows(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &[EvidenceItem],
+) -> Vec<ValidationIssue> {
+    let (Some(acq), Some(file)) = (
+        header_first_index(headers, "comment[proteomics data acquisition method]"),
+        header_first_index(headers, "comment[data file]"),
+    ) else {
+        return Vec::new();
+    };
+    let protocol = evidence
+        .iter()
+        .filter(|item| item.source_kind == "pride_project")
+        .filter(|item| {
+            let label = item.source_label.to_ascii_lowercase();
+            label.contains("sampleprocessingprotocol") || label.contains("dataprocessingprotocol")
+        })
+        .collect::<Vec<_>>();
+    let text = protocol
+        .iter()
+        .map(|item| item.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let refs = |terms: &[&str]| {
+        protocol
+            .iter()
+            .filter(|item| {
+                let hay = item.text.to_ascii_lowercase();
+                terms.iter().any(|term| hay.contains(term))
+            })
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let normalized_text = text.replace('_', " ");
+    let dia_pasef = normalized_text.contains("dia-pasef")
+        && (normalized_text.contains("py diaid") || normalized_text.contains("pydiaid"));
+    let dda_pasef = normalized_text.contains("dda-pasef");
+    let mixed_dia_dda =
+        normalized_text.contains("data-independent") && normalized_text.contains("data-dependent");
+    let swath = normalized_text.contains("swath") && normalized_text.contains("srm");
+    let mut applied = 0usize;
+    let mut sources = BTreeSet::new();
+    for row in rows.iter_mut() {
+        if !is_missing_cell_value(&row[acq]) {
+            continue;
+        }
+        let name = row[file].to_ascii_lowercase();
+        let (value, evidence_refs) = if dda_pasef && name.contains("ddapasef") {
+            (
+                "NT=data-dependent acquisition;AC=PRIDE:0000627",
+                refs(&["dda-pasef"]),
+            )
+        } else if dia_pasef && name.contains("pydiaid") {
+            ("Data-independent acquisition", refs(&["dia-pasef"]))
+        } else if mixed_dia_dda && name.contains("tims") && name.ends_with(".d.zip") {
+            (
+                "Data-independent acquisition",
+                refs(&["data-independent", "data-dependent"]),
+            )
+        } else if swath && name.contains("_sw") {
+            ("Data-independent acquisition", refs(&["swath", "srm"]))
+        } else {
+            continue;
+        };
+        if evidence_refs.is_empty() {
+            continue;
+        }
+        row[acq] = value.into();
+        applied += 1;
+        sources.extend(evidence_refs);
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "file_named_acquisition_applied".into(),
+        row: 0,
+        column: headers[acq].clone(),
+        message: format!(
+            "set acquisition on {applied} file-named row(s) from refs {}",
+            sources.into_iter().collect::<Vec<_>>().join(", ")
+        ),
+    }]
+}
+
 /// Applies only when the table has both library-named and other runs and no
 /// filename carries its own mode token.
 pub(crate) fn apply_library_dda_sample_dia_rows(
@@ -146,6 +233,37 @@ mod tests {
 
     const SPLIT: &str = "The data was acquired in data independent acquisition mode. \
         Pooled condition samples were used to acquire library data in data dependent acquisition mode.";
+
+    #[test]
+    fn file_names_need_matching_protocol_evidence() {
+        let headers = vec![
+            "comment[proteomics data acquisition method]".into(),
+            "comment[data file]".into(),
+        ];
+        let mut rows = vec![
+            vec!["not available".into(), "x_DDAPASEF.d.zip".into()],
+            vec!["not available".into(), "x_pydiaid.d.zip".into()],
+        ];
+        let evidence = vec![item(
+            "P",
+            "DIA-PASEF windows were designed by py_diAID. Biotinylated data were acquired in DDA-PASEF mode.",
+        )];
+        let issues = apply_file_named_acquisition_rows(&headers, &mut rows, &evidence);
+        assert_eq!(issues.len(), 1);
+        assert!(rows[0][0].contains("data-dependent"));
+        assert_eq!(rows[1][0], "Data-independent acquisition");
+    }
+
+    #[test]
+    fn file_names_without_protocol_are_left_unresolved() {
+        let headers = vec![
+            "comment[proteomics data acquisition method]".into(),
+            "comment[data file]".into(),
+        ];
+        let mut rows = vec![vec!["not available".into(), "x_DDAPASEF.d.zip".into()]];
+        assert!(apply_file_named_acquisition_rows(&headers, &mut rows, &[]).is_empty());
+        assert_eq!(rows[0][0], "not available");
+    }
 
     #[test]
     fn library_runs_get_dda_and_sample_runs_get_dia() {
