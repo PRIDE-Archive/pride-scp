@@ -805,6 +805,13 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                     continue
                 # The index makes the local name unique; the base name of the
                 # member stays at the end, so that its suffix gives the kind.
+                # An archive with thousands of per-run parameter files
+                # (PXD061710: one DIAParameters.txt per run in 350 GB ZIPs)
+                # is read only up to --max-members; files of the members not
+                # read get no value (fail closed).
+                if len(members) > args.max_members:
+                    manifest.append({"url": url, "member": "", "file": "", "status": f"truncated:{len(members)}>{args.max_members}"})
+                    members = members[: args.max_members]
                 for index, (mname, method, csize, offset) in enumerate(members):
                     local = src_dir / (
                         f"search_{depositor.safe_name(Path(name).stem)[:60]}__{zips}_{index}__"
@@ -1083,6 +1090,7 @@ def main() -> int:
     parser.add_argument("--annotations-dir", required=True, type=Path)
     parser.add_argument("--max-member-mb", type=int, default=5, help="largest parameter file to read")
     parser.add_argument("--max-zips", type=int, default=30, help="ZIP archives to look into, per accession")
+    parser.add_argument("--max-members", type=int, default=100, help="parameter files to read, per ZIP archive")
     parser.add_argument("--max-mzid", type=int, default=10, help="mzIdentML files to read, per accession")
     parser.add_argument("--max-pepxml", type=int, default=10, help="pepXML files to read, per accession")
     parser.add_argument("--reuse", action="store_true", help="do not download again when sources/search_manifest.tsv exists")
