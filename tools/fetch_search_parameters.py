@@ -78,6 +78,16 @@ SEARCH_BINARY_RETRY_HEAD = 64 << 20
 # Each binary head is a slow range read (16-64 MB). Projects with one search
 # file per run would read all of them; a few agreeing files are enough.
 MAX_SEARCH_BINARIES = 3
+# ProteinPilot FDR reports (`*_FDR.xlsx`). Their `Search Summary` sheet gives
+# the `Digestion` of the Paragon search. Only that sheet and the shared
+# strings up to the label are read, in range requests. On 75 curated projects
+# of sdrf-annotated-datasets with such a report, 36 reports gave a value; it
+# matched all 32 curated cleavage agents that name an enzyme (the other 4
+# references are `not applicable`). 24 older reports have no such sheet.
+PROTEINPILOT_FDR = re.compile(r"(?i)fdr\.xlsx$")
+MAX_PROTEINPILOT_REPORTS = 2
+PROTEINPILOT_SHEET_LIMIT = 32 << 20
+PROTEINPILOT_STRINGS_HEAD = 64 << 20
 # mzIdentML: the search protocol (enzymes) and the input spectra files are in
 # the first part of the file. Only this part is read.
 MZID_FILE = re.compile(r"(?i)(?:^|/)[^/]*\.mzid(?:\.gz)?$")
@@ -604,6 +614,105 @@ def parse_binary_search(data: bytes, name: str) -> str | None:
     return None
 
 
+def proteinpilot_summary_rows(sheet: str, strings: list[str]) -> list[tuple[str, str]]:
+    """(label, value) pairs of the ProteinPilot `Search Summary` sheet: a text
+    cell and the text cell to its right in the same row. ``strings`` are the
+    shared strings; a label whose shared string is not in ``strings`` is
+    skipped."""
+    cells: dict[int, dict[str, str]] = {}
+    for match in re.finditer(r"<c r=\"([A-Z]+)(\d+)\"([^>]*?)(?:/>|>(.*?)</c>)", sheet, re.S):
+        col, row, attrs, body = match.group(1), int(match.group(2)), match.group(3), match.group(4) or ""
+        value = re.search(r"<v>([^<]*)</v>", body)
+        inline = re.search(r"<is>(.*?)</is>", body, re.S)
+        if 't="s"' in attrs and value:
+            index = int(value.group(1))
+            if index >= len(strings):
+                continue
+            text = strings[index]
+        elif 't="str"' in attrs and value:
+            text = html.unescape(value.group(1))
+        elif 't="inlineStr"' in attrs and inline:
+            text = html.unescape(re.sub(r"<[^>]+>", "", inline.group(1)))
+        else:
+            continue
+        cells.setdefault(row, {})[col] = text.strip()
+    pairs = []
+    for row in sorted(cells):
+        cols = sorted(cells[row], key=lambda c: (len(c), c))
+        for left, right in zip(cols, cols[1:]):
+            if len(left) == len(right) == 1 and ord(right) == ord(left) + 1:
+                pairs.append((cells[row][left], cells[row][right]))
+    return pairs
+
+
+def parse_proteinpilot_summary(text: str) -> str | None:
+    """Cleavage agent of the `Digestion` row of a ProteinPilot search summary
+    (`label<TAB>value` lines). One row with a known enzyme name gives the
+    value; no row, an unknown name or two different rows give none."""
+    values = {
+        value.strip()
+        for label, value in (line.split("\t", 1) for line in text.splitlines() if "\t" in line)
+        if label.strip().lower() == "digestion" and value.strip()
+    }
+    if len(values) != 1:
+        return None
+    return enzyme_value([next(iter(values))], "")
+
+
+def read_proteinpilot_summary(url: str, size: int) -> bytes:
+    """`label<TAB>value` lines of the `Search Summary` sheet of a ProteinPilot
+    FDR report, read from the ZIP central directory in range requests."""
+    found = archives.central_directory(url, size)
+    if found is None:
+        raise ValueError("no ZIP central directory")
+    cd, p, members = found[0], 0, {}
+    while p + 46 <= len(cd) and cd[p:p + 4] == b"PK\x01\x02":
+        method = struct.unpack("<H", cd[p + 10:p + 12])[0]
+        csize, usize = struct.unpack("<II", cd[p + 20:p + 28])
+        nlen, elen, clen = struct.unpack("<HHH", cd[p + 28:p + 34])
+        offset = struct.unpack("<I", cd[p + 42:p + 46])[0]
+        members[cd[p + 46:p + 46 + nlen].decode("utf-8", "replace")] = (method, csize, usize, offset)
+        p += 46 + nlen + elen + clen
+
+    def member(name: str, limit: int) -> bytes:
+        method, csize, usize, offset = members[name]
+        if usize > limit or method not in (0, 8):
+            raise ValueError(f"{name} is too large or not deflated")
+        return read_member(url, method, csize, offset, limit)
+
+    workbook = member("xl/workbook.xml", 1 << 20).decode("utf-8", "replace")
+    rels = member("xl/_rels/workbook.xml.rels", 1 << 20).decode("utf-8", "replace")
+    sheet_id = re.search(r'<sheet [^>]*name="Search Summary"[^>]*r:id="([^"]+)"', workbook)
+    if not sheet_id:
+        raise ValueError("no Search Summary sheet")
+    target = None
+    for rel in re.findall(r"<Relationship [^>]*>", rels):
+        if re.search(rf'Id="{re.escape(sheet_id.group(1))}"', rel):
+            target = re.search(r'Target="([^"]+)"', rel)
+    if not target:
+        raise ValueError("no Search Summary target")
+    path = target.group(1).lstrip("/")
+    path = path if path.startswith("xl/") else f"xl/{path}"
+    sheet = member(path, PROTEINPILOT_SHEET_LIMIT).decode("utf-8", "replace")
+    needed = [int(i) for i in re.findall(r'<c [^>]*t="s"[^>]*><v>(\d+)</v>', sheet)]
+    strings: list[str] = []
+    if needed and "xl/sharedStrings.xml" in members:
+        method, csize, _, offset = members["xl/sharedStrings.xml"]
+        header = archives.fetch(url, offset, 30)
+        if header[:4] != b"PK\x03\x04":
+            raise ValueError("no local file header")
+        nlen, elen = struct.unpack("<HH", header[26:30])
+        data = archives.fetch(url, offset + 30 + nlen + elen, min(csize, PROTEINPILOT_STRINGS_HEAD))
+        # Shared strings are often one line; a cut <si> at the end is dropped.
+        head = data if method == 0 else zlib.decompressobj(-15).decompress(data, 4 * PROTEINPILOT_STRINGS_HEAD)
+        strings = [
+            html.unescape(re.sub(r"<[^>]+>", "", item))
+            for item in re.findall(r"<si>(.*?)</si>", head.decode("utf-8", "replace"), re.S)
+        ]
+    pairs = proteinpilot_summary_rows(sheet, strings)
+    return "".join(f"{label}\t{value}\n" for label, value in pairs).encode()
+
+
 # Proteome Discoverer cleavage specificity -> MaxQuant-style enzyme mode.
 PD_SPECIFICITY = {
     "specificatbothends": "specific",
@@ -858,6 +967,7 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         mzids = 0
         pepxmls = 0
         binaries = 0
+        reports = 0
         for item in items:
             name = str(item.get("fileName", ""))
             size = int(item.get("fileSizeBytes") or 0)
@@ -877,6 +987,15 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 if body is not None:
                     local.write_bytes(body)
                 manifest.append({"url": url, "member": "", "file": local.name if body is not None else "", "status": status})
+            elif PROTEINPILOT_FDR.search(name) and reports < MAX_PROTEINPILOT_REPORTS:
+                reports += 1
+                local = src_dir / f"search_{depositor.safe_name(name)}.ppsummary.txt"
+                try:
+                    local.write_bytes(read_proteinpilot_summary(url, size or archives.remote_size(url)))
+                    status = "ok"
+                except Exception as err:  # recorded, not fatal
+                    status = f"error:{type(err).__name__}:{err}"
+                manifest.append({"url": url, "member": "", "file": local.name if status == "ok" else "", "status": status})
             elif MZID_FILE.search(name) and mzids < args.max_mzid:
                 mzids += 1
                 local = src_dir / f"search_{depositor.safe_name(re.sub(r'(?i)\.gz$', '', name))}"
@@ -1021,6 +1140,9 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
             continue
         if lower.endswith(".pdstudy"):
             add_enzymes(2, parse_pdstudy(text), path.name)
+            continue
+        if lower.endswith(".ppsummary.txt"):
+            add_enzymes(3, {"": parse_proteinpilot_summary(text)}, path.name)
             continue
         if lower.endswith((".msf", ".pdresult", ".sne")):
             value = parse_binary_search(path.read_bytes(), path.name)

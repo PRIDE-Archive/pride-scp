@@ -82,6 +82,26 @@ class BinarySearchEnzymeTest(unittest.TestCase):
         self.assertIsNone(SEARCH.parse_sne_binary(b"CHOICES{Trypsin/P}"))
 
 
+class ProteinPilotSummaryTest(unittest.TestCase):
+    SHEET = (
+        '<sheetData><row r="16"><c r="H16" t="s"><v>1</v></c>'
+        '<c r="I16" s="129" t="str"><f ca="1">\'Curated Metadata\'!M18</f><v>Trypsin</v></c></row>'
+        '<row r="18"><c r="H18" t="s"><v>2</v></c><c r="I18" t="str"><v>TripleTOF 5600</v></c></row>'
+        '<row r="19"><c r="H19" t="s"><v>9</v></c><c r="I19" t="str"><v>Lys-C</v></c></row></sheetData>'
+    )
+
+    def test_digestion_row_gives_the_enzyme(self):
+        pairs = SEARCH.proteinpilot_summary_rows(self.SHEET, ["Sample Type", "Digestion", "Instrument"])
+        self.assertEqual(pairs, [("Digestion", "Trypsin"), ("Instrument", "TripleTOF 5600")])
+        text = "".join(f"{a}\t{b}\n" for a, b in pairs)
+        self.assertEqual(SEARCH.parse_proteinpilot_summary(text), "NT=Trypsin;AC=MS:1001251")
+
+    def test_missing_unknown_or_conflicting_digestion_fails_closed(self):
+        self.assertIsNone(SEARCH.parse_proteinpilot_summary("Instrument\tTripleTOF 5600\n"))
+        self.assertIsNone(SEARCH.parse_proteinpilot_summary("Digestion\tTrypsin + Pepsin mix\n"))
+        self.assertIsNone(SEARCH.parse_proteinpilot_summary("Digestion\tTrypsin\nDigestion\tLys-C\n"))
+
+
 class RawHeaderInstrumentMoreTest(unittest.TestCase):
     def test_no_or_two_models_and_other_vendors_give_nothing(self):
         two = RAW_HEADER.header_text(b"\x01\xa1" + "\x00".join(("Finnigan", "Orbitrap Elite MS", "Q Exactive - Orbitrap MS")).encode("utf-16le"))
