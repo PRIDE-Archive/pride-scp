@@ -130,6 +130,43 @@ def pride_tables(files: list[dict], max_bytes: int) -> list[tuple[str, str]]:
     return out
 
 
+# Search result tables over the size limit (Spectronaut and DIA-NN protein
+# matrices of hundreds of runs) are read only for the gene symbols of their
+# first rows (see `extract_depositor_row_metadata.result_table_species`).
+RESULT_TABLE_NAME = re.compile(r"(?i)search_engine_results|pg_matrix|protein_?groups|report|proteins?\b")
+
+
+def large_result_tables(files: list[dict], max_bytes: int) -> list[tuple[str, str]]:
+    """(file name, url) of PRIDE result tables larger than ``max_bytes``."""
+    out = []
+    for f in files:
+        name = str(f.get("fileName", ""))
+        if Path(name).suffix.lower() not in (".tsv", ".txt", ".csv") or "sdrf" in name.lower():
+            continue
+        category = str((f.get("fileCategory") or {}).get("value", "")).upper()
+        if int(f.get("fileSizeBytes") or 0) <= max_bytes:
+            continue
+        if category != "SEARCH" and not RESULT_TABLE_NAME.search(name):
+            continue
+        urls = [loc.get("value", "") for loc in f.get("publicFileLocations", [])]
+        url = next((u for u in urls if u.startswith("ftp://")), "") or next(iter(urls), "")
+        if url:
+            out.append((name, http_url(url)))
+    return out
+
+
+def download_head(url: str, max_bytes: int, timeout: float = 120) -> tuple[bytes | None, str]:
+    """The first ``max_bytes`` of ``url`` cut after the last full line."""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Range": f"bytes=0-{max_bytes - 1}"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read(max_bytes)
+    except Exception as err:  # network errors are recorded, not fatal
+        return None, f"error:{type(err).__name__}:{err}"
+    end = body.rfind(b"\n")
+    return (body[: end + 1], f"head:{end + 1}") if end > 0 else (None, "head:no_line")
+
+
 def europe_pmc_records(references: list[dict]) -> list[dict]:
     """Europe PMC core records for the PubMed IDs or DOIs of the project."""
     records = []
@@ -367,6 +404,12 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         if body is not None:
             local.write_bytes(body)
         manifest.append({"url": url, "file": local.name if body is not None else "", "bytes": len(body or b""), "status": status})
+    for name, url in large_result_tables(files, args.max_table_mb << 20):
+        body, status = download_head(url, args.max_table_mb << 20)
+        local = src_dir / f"pridehead_{safe_name(name)}"
+        if body:
+            local.write_bytes(body)
+        manifest.append({"url": url, "file": local.name if body else "", "bytes": len(body or b""), "status": status})
 
     abstracts = []
     for rec in europe_pmc_records(project.get("references") or []):
@@ -411,7 +454,25 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, max_bytes
         if p.suffix.lower() in TABLE_SUFFIXES and p.name != "manifest.tsv" and p.stat().st_size <= max_bytes
     )
     known = data_inventory(files_path, acc_dir)
-    rows, conflicts = rows_tool.extract(accession, tables, known)
+    project_path = files_path.parent.parent / "projects" / f"{accession}.json"
+    organisms: list[str] = []
+    declared = None
+    if project_path.exists():
+        project = json.loads(project_path.read_text(encoding="utf-8"))
+        organisms = [
+            re.sub(r"\s*\([^()]*\)\s*$", "", str(o.get("name", ""))).strip()
+            for o in project.get("organisms", [])
+        ]
+        declared = rows_tool.declared_technical_replicate_count(
+            f"{project.get('sampleProcessingProtocol') or ''}\n{project.get('dataProcessingProtocol') or ''}"
+        )
+    archives: dict[str, list[str]] = {}
+    for path in sorted(acc_dir.glob("*.archive_members.tsv")):
+        with path.open(newline="", encoding="utf-8") as handle:
+            for row in csv.DictReader(handle, delimiter="\t"):
+                if row.get("archive_file") and row.get("member_data_file"):
+                    archives.setdefault(row["archive_file"].strip(), []).append(row["member_data_file"].strip())
+    rows, conflicts = rows_tool.extract(accession, tables, known, organisms, declared, archives)
     out = acc_dir / f"{accession}.depositor.row_metadata.tsv"
     if rows:
         with out.open("w", newline="", encoding="utf-8") as handle:

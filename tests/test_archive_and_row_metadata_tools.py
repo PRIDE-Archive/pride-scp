@@ -1006,3 +1006,92 @@ class SearchParametersTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+HUMAN_GENES = [f"GENE{i}" for i in range(60)]
+MOUSE_GENES = [f"Gene{i}" for i in range(60)]
+
+
+class SearchResultSpeciesTest(unittest.TestCase):
+    def test_gene_symbol_species_needs_human_and_one_rodent(self):
+        both = ["Homo sapiens", "Mus musculus"]
+        self.assertEqual(ROWS.gene_symbol_species(HUMAN_GENES, both), "Homo sapiens")
+        self.assertEqual(ROWS.gene_symbol_species(MOUSE_GENES, both), "Mus musculus")
+        # Mixed symbols, too few symbols, or another declared set: no value.
+        self.assertIsNone(ROWS.gene_symbol_species(HUMAN_GENES[:30] + MOUSE_GENES[:30], both))
+        self.assertIsNone(ROWS.gene_symbol_species(HUMAN_GENES[:40], both))
+        self.assertIsNone(ROWS.gene_symbol_species(HUMAN_GENES, ["Homo sapiens"]))
+        self.assertIsNone(ROWS.gene_symbol_species(HUMAN_GENES, ["Homo sapiens", "Mus musculus", "Rattus norvegicus"]))
+
+    def test_spectronaut_wide_table_runs_and_archive_members(self):
+        known = {n.lower(): n for n in ("H_1.d", "M_1.d", "C_1.d", "C_2.d", "Figure1.zip")}
+        stems = ROWS.stem_index(known)
+        header = ["PG.ProteinGroups", "PG.Genes", "[1] H_1.d.PG.Quantity", "[2] M_1.d.PG.Quantity"]
+        rows = [header] + [[f"P{i}", HUMAN_GENES[i], "10", "NaN"] for i in range(60)] + [
+            [f"Q{i}", MOUSE_GENES[i], "NaN", "5"] for i in range(60)
+        ]
+        per_run, table = ROWS.result_table_species(rows, known, stems, ["Homo sapiens", "Mus musculus"])
+        self.assertEqual({f: v[0] for f, v in per_run.items()}, {"H_1.d": "Homo sapiens", "M_1.d": "Mus musculus"})
+        self.assertIsNone(table)  # the runs disagree
+        # Run labels that are not file names: the archive named like the table.
+        labels = [["PG.Genes", "[1] CTRL_1.PG.MS1Quantity", "[2] Blank.PG.MS1Quantity"]] + [
+            [g, "3", "0"] for g in HUMAN_GENES
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            table_path = Path(tmp) / "pridehead_Figure1_search_engine_results.tsv"
+            table_path.write_text("\n".join("\t".join(r) for r in labels) + "\n")
+            out, _ = ROWS.extract("PXD000001", [table_path], known, ["Homo sapiens", "Mus musculus"], None,
+                                  {"Figure1.zip": ["C_1.d", "C_2.d"]})
+        self.assertEqual({r["data_file"]: r["value"] for r in out if r["field"] == "organism"},
+                         {"C_1.d": "Homo sapiens", "C_2.d": "Homo sapiens"})
+
+    def test_declared_technical_replicate_count(self):
+        count = ROWS.declared_technical_replicate_count
+        self.assertEqual(count("The experiment was performed as biological triplicate with two technical replicates each."), 2)
+        self.assertEqual(count("Each sample was analyzed in three technical triplicates by nanoLC/MS/MS."), 3)
+        self.assertEqual(count("Samples were measured in technical duplicates."), 2)
+        self.assertIsNone(count("Three biological replicates were measured."))
+        self.assertIsNone(count("two technical replicates ... three technical replicates"))
+
+    def test_identical_rows_give_technical_replicates_with_declared_count(self):
+        known = {f"run_{i}.raw": f"run_{i}.raw" for i in range(1, 9)}
+        table = "Sample\tBiological replicate\tFraction\tMS identifier\n" + "".join(
+            f"S\t{1 + (i - 1) // 4}\t{'AB'[((i - 1) // 2) % 2]}\trun_{i}\n" for i in range(1, 9)
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pride_overview.tsv"
+            path.write_text(table)
+            out, _ = ROWS.extract("PXD000001", [path], known, None, 2)
+            none, _ = ROWS.extract("PXD000001", [path], known, None, 3)
+        values = {r["data_file"]: r["value"] for r in out if r["field"] == "technical_replicate"}
+        self.assertEqual(values, {f"run_{i}.raw": str(2 - i % 2) for i in range(1, 9)})
+        self.assertFalse([r for r in none if r["field"] == "technical_replicate"])
+
+    def test_protein_groups_species_outranks_fasta_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text(json.dumps([{"fileName": n} for n in ("a_1.raw", "a_2.raw")]))
+            (root / "projects").mkdir()
+            (root / "projects" / "PXD000001.json").write_text(json.dumps({"organisms": [
+                {"name": "Homo sapiens (human)", "accession": "NEWT:9606"},
+                {"name": "Mus musculus (mouse)", "accession": "NEWT:10090"},
+            ]}))
+            src = root / "PXD000001" / "sources"
+            src.mkdir(parents=True)
+            (src / "s_0_parameters.txt").write_text("Parameter\tValue\nFasta file\tD:\\HUMANc_Perm1Mouse_new.fasta\n")
+            (src / "s_1_summary.txt").write_text("Raw file\tExperiment\na_1\tE1\na_2\tE2\n")
+            groups = ["Gene names\tIntensity E1\tIntensity E2\tReverse\tPotential contaminant"]
+            groups += [f"{g}\t5\t7\t\t" for g in HUMAN_GENES]
+            groups += [f"{g}\t5\t7\t\t+" for g in MOUSE_GENES]  # contaminants are left out
+            (src / "s_2_proteinGroups.txt").write_text("\n".join(groups) + "\n")
+            (src / "search_manifest.tsv").write_text(
+                "url\tmember\tfile\tstatus\n"
+                "u\ttxt/parameters.txt\ts_0_parameters.txt\tok\n"
+                "u\ttxt/summary.txt\ts_1_summary.txt\tok\n"
+                "u\ttxt/proteinGroups.txt\ts_2_proteinGroups.txt\tok\n"
+            )
+            SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            rows = list(csv.DictReader((root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv").read_text().splitlines(), delimiter="\t"))
+        organism = {r["data_file"]: r["value"] for r in rows if r["field"] == "organism"}
+        self.assertEqual(organism, {"a_1.raw": "Homo sapiens", "a_2.raw": "Homo sapiens"})

@@ -78,6 +78,11 @@ MZID_FILE = re.compile(r"(?i)(?:^|/)[^/]*\.mzid(?:\.gz)?$")
 MZID_HEAD_MB = 16
 PEPXML_FILE = re.compile(r"(?i)(?:^|/)[^/]*\.pep\.xml(?:\.gz)?$")
 PEPXML_HEAD_MB = 4
+# MaxQuant proteinGroups.txt: the gene symbols of the first rows tell the
+# species of each experiment (`rows_tool.gene_symbol_species`). Only the first
+# compressed bytes of the member are read.
+PROTEIN_GROUPS = re.compile(r"(?i)(?:^|[/_])proteinGroups\.txt$")
+PROTEIN_GROUPS_HEAD_MB = 2
 DATA_EXT = re.compile(r"(?i)\.(raw|wiff2?|d|mzml|mzxml)$")
 FIELD = "search_modifications"
 FRACTION_FIELD = "fraction_identifier"
@@ -718,6 +723,8 @@ def zip_members(url: str, size: int, limit: int) -> list[tuple[str, int, int, in
         in_range = csize <= limit and offset + csize <= size
         if PARAM_FILE.search(name) and usize <= limit and in_range and method in (0, 8):
             out.append((name, method, csize, offset))
+        elif PROTEIN_GROUPS.search(name) and offset + csize <= size and method in (0, 8):
+            out.append((name, method, csize, offset))
         p += 46 + nlen + elen + clen
     return out
 
@@ -734,6 +741,21 @@ def read_member(url: str, method: int, csize: int, offset: int, limit: int) -> b
     if len(out) > limit:
         raise ValueError("member is larger than the limit")
     return out
+
+
+def read_member_head(url: str, method: int, csize: int, offset: int, head: int, limit: int) -> bytes:
+    """The first lines of a member: at most ``head`` compressed bytes,
+    inflated to at most ``limit`` bytes and cut after the last full line."""
+    header = archives.fetch(url, offset, 30)
+    if header[:4] != b"PK\x03\x04":
+        raise ValueError("no local file header")
+    nlen, elen = struct.unpack("<HH", header[26:30])
+    data = archives.fetch(url, offset + 30 + nlen + elen, min(csize, head))
+    out = data[:limit] if method == 0 else zlib.decompressobj(-15).decompress(data, limit)
+    end = out.rfind(b"\n")
+    if end <= 0:
+        raise ValueError("no full line")
+    return out[: end + 1]
 
 
 def read_mzid_head(url: str, size: int, gz: bool, limit: int) -> bytes:
@@ -825,16 +847,23 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 # is read only up to --max-members; files of the members not
                 # read get no value (fail closed).
                 max_members = getattr(args, "max_members", 100)
+                groups = [m for m in members if PROTEIN_GROUPS.search(m[0])][:10]
+                members = [m for m in members if not PROTEIN_GROUPS.search(m[0])]
                 if len(members) > max_members:
                     manifest.append({"url": url, "member": "", "file": "", "status": f"truncated:{len(members)}>{max_members}"})
                     members = members[:max_members]
+                members += groups
                 for index, (mname, method, csize, offset) in enumerate(members):
                     local = src_dir / (
                         f"search_{depositor.safe_name(Path(name).stem)[:60]}__{zips}_{index}__"
                         f"{depositor.safe_name(mname.rsplit('/', 1)[-1])}"
                     )
                     try:
-                        local.write_bytes(read_member(url, method, csize, offset, limit))
+                        if PROTEIN_GROUPS.search(mname):
+                            body = read_member_head(url, method, csize, offset, PROTEIN_GROUPS_HEAD_MB << 20, 8 * limit)
+                        else:
+                            body = read_member(url, method, csize, offset, limit)
+                        local.write_bytes(body)
                         status = "ok"
                     except Exception as err:
                         status = f"error:{type(err).__name__}:{err}"
@@ -998,6 +1027,68 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
                         data_files = by_stem[candidates[0]]
                 for data_file in data_files:
                     organism_by_file.setdefault(data_file, {})[next(iter(matches))] = url or parameter.name
+        # proteinGroups.txt of a MaxQuant search: the experiment columns
+        # (`Intensity <experiment>`, else `LFQ intensity <experiment>`) give
+        # the proteins that each experiment identified; summary.txt of the
+        # same folder maps experiments to raw files. Contaminant and reverse
+        # rows are left out. PXD025745: `HUMAN_Perm1_mouse.fasta` names two
+        # organisms, the identified symbols are human.
+        organism_by_genes: dict[str, dict[str, str]] = {}
+        for groups_file in sources:
+            if not PROTEIN_GROUPS.search(groups_file.name):
+                continue
+            member = manifest_members.get(groups_file.name, "")
+            url = manifest_urls.get(groups_file.name, "")
+            twin = re.sub(r"(?i)proteinGroups\.txt$", "summary.txt", member) if member else ""
+            paired = [
+                p for p in sources
+                if p.name.lower().endswith("summary.txt") and twin
+                and manifest_members.get(p.name, "") == twin and manifest_urls.get(p.name, "") == url
+            ]
+            if len(paired) != 1:
+                continue
+            experiments: dict[str, list[str]] = {}
+            with paired[0].open(encoding="utf-8", errors="replace") as handle:
+                for row in csv.DictReader(handle, delimiter="\t"):
+                    raw = (row.get("Raw file") or "").strip().lower()
+                    if raw and raw != "total":
+                        experiments.setdefault((row.get("Experiment") or "").strip(), []).append(raw)
+            with groups_file.open(encoding="utf-8", errors="replace") as handle:
+                table = list(csv.reader(handle, delimiter="\t"))
+            if len(table) < 2:
+                continue
+            head = table[0]
+            col = {name: i for i, name in enumerate(head)}
+            gene = col.get("Gene names")
+            if gene is None:
+                continue
+            flags = [col[n] for n in ("Potential contaminant", "Contaminant", "Reverse") if n in col]
+            body = [r for r in table[1:] if len(r) == len(head) and not any(r[i].strip() == "+" for i in flags)]
+            declared_names = [o[0] for o in organisms]
+            for experiment, stems in experiments.items():
+                column = None
+                for name in ((f"Intensity {experiment}", f"LFQ intensity {experiment}") if experiment else ("Intensity",)):
+                    if name in col:
+                        column = col[name]
+                        break
+                if column is None:
+                    continue
+                symbols = [r[gene] for r in body if r[gene].strip() and rows_tool.positive(r[column])]
+                species = rows_tool.gene_symbol_species(symbols, declared_names)
+                if not species:
+                    continue
+                for stem in stems:
+                    for data_file in by_stem.get(stem, []):
+                        organism_by_genes.setdefault(data_file, {})[species] = (
+                            f"{url or groups_file.name} proteinGroups.txt gene symbols ({len(symbols)} proteins)"
+                        )
+        # The identified proteins outrank the FASTA file name, which can name
+        # a second organism for one added sequence (PXD025745:
+        # `HUMANc_Perm1Mouse_new.fasta` is the human proteome plus mouse
+        # PERM1, and the runs identify human proteins).
+        for data_file, found in organism_by_genes.items():
+            if len(found) == 1:
+                organism_by_file[data_file] = dict(found)
         # A run that no search names (`9_2_highB.raw` next to the searched
         # `9_2.raw`) takes the organism of its file-name family when every
         # searched file of that family (at least 10) has the same one. The

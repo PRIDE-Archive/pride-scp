@@ -118,6 +118,189 @@ TECHNICAL_REPLICATE_TOKEN = re.compile(
 # Some depositor tables hold long free text (protocols) in one cell.
 csv.field_size_limit(1 << 24)
 
+# Gene symbols follow species conventions: HGNC (human) symbols are upper case
+# (`GAPDH`, `HLA-A`), MGI and RGD (mouse, rat) symbols are capitalised
+# (`Gapdh`, `Igkv8-28`). The symbols that a search identified in a run tell
+# the species of the searched database when the project declares human and
+# one rodent.
+RODENTS = ("Mus musculus", "Rattus norvegicus")
+GENE_HEADER = re.compile(r"(?i)^\s*(?:pg\.genes|genes|gene[ _.]?names?|gene[ _.]?symbols?)\s*$")
+HUMAN_SYMBOL = re.compile(r"^[A-Z][A-Z0-9]*[A-Z][A-Z0-9-]*$")
+RODENT_SYMBOL = re.compile(r"^[A-Z][a-z][a-z0-9-]*$")
+MIN_SPECIES_SYMBOLS = 50
+MIN_SPECIES_SHARE = 0.9
+# A run named in a result table column header
+# (`[3] PDAC_SC_01_s1-a1_1_4760.d.PG.Quantity`).
+RUN_IN_HEADER = re.compile(r"(?i)([^\s\[\]/\\]+?\.(?:raw|d|wiff2?|mzml|mzxml))(?=\.|\s|$)")
+COUNT_WORDS = {"two": 2, "three": 3, "four": 4, "2": 2, "3": 3, "4": 4,
+               "duplicate": 2, "triplicate": 3, "quadruplicate": 4}
+
+
+def gene_symbol_species(symbols: list[str], organisms: list[str]) -> str | None:
+    """Homo sapiens or the declared rodent when at least 90% of at least 50
+    classifiable symbols follow its convention; else None. The project must
+    declare Homo sapiens and exactly one of Mus musculus / Rattus norvegicus.
+    The first symbol of a group (`Magohb;Magoh`) is used."""
+    declared = set(organisms)
+    rodents = [r for r in RODENTS if r in declared]
+    if "Homo sapiens" not in declared or len(rodents) != 1:
+        return None
+    human = rodent = 0
+    for value in symbols:
+        first = value.split(";")[0].strip()
+        if HUMAN_SYMBOL.match(first):
+            human += 1
+        elif RODENT_SYMBOL.match(first):
+            rodent += 1
+    total = human + rodent
+    if total < MIN_SPECIES_SYMBOLS:
+        return None
+    if human >= MIN_SPECIES_SHARE * total:
+        return "Homo sapiens"
+    if rodent >= MIN_SPECIES_SHARE * total:
+        return rodents[0]
+    return None
+
+
+def positive(cell: str) -> bool:
+    try:
+        value = float(cell)
+    except ValueError:
+        return False
+    return value == value and value > 0
+
+
+# A Spectronaut run quantity column (`[5] CTRL_10cells_1.PG.MS1Quantity`),
+# whose label need not be a file name.
+RUN_INDEX_HEADER = re.compile(r"^\[\d+\]\s+\S")
+
+
+def result_table_species(
+    rows: list[list[str]], known: dict[str, str], stems: dict[str, str], organisms: list[str]
+) -> tuple[dict[str, tuple[str, int]], str | None]:
+    """(data file -> (species, number of symbols), table species) from a
+    search result table with a gene symbol column. Wide tables (Spectronaut,
+    DIA-NN matrices) name each run in a quantity column header; a run's
+    symbols are those with a positive quantity in its column. Long tables
+    name the run in a file column. Each run is classified on its own
+    (`gene_symbol_species`). The table species is the species of every
+    classified run column (Spectronaut `[n] label` columns too), when they
+    all agree; runs with too few symbols (blanks) do not count."""
+    if not organisms:
+        return {}, None
+    for header_row, header in enumerate(rows[:5]):
+        gene_col = next((i for i, c in enumerate(header) if GENE_HEADER.match(c)), None)
+        if gene_col is None:
+            continue
+        runs: dict[int, str] = {}
+        for i, c in enumerate(header):
+            match = RUN_IN_HEADER.search(c)
+            data_file = resolve(match.group(1), known, stems) if match else None
+            if data_file and i != gene_col:
+                runs[i] = data_file
+        symbols: dict[str, list[str]] = {}
+        body = rows[header_row + 1:]
+        columns = [i for i, c in enumerate(header) if i != gene_col and (i in runs or RUN_INDEX_HEADER.match(c))]
+        column_species = set()
+        for i in columns:
+            values = [row[gene_col] for row in body if max(i, gene_col) < len(row) and row[gene_col].strip() and positive(row[i])]
+            species = gene_symbol_species(values, organisms)
+            if species:
+                column_species.add(species)
+        table_species = next(iter(column_species)) if len(column_species) == 1 else None
+        if runs:
+            for row in body:
+                if gene_col >= len(row) or not row[gene_col].strip():
+                    continue
+                for i, data_file in runs.items():
+                    if i < len(row) and positive(row[i]):
+                        symbols.setdefault(data_file, []).append(row[gene_col])
+        else:
+            found = file_column(rows, known, stems)
+            if found is None or found[0] != header_row:
+                return {}, table_species
+            for row in body:
+                if max(gene_col, found[1]) < len(row) and row[gene_col].strip():
+                    data_file = resolve(row[found[1]], known, stems)
+                    if data_file:
+                        symbols.setdefault(data_file, []).append(row[gene_col])
+        out = {}
+        for data_file, values in symbols.items():
+            species = gene_symbol_species(values, organisms)
+            if species:
+                out[data_file] = (species, len(values))
+        return out, table_species
+    return {}, None
+
+
+def table_archive(source_name: str, archives: dict[str, list[str]]) -> str | None:
+    """The one archive whose name stem starts the result table name
+    (`20230613_GSTP1KO_Figure1_search_engine_results.tsv` for
+    `20230613_GSTP1KO_Figure1.zip`)."""
+    name = re.sub(r"^(?:pride|pridehead)_", "", source_name).lower()
+    hits = []
+    for archive in archives:
+        stem = re.sub(r"(?i)\.(?:zip|7z|rar|tar|tar\.gz|tgz)$", "", archive).lower()
+        if len(stem) >= 6 and (name.startswith(stem + "_") or name.startswith(stem + ".")):
+            hits.append(archive)
+    return hits[0] if len(hits) == 1 else None
+
+
+def declared_technical_replicate_count(text: str) -> int | None:
+    """The number of technical replicates per sample that the protocol
+    states ("three technical triplicates", "two technical replicates each",
+    "technical duplicates"), when every statement agrees. Biological counts
+    are not read."""
+    counts = set()
+    lower = text.lower()
+    for match in re.finditer(
+        r"\b(two|three|four|[234]|duplicate|triplicate|quadruplicate)s?\s+technical\s+"
+        r"(?:replicate|duplicate|triplicate|quadruplicate|injection|run)s?\b",
+        lower,
+    ):
+        counts.add(COUNT_WORDS[match.group(1)])
+    for match in re.finditer(r"\btechnical\s+(duplicate|triplicate|quadruplicate)s?\b", lower):
+        counts.add(COUNT_WORDS[match.group(1)])
+    return next(iter(counts)) if len(counts) == 1 else None
+
+
+def natural_key(name: str) -> list:
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
+
+
+def identical_row_replicates(
+    rows: list[list[str]], header_row: int, file_col: int,
+    known: dict[str, str], stems: dict[str, str], declared: int | None,
+) -> dict[str, tuple[str, int]]:
+    """Data file -> (technical replicate, table row) for a run table whose
+    rows repeat every other value for groups of runs (PXD067615: two files
+    per sample, biological replicate and SEC fraction). Applies only when the
+    protocol states the technical replicate count and every group has that
+    many runs; numbers follow the natural order of the file names."""
+    if not declared or declared < 2:
+        return {}
+    groups: dict[tuple[str, ...], list[tuple[str, int]]] = {}
+    for offset, row in enumerate(rows[header_row + 1:], start=header_row + 2):
+        if file_col >= len(row):
+            continue
+        data_file = resolve(row[file_col].strip().rsplit("/", 1)[-1], known, stems)
+        if not data_file:
+            continue
+        key = tuple(c.strip().lower() for i, c in enumerate(row) if i != file_col)
+        groups.setdefault(key, []).append((data_file, offset))
+    files = [f for members in groups.values() for f, _ in members]
+    if len(groups) < 2 or len(set(files)) != len(files):
+        return {}
+    if any(len(members) != declared for members in groups.values()):
+        return {}
+    if not any(any(cell for cell in key) for key in groups):
+        return {}
+    out = {}
+    for members in groups.values():
+        for number, (data_file, offset) in enumerate(sorted(members, key=lambda m: natural_key(m[0])), start=1):
+            out[data_file] = (str(number), offset)
+    return out
+
 
 def local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
@@ -447,12 +630,26 @@ def result_table(
     return bool(counts) and sum(counts.values()) > MAX_ROWS_PER_FILE * len(counts)
 
 
-def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple[list[dict[str, str]], list[str]]:
+def extract(
+    accession: str, sources: list[Path], known: dict[str, str],
+    organisms: list[str] | None = None, declared_tech_reps: int | None = None,
+    archives: dict[str, list[str]] | None = None,
+) -> tuple[list[dict[str, str]], list[str]]:
     """Per-file values for inventory files plus range rows for abbreviated series.
 
     A range row names a first acquisition and the tail of the last one; the
     files themselves may live inside an archive, so they need not be in
     ``known``. The archive named in the row must be in ``known``.
+
+    ``organisms`` (the PRIDE-declared scientific names) enables the organism
+    of runs from the gene symbols of search result tables
+    (``result_table_species``). ``declared_tech_reps`` (the technical
+    replicate count that the protocol states) enables technical replicates
+    from run tables with repeated rows (``identical_row_replicates``).
+    Files named ``pridehead_*`` are the first part of a large result table
+    and are read for gene symbols only. ``archives`` (archive file -> member
+    data files) gives the members of the archive that a result table is
+    named after the table species, when its run labels are not file names.
     """
     values: dict[tuple[str, str], dict[str, dict[str, str]]] = {}
     ranges: list[dict[str, str]] = []
@@ -460,6 +657,24 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
     loaded = [(source, sheet, rows) for source in sources for sheet, rows in tables_for(source)]
     cell_line_accessions = cellosaurus_names([rows for _, _, rows in loaded])
     for source, sheet, rows in loaded:
+        per_run, table_species = result_table_species(rows, known, stems, organisms or [])
+        for data_file, (species, count) in per_run.items():
+            values.setdefault((data_file, "organism"), {}).setdefault(
+                species,
+                {"source_file": source.name, "source_sheet": sheet,
+                 "source_row": f"gene symbols of {count} identified proteins"},
+            )
+        archive = table_archive(source.name, archives or {}) if table_species else None
+        for member in (archives or {}).get(archive or "", []):
+            data_file = resolve(member, known, stems)
+            if data_file and data_file not in per_run:
+                values.setdefault((data_file, "organism"), {}).setdefault(
+                    table_species,
+                    {"source_file": source.name, "source_sheet": sheet,
+                     "source_row": f"gene symbols of every classified run; members of {archive}"},
+                )
+        if source.name.startswith("pridehead_"):
+            continue
         cut = next(
             ((i, c) for i, r in enumerate(rows) for c in r if DIANN_TRYPSIN_CUT.search(c)), None
         )
@@ -492,6 +707,13 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
         range_col = next((i for i, c in enumerate(header) if RANGE_HEADER.match(c)), None)
         archive_col = next((i for i, c in enumerate(header) if ARCHIVE_HEADER.match(c)), None)
         embedded = embedded_fraction_values(rows, header_row, file_col, known, stems)
+        for data_file, (number, source_row) in identical_row_replicates(
+            rows, header_row, file_col, known, stems, declared_tech_reps
+        ).items():
+            values.setdefault((data_file, "technical_replicate"), {}).setdefault(
+                number,
+                {"source_file": source.name, "source_sheet": sheet, "source_row": str(source_row)},
+            )
         if not field_cols and not embedded:
             continue
         if result_table(header, rows[header_row + 1:], file_col, known, stems):
