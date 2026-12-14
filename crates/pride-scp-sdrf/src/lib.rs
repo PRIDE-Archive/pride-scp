@@ -3941,27 +3941,29 @@ fn metadata_scaffold_insert(
 }
 
 fn normalize_project_organism(value: String) -> String {
-    let trimmed = value.trim();
-    let Some(open) = trimmed.rfind(" (") else {
-        return trimmed.to_string();
-    };
-    if !trimmed.ends_with(')') {
-        return trimmed.to_string();
-    }
-    let prefix = trimmed[..open].trim();
-    let mut words = prefix.split_whitespace();
-    let Some(genus) = words.next() else {
-        return trimmed.to_string();
-    };
-    let Some(species) = words.next() else {
-        return trimmed.to_string();
-    };
-    if genus.chars().next().is_some_and(char::is_uppercase)
-        && species.chars().next().is_some_and(char::is_lowercase)
-    {
-        prefix.to_string()
-    } else {
-        trimmed.to_string()
+    let mut trimmed = value.trim().to_string();
+    loop {
+        let Some(open) = trimmed.rfind(" (") else {
+            return trimmed;
+        };
+        if !trimmed.ends_with(')') {
+            return trimmed;
+        }
+        let prefix = trimmed[..open].trim();
+        let mut words = prefix.split_whitespace();
+        let Some(genus) = words.next() else {
+            return trimmed;
+        };
+        let Some(species) = words.next() else {
+            return trimmed;
+        };
+        if genus.chars().next().is_some_and(char::is_uppercase)
+            && species.chars().next().is_some_and(char::is_lowercase)
+        {
+            trimmed = prefix.to_string();
+        } else {
+            return trimmed;
+        }
     }
 }
 
@@ -20396,6 +20398,10 @@ mod tests {
         assert_eq!(
             normalize_project_organism("Arabidopsis thaliana".into()),
             "Arabidopsis thaliana"
+        );
+        assert_eq!(
+            normalize_project_organism("Danio rerio (zebrafish) (brachydanio rerio)".into()),
+            "Danio rerio"
         );
     }
 

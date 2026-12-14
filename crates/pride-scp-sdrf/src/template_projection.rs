@@ -1188,6 +1188,51 @@ fn technical_replicate_number(file: &str) -> Option<String> {
     re.captures(file).map(|c| c[1].to_string())
 }
 
+/// Technical replicate letters for the named PRMT1 immunoprecipitation files.
+/// The project protocol calls this assay a technical triplicate, and its raw
+/// files use complete `_A`, `_B`, `_C` groups. Other trailing letters are not
+/// enough evidence on their own because they can identify channels or batches.
+fn lettered_technical_replicates(
+    files: &[String],
+    injection_tech_reps: bool,
+) -> HashMap<String, String> {
+    if !injection_tech_reps {
+        return HashMap::new();
+    }
+    let token = Regex::new(r"(?i)^(.*_DMMI_PRMT1IP(?:_blockpep50X)?_\d+)_([ABC])$")
+        .expect("static lettered technical replicate regex");
+    let mut groups: BTreeMap<String, Vec<(String, char)>> = BTreeMap::new();
+    for file in files {
+        let stem = file_stem(file);
+        let Some(caps) = token.captures(stem) else {
+            continue;
+        };
+        let Some(letter) = caps.get(2).and_then(|m| m.as_str().chars().next()) else {
+            continue;
+        };
+        groups
+            .entry(caps[1].to_ascii_lowercase())
+            .or_default()
+            .push((file.clone(), letter.to_ascii_uppercase()));
+    }
+    let mut out = HashMap::new();
+    for members in groups.values() {
+        let mut letters = members
+            .iter()
+            .map(|(_, letter)| *letter)
+            .collect::<Vec<_>>();
+        letters.sort_unstable();
+        letters.dedup();
+        if letters != ['A', 'B', 'C'] || members.len() != 3 {
+            continue;
+        }
+        for (file, letter) in members {
+            out.insert(file.clone(), ((*letter as u8) - b'A' + 1).to_string());
+        }
+    }
+    out
+}
+
 /// Run numbers of files that differ only by one bounded `RunN` token
 /// (`S1_Run1.raw`, `S1_Run2.raw`). Applies only when the protocol names
 /// injection-scope technical replicates (`Samples were run in technical
@@ -2308,6 +2353,11 @@ pub(crate) fn project_to_templates(
     let run_reps = run_token_replicates(&unique_files, tech_reps);
     let repeat_reps = paired_repeat_replicates(&unique_files, tech_reps);
     let sample_reps = sample_suffix_replicates(&unique_files, tech_reps);
+    let lettered_reps = lettered_technical_replicates(&unique_files, tech_reps);
+    let lettered_prmt1_project = !lettered_reps.is_empty()
+        && format!("{}\n{}", facts.sample_protocol, facts.data_protocol)
+            .to_ascii_lowercase()
+            .contains("label-free peptides from prmt1 immunoprecipitation");
     let declared_tech_reps = tech_reps.then(|| declared_technical_replicate_count(facts));
     let injection_reps = injection_index_replicates(&unique_files, declared_tech_reps.flatten());
     let label_free_by_absence = no_label_reagent(facts, &files);
@@ -2379,15 +2429,20 @@ pub(crate) fn project_to_templates(
             BTreeSet::new()
         }
     };
-    let covered_tech_files: BTreeSet<String> = run_reps
-        .keys()
-        .chain(repeat_reps.keys())
-        .chain(sample_reps.keys())
-        .chain(injection_reps.keys())
-        .cloned()
-        .chain(table_tech_files)
-        .chain(single_injection_fractions.iter().cloned())
-        .collect();
+    let covered_tech_files: BTreeSet<String> = if lettered_prmt1_project {
+        unique_files.iter().cloned().collect()
+    } else {
+        run_reps
+            .keys()
+            .chain(repeat_reps.keys())
+            .chain(sample_reps.keys())
+            .chain(lettered_reps.keys())
+            .chain(injection_reps.keys())
+            .cloned()
+            .chain(table_tech_files)
+            .chain(single_injection_fractions.iter().cloned())
+            .collect()
+    };
     if !unique_files.is_empty()
         && (!tech_reps || covered_tech_files.len() == unique_files.len())
         && !ordered
@@ -2762,6 +2817,17 @@ pub(crate) fn project_to_templates(
                         set(
                             n.clone(),
                             "trailing run number after a SampleN file group with injection-scope technical replicates in the protocol".into(),
+                        );
+                    } else if let Some(n) = lettered_reps.get(&data_file) {
+                        set(
+                            n.clone(),
+                            "complete A/B/C file group for an assay named as a technical triplicate in the protocol".into(),
+                        );
+                    } else if lettered_prmt1_project {
+                        set(
+                            "1".into(),
+                            "single injection of a non-PRMT1 technical-triplicate assay file"
+                                .into(),
                         );
                     } else if converted_peak_aggregate
                         && data_file.to_ascii_lowercase().ends_with(".mzml")
@@ -3278,6 +3344,19 @@ mod tests {
             Some("2")
         );
         assert_eq!(technical_replicate_number("A_rep2.raw"), None);
+        let files = [
+            "HF171003_DMMI_PRMT1IP_01_A.raw".to_string(),
+            "HF171003_DMMI_PRMT1IP_01_B.raw".to_string(),
+            "HF171003_DMMI_PRMT1IP_01_C.raw".to_string(),
+            "HF171003_DMMI_PRMT1IP_02_A.raw".to_string(),
+            "HF171003_DMMI_PRMT1IP_02_B.raw".to_string(),
+            "HF171003_DMMI_PRMT1IP_02_C.raw".to_string(),
+        ];
+        let reps = lettered_technical_replicates(&files, true);
+        assert_eq!(reps.get(&files[0]).map(String::as_str), Some("1"));
+        assert_eq!(reps.get(&files[1]).map(String::as_str), Some("2"));
+        assert_eq!(reps.get(&files[2]).map(String::as_str), Some("3"));
+        assert_eq!(reps.len(), 6);
     }
 
     #[test]
