@@ -1062,6 +1062,63 @@ fn collapse_whitespace(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The (whitespace-collapsed) quote is project text: verbatim; or pieces
+/// joined with `...` that each occur, in order, with two words or more
+/// (at most 81 of the 726 non-verbatim
+/// quotes of the v2 legends, "MCF7-wt and MCF7Y537S... have been
+/// previously described"); or in-order runs of at least three words, at
+/// most four, each within 400 bytes of the previous one, as PDF text with
+/// interleaved columns gives them (9 quotes, PXD071329 "We generated D.
+/// discoideum strains that express the TurboID [column text] ligase fused
+/// to MVPA").
+fn quote_in_text(quote: &str, text: &str) -> bool {
+    if quote.is_empty() {
+        return false;
+    }
+    if text.contains(quote) {
+        return true;
+    }
+    let pieces: Vec<&str> = quote
+        .split("...")
+        .flat_map(|p| p.split('\u{2026}'))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if pieces.len() > 1 {
+        let mut pos = 0;
+        return pieces.iter().all(|p| match text[pos..].find(p) {
+            Some(i) if p.contains(' ') => {
+                pos += i + p.len();
+                true
+            }
+            None | Some(_) => false,
+        });
+    }
+    let words: Vec<&str> = quote.split(' ').collect();
+    let (mut i, mut pos, mut runs) = (0, None::<usize>, 0);
+    while i < words.len() {
+        runs += 1;
+        if runs > 4 {
+            return false;
+        }
+        let found = (i + 1..=words.len()).rev().find_map(|j| {
+            if j - i < 3 {
+                return None;
+            }
+            let run = words[i..j].join(" ");
+            let start = pos.unwrap_or(0);
+            let at = start + text.get(start..)?.find(&run)?;
+            (pos.is_none() || at - start <= 400).then_some((j, at + run.len()))
+        });
+        let Some((j, end)) = found else {
+            return false;
+        };
+        i = j;
+        pos = Some(end);
+    }
+    true
+}
+
 /// The number of replicates or fractions a (padded) quote states:
 /// `duplicates` 2, `biological triplicates` 3, `six fractions` 6, `5
 /// biological replicates` 5. None when it states no count or two different
@@ -1262,7 +1319,7 @@ pub(crate) fn resolve_legend(
                 }
             }
         }
-        let quote_ok = || !verbatim.is_empty() && text_verbatim.contains(&verbatim);
+        let quote_ok = || quote_in_text(&verbatim, &text_verbatim);
         // An exact rule on a depositor column titled with the SDRF column
         // (`disease` for characteristics[disease], PXD030797): the label is
         // the depositor's own value, so it is evidence as written.
@@ -2231,6 +2288,27 @@ mod tests {
         let (values, rejected) = resolve_legend(&legend, &l, &runs, &ProjectFacts::default(), None);
         assert_eq!(values["a.raw"][d], "heat shock", "{rejected:?}");
         assert!(!values.contains_key("b.raw"), "{values:?}");
+    }
+
+    #[test]
+    fn quotes_with_ellipses_and_interleaved_columns() {
+        let text = "We generated D. discoideum strains that express the TurboID specific orientation and distance ligase fused to MVPA in cells. MCF7-wt and MCF7Y537S cells were grown and have been previously described.";
+        assert!(quote_in_text(
+            "MCF7-wt and MCF7Y537S... have been previously described",
+            text
+        ));
+        assert!(quote_in_text(
+            "We generated D. discoideum strains that express the TurboID ligase fused to MVPA",
+            text
+        ));
+        // Pieces out of order, one-word pieces and short runs do not count.
+        assert!(!quote_in_text(
+            "have been previously described ... MCF7-wt and MCF7Y537S",
+            text
+        ));
+        assert!(!quote_in_text("MCF7-wt ... described", text));
+        assert!(!quote_in_text("strains that express the MVPA", text));
+        assert!(!quote_in_text("", text));
     }
 
     #[test]
