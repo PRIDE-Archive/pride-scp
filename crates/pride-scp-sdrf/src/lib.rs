@@ -4106,7 +4106,14 @@ fn apply_depositor_row_values(
                     || project_level
                     || names_row_value_in_list
                     || (matches!(item.field.as_str(), "organism_part" | "sex")
-                        && uniform_columns.contains(&j))
+                        && uniform_columns.contains(&j)
+                        && row_values
+                            .iter()
+                            .filter(|v| v.field == item.field)
+                            .map(|v| v.value.trim().to_ascii_lowercase())
+                            .collect::<BTreeSet<_>>()
+                            .len()
+                            > 1)
                     || current.eq_ignore_ascii_case(&value)
                 {
                     if !current.eq_ignore_ascii_case(&value) {
@@ -4159,7 +4166,7 @@ fn typed_claim_row_values(
     evidence: &[EvidenceItem],
 ) -> Vec<DepositorRowValue> {
     let mut out = Vec::new();
-    let mut biological_by_file = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut biological_by_file = BTreeMap::<String, BTreeSet<u32>>::new();
     let mut biological_sources = BTreeMap::<(String, String), String>::new();
     for claim in sample_group_claims {
         let Ok(raw) = resolve_explicit_raw_file(&claim.raw_file, raw_files) else {
@@ -4169,11 +4176,15 @@ fn typed_claim_row_values(
         if value.parse::<u32>().ok().is_none_or(|n| n == 0) {
             continue;
         }
+        let numeric = value.parse::<u32>().ok().filter(|n| *n > 0);
+        let Some(numeric) = numeric else {
+            continue;
+        };
         let file = data_file_basename(&raw.file_name).to_ascii_lowercase();
         biological_by_file
             .entry(file.clone())
             .or_default()
-            .insert(value.to_string());
+            .insert(numeric);
         biological_sources.insert(
             (file, value.to_string()),
             format!("{}:line={}", claim.provenance.source, claim.provenance.line),
@@ -4181,10 +4192,12 @@ fn typed_claim_row_values(
     }
     for (file, values) in biological_by_file {
         if values.len() == 1 {
-            let value = values.into_iter().next().unwrap_or_default();
+            let numeric = values.into_iter().next().unwrap_or_default();
+            let value = numeric.to_string();
             let source = biological_sources
-                .get(&(file.clone(), value.clone()))
-                .cloned()
+                .iter()
+                .find(|((f, v), _)| f == &file && v.parse::<u32>().ok() == Some(numeric))
+                .map(|(_, source)| source.clone())
                 .unwrap_or_else(|| "typed_sample_group_claim".into());
             out.push(DepositorRowValue {
                 data_file: file,
@@ -4195,7 +4208,7 @@ fn typed_claim_row_values(
         }
     }
 
-    let mut structural_by_file = BTreeMap::<(String, &'static str), BTreeSet<String>>::new();
+    let mut structural_by_file = BTreeMap::<(String, &'static str), BTreeSet<u32>>::new();
     let mut structural_sources = BTreeMap::<(String, &'static str, String), String>::new();
     for claim in sample_group_claims {
         let Ok(raw) = resolve_explicit_raw_file(&claim.raw_file, raw_files) else {
@@ -4209,10 +4222,14 @@ fn typed_claim_row_values(
             if value.parse::<u32>().ok().is_none_or(|n| n == 0) {
                 continue;
             }
+            let numeric = value.parse::<u32>().ok().filter(|n| *n > 0);
+            let Some(numeric) = numeric else {
+                continue;
+            };
             structural_by_file
                 .entry((file.clone(), field))
                 .or_default()
-                .insert(value.to_string());
+                .insert(numeric);
             structural_sources.insert(
                 (file.clone(), field, value.to_string()),
                 format!("{}:line={}", claim.provenance.source, claim.provenance.line),
@@ -4223,10 +4240,14 @@ fn typed_claim_row_values(
         if values.len() != 1 {
             continue;
         }
-        let value = values.into_iter().next().unwrap_or_default();
+        let numeric = values.into_iter().next().unwrap_or_default();
+        let value = numeric.to_string();
         let source = structural_sources
-            .get(&(file.clone(), field, value.clone()))
-            .cloned()
+            .iter()
+            .find(|((f, candidate_field, v), _)| {
+                f == &file && *candidate_field == field && v.parse::<u32>().ok() == Some(numeric)
+            })
+            .map(|(_, source)| source.clone())
             .unwrap_or_else(|| "typed_sample_group_claim".into());
         out.push(DepositorRowValue {
             data_file: file,
@@ -7135,6 +7156,43 @@ fn materialize_registered_sources(evidence: &mut DatasetEvidence, action: &str) 
             } else {
                 format!(": {detail}")
             }
+        );
+    }
+
+    let fetch_result = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|value| {
+            value.get("accession").and_then(|v| v.as_str()) == Some(evidence.accession.as_str())
+        })
+        .ok_or_else(|| {
+            anyhow!(
+                "{} returned no result for accession {}",
+                script.display(),
+                evidence.accession
+            )
+        })?;
+    if fetch_result.get("error").is_some()
+        || (fetch_result
+            .get("tables")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            == 0
+            && fetch_result
+                .get("row_values")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                == 0
+            && fetch_result
+                .get("run_labels")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                == 0)
+    {
+        bail!(
+            "{} returned no usable materialization for accession {}",
+            script.display(),
+            evidence.accession
         );
     }
 
@@ -10418,16 +10476,15 @@ fn apply_late_acquisition_method(
         rows,
         &evidence.evidence,
     );
-    if !named.is_empty() {
-        return named;
-    }
+    let mut issues = named;
     let split = late_library_acquisition::apply_library_dda_sample_dia_rows(
         headers,
         rows,
         &evidence.evidence,
     );
     if !split.is_empty() {
-        return split;
+        issues.extend(split);
+        return issues;
     }
     let Some((value, refs)) = infer_acquisition_method_repair(&evidence.evidence) else {
         return Vec::new();
@@ -10438,7 +10495,7 @@ fn apply_late_acquisition_method(
         row[j] = value.clone();
         applied += 1;
     }
-    vec![ValidationIssue {
+    issues.push(ValidationIssue {
         level: "warning".into(),
         code: "late_acquisition_method_applied".into(),
         row: 0,
@@ -10447,7 +10504,8 @@ fn apply_late_acquisition_method(
             "set acquisition '{value}' on {applied} row(s) from refs {}",
             refs.join(", ")
         ),
-    }]
+    });
+    issues
 }
 
 const TISSUE_ORGANS: &str = "liver|tonsil|kidney|brain|heart|lung|spleen|colon|pancreas|skin|retina|testis|ovary|breast|prostate|placenta|stomach|thymus|cortex|hippocampus|cerebellum";
@@ -11810,10 +11868,6 @@ fn row_scoped_acquisition_from_evidence(
         .map(|item| item.text.to_ascii_lowercase())
         .collect::<Vec<_>>()
         .join("\n");
-    let normalized_text = protocol_text.replace('_', " ");
-    let protocol_has_dia_pasef = normalized_text.contains("dia-pasef")
-        && (normalized_text.contains("py diaid") || normalized_text.contains("pydiaid"));
-    let protocol_has_dda_pasef = normalized_text.contains("dda-pasef");
     // Acquisition modes stated per sentence of the protocols. PASEF is a
     // Bruker timsTOF scan mode, so a sentence that pairs data-independent
     // acquisition with PASEF speaks for the Bruker files only. On the
@@ -11987,27 +12041,6 @@ fn row_scoped_label_from_evidence(
     evidence: &[EvidenceItem],
 ) -> Option<&'static str> {
     let file = data_file.to_ascii_lowercase();
-    if let Some(sample) = Regex::new(r"(?i)(?:^|[_-])sample[_-]?(\d+)(?:[_-]|$)")
-        .expect("static sample label regex")
-        .captures(&file)
-        .and_then(|capture| capture.get(1))
-        .and_then(|value| value.as_str().parse::<u32>().ok())
-    {
-        if evidence.iter().any(|item| {
-            item.source_kind == "typed_sample_group_claim"
-                && Regex::new(&format!(
-                    r"(?i)(?:raw_file|sample|source_text)\s*=?\s*sample\s*[-_ ]?{sample}(?:\b|\s)"
-                ))
-                .expect("static typed sample claim matcher")
-                .is_match(&item.text)
-        }) {
-            return if sample <= 4 {
-                Some("label free sample")
-            } else {
-                Some("SILAC light")
-            };
-        }
-    }
     let text = evidence
         .iter()
         .map(|item| item.text.to_ascii_lowercase())
