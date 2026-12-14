@@ -3080,6 +3080,16 @@ pub(crate) fn project_to_templates(
             ));
         }
     }
+    let normalized = normalize_empty_allowed_columns(&mut ordered, &mut out_rows, &columns);
+    for column in normalized {
+        issues.push(issue(
+            &column,
+            "empty_value_normalized",
+            format!(
+                "empty cells in {column} were normalized to not available because the declared template permits it"
+            ),
+        ));
+    }
     drop_contradicted_dia_template(&mut ordered, &mut out_rows, &mut issues);
     if ctx.mode == TEMPLATE_MODE_AUTO {
         drop_unfilled_experiment_templates(&mut ordered, &mut out_rows, &mut issues);
@@ -3220,6 +3230,31 @@ fn drop_partial_unresolved_optional_columns(
         .collect();
     drop_named_columns(headers, rows, &dropped);
     dropped
+}
+
+fn normalize_empty_allowed_columns(
+    headers: &mut [String],
+    rows: &mut [Vec<String>],
+    columns: &[crate::templates::TemplateColumn],
+) -> Vec<String> {
+    let allowed: BTreeSet<&str> = columns
+        .iter()
+        .filter(|column| column.allow_not_available == Some(true))
+        .map(|column| column.name.as_str())
+        .collect();
+    let mut changed = BTreeSet::new();
+    for (j, header) in headers.iter().enumerate() {
+        if !allowed.contains(header.as_str()) {
+            continue;
+        }
+        for row in rows.iter_mut() {
+            if row[j].trim().is_empty() {
+                row[j] = "not available".into();
+                changed.insert(header.clone());
+            }
+        }
+    }
+    changed.into_iter().collect()
 }
 
 /// A detected experiment template (for example `cell-lines`) needs values in
@@ -4519,6 +4554,28 @@ mod tests {
         assert_eq!(dropped, vec!["characteristics[sample type]"]);
         assert_eq!(headers, vec!["source name"]);
         assert_eq!(rows, vec![vec!["s1"], vec!["s2"]]);
+    }
+
+    #[test]
+    fn empty_allowed_values_become_not_available() {
+        let reg = registry();
+        let columns = reg.columns_for(&["ms-proteomics".into(), "vertebrates".into()]);
+        let developmental_stage = columns
+            .iter()
+            .find(|c| c.name == "characteristics[developmental stage]")
+            .unwrap();
+        assert_eq!(developmental_stage.allow_not_available, Some(true));
+        let mut headers = vec![
+            "source name".to_string(),
+            "characteristics[developmental stage]".to_string(),
+        ];
+        let mut rows = vec![
+            vec!["s1".to_string(), "adult".to_string()],
+            vec!["s2".to_string(), "".to_string()],
+        ];
+        let changed = normalize_empty_allowed_columns(&mut headers, &mut rows, &columns);
+        assert_eq!(changed, vec!["characteristics[developmental stage]"]);
+        assert_eq!(rows[1][1], "not available");
     }
 
     #[test]
