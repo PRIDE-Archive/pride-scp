@@ -12482,8 +12482,7 @@ async fn run_one_scientific_agent(
                     let materialized_sources = evidence.evidence.len() > evidence_count_before;
                     trace.tool_actions_completed += executed_actions;
                     if let Some(task) = state.tasks.iter_mut().find(|task| task.id == *task_id) {
-                        task.search_followup_available =
-                            !produced_new_evidence || materialized_sources;
+                        task.search_followup_available = materialized_sources;
                     }
                     set_task_decision_required(&mut state, task_id, !produced_new_evidence);
                     set_task_search_blocked(&mut state, task_id, !produced_new_evidence);
