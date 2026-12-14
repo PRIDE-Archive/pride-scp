@@ -3,6 +3,7 @@
 use crate::template_projection::ProjectFacts;
 use crate::ValidationIssue;
 use regex::Regex;
+use std::collections::BTreeSet;
 
 fn source_text(facts: &ProjectFacts) -> String {
     let mut text = facts.quantification_methods.join(" ");
@@ -122,40 +123,53 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
     }
 }
 
-fn channel_sample_map(text: &str, labels: &[String]) -> Option<Vec<(String, String)>> {
+fn channel_sample_map(text: &str) -> Option<Vec<(String, String)>> {
+    // A sample name ends at a list separator or a sentence end ("131: DSig.
+    // Following labeling, ..." maps 131 to `DSig`).
+    let re = Regex::new(r"(?i)\b(1[1-3]\d(?:[nc])?)\s*[:=]\s*([^,;()]+?)\s*(?:[,;)]|\.(?:\s|$)|$)")
+        .ok()?;
     let mut found = Vec::new();
-    for part in text.split([',', ';', '\n', '|']) {
-        let (left, right) = match part.split_once(':').or_else(|| part.split_once('=')) {
-            Some(pair) => pair,
-            None => continue,
-        };
-        let token = left.trim().split_whitespace().last().unwrap_or("");
-        let channel = token
-            .strip_prefix("TMT")
-            .or_else(|| token.strip_prefix("tmt"))
-            .unwrap_or(token)
-            .to_ascii_uppercase();
-        if !channel.starts_with('1') {
-            continue;
-        }
-        let label = labels
-            .iter()
-            .find(|candidate| candidate.strip_prefix("TMT").is_some_and(|c| c == channel))
-            .or_else(|| {
-                labels.iter().find(|candidate| {
-                    candidate
-                        .strip_prefix("ITRAQ")
-                        .is_some_and(|c| c == channel)
-                })
-            })?
-            .clone();
-        let sample = right.trim().to_string();
-        if sample.is_empty() || found.iter().any(|(existing, _)| existing == &label) {
+    for capture in re.captures_iter(text) {
+        let channel = capture.get(1)?.as_str().to_ascii_uppercase();
+        let sample = capture.get(2)?.as_str().trim().to_string();
+        if sample.is_empty()
+            || found.iter().any(|(existing, _)| existing == &channel)
+            || found.iter().any(|(_, existing)| existing == &sample)
+        {
             return None;
         }
-        found.push((label, sample));
+        found.push((channel, sample));
     }
     (found.len() >= 2).then_some(found)
+}
+
+fn inferred_kit(map: &[(String, String)]) -> Option<(&'static str, Vec<String>)> {
+    let channels = map.iter().map(|(c, _)| c.as_str()).collect::<BTreeSet<_>>();
+    let kits: &[(&str, &[&str])] = &[
+        ("TMT6plex", &["126", "127", "128", "129", "130", "131"]),
+        (
+            "TMT10plex",
+            &[
+                "126", "127N", "127C", "128N", "128C", "129N", "129C", "130N", "130C", "131",
+            ],
+        ),
+        (
+            "TMT11plex",
+            &[
+                "126", "127N", "127C", "128N", "128C", "129N", "129C", "130N", "130C", "131",
+                "131C",
+            ],
+        ),
+        ("iTRAQ4plex", &["114", "115", "116", "117"]),
+        (
+            "iTRAQ8plex",
+            &["113", "114", "115", "116", "117", "118", "119", "121"],
+        ),
+    ];
+    kits.iter().find_map(|(name, kit)| {
+        (channels.len() == kit.len() && kit.iter().all(|c| channels.contains(c)))
+            .then(|| (*name, kit.iter().map(|c| (*c).to_string()).collect()))
+    })
 }
 
 pub(crate) fn expand_multiplex_rows(
@@ -165,19 +179,44 @@ pub(crate) fn expand_multiplex_rows(
 ) -> Option<(Vec<Vec<String>>, Vec<ValidationIssue>)> {
     let text = source_text(facts);
     let data_i = headers.iter().position(|h| h == "comment[data file]")?;
-    let (source, labels) = channels(&text).or_else(|| file_name_channels(rows, data_i))?;
+    let parsed_map = channel_sample_map(&facts.sample_protocol)
+        .or_else(|| channel_sample_map(&facts.data_protocol));
+    let (source, labels, mapped) = if let Some(map) = parsed_map {
+        if let Some((source, inferred)) = inferred_kit(&map) {
+            (source, inferred, Some(map))
+        } else {
+            let (source, labels) = channels(&text).or_else(|| file_name_channels(rows, data_i))?;
+            let expected = labels
+                .iter()
+                .map(|l| l.trim_start_matches("TMT").trim_start_matches("ITRAQ"))
+                .collect::<BTreeSet<_>>();
+            if map.iter().all(|(c, _)| expected.contains(c.as_str())) && map.len() == labels.len() {
+                (source, labels, Some(map))
+            } else {
+                (source, labels, None)
+            }
+        }
+    } else {
+        let (source, labels) = channels(&text).or_else(|| file_name_channels(rows, data_i))?;
+        (source, labels, None)
+    };
     let label_i = headers.iter().position(|h| h == "comment[label]")?;
     let source_i = headers.iter().position(|h| h == "source name")?;
     let assay_i = headers.iter().position(|h| h == "assay name")?;
-    let mapped = channel_sample_map(&facts.sample_protocol, &labels)
-        .or_else(|| channel_sample_map(&facts.data_protocol, &labels));
     let assignments = mapped.as_deref().unwrap_or(&[]);
     let expansion_labels: Vec<(String, Option<String>)> = if assignments.is_empty() {
         labels.into_iter().map(|label| (label, None)).collect()
     } else {
         assignments
             .iter()
-            .map(|(label, sample)| (label.clone(), Some(sample.clone())))
+            .map(|(channel, sample)| {
+                let label = if source.starts_with("iTRAQ") {
+                    format!("ITRAQ{channel}")
+                } else {
+                    format!("TMT{channel}")
+                };
+                (label, Some(sample.clone()))
+            })
             .collect()
     };
     let mut out = Vec::with_capacity(rows.len() * expansion_labels.len());
@@ -187,7 +226,7 @@ pub(crate) fn expand_multiplex_rows(
             expanded[label_i] = label.clone();
             if let Some(sample) = sample {
                 expanded[source_i] = sample.clone();
-                expanded[assay_i] = sample.clone();
+                expanded[assay_i] = format!("{} {}", row[assay_i], label);
             } else {
                 expanded[source_i] = format!("{} {}", row[source_i], label);
                 expanded[assay_i] = format!("{} {}", row[assay_i], label);
@@ -279,16 +318,17 @@ mod tests {
     fn explicit_channel_sample_map_replaces_source_names() {
         let facts = ProjectFacts {
             quantification_methods: vec!["TMT 6-plex".into()],
-            sample_protocol: "126: HC_Replicate 1, 127: MCI_Replicate 1".into(),
+            sample_protocol: "126: HC_Replicate 1, 127: MCI_Replicate 1, 128: AD_Replicate 1, 129: HC_Replicate 2, 130: MCI_Replicate 2, 131: AD_Replicate 2".into(),
             ..Default::default()
         };
         assert_eq!(
-            channel_sample_map(
-                &facts.sample_protocol,
-                &channels(&source_text(&facts)).unwrap().1
-            )
-            .map(|m| m.len()),
-            Some(2)
+            channel_sample_map(&facts.sample_protocol).map(|m| m.len()),
+            Some(6)
+        );
+        let sentence = "(126: PalT, 127N: Pal, 131: DSig. Following labeling, samples were pooled)";
+        assert_eq!(
+            channel_sample_map(sentence).unwrap().last().unwrap().1,
+            "DSig"
         );
         let headers = vec![
             "source name".into(),
@@ -303,7 +343,7 @@ mod tests {
             "na".into(),
         ]];
         let (out, issues) = expand_multiplex_rows(&headers, &rows, &facts).unwrap();
-        assert_eq!(out.len(), 2);
+        assert_eq!(out.len(), 6);
         assert_eq!(out[0][0], "HC_Replicate 1");
         assert_eq!(out[0][3], "TMT126");
         assert_eq!(out[1][0], "MCI_Replicate 1");
