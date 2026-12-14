@@ -585,11 +585,11 @@ fn search_modifications(
 fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
     let setting = Regex::new(r"(?i)isolat|window|resolution|exclusion|width|m/z|range").ok()?;
     let direct = Regex::new(&format!(
-        r"(?i)(\d+(?:\.\d+)?)\s*(ppm|mda|da|th)\s+(?:for|of|on)\s+(?:the\s+)?(?:{keyword})\b"
+        r"(?i)([±+−]?\s*\d+(?:\.\d+)?)\s*(ppm|mmu|mda|da|th)\s+(?:for|of|on)\s+(?:the\s+)?(?:{keyword})\b"
     ))
     .ok()?;
     let re = Regex::new(&format!(
-        r"(?i)(?:{keyword})[^.;]{{0,60}}?(\d+(?:\.\d+)?)\s*(ppm|mda|da|th)\b"
+        r"(?i)(?:{keyword})[^.;]{{0,60}}?([±+−]?\s*\d+(?:\.\d+)?)\s*(ppm|mmu|mda|da|th)\b"
     ))
     .ok()?;
     // "50-ppm precursor ion tolerance and 0.02 Da product ion tolerance"
@@ -599,7 +599,7 @@ fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
     // 36 -> 50 (the new wrong ones are mostly text the curator overrode,
     // "7 and 4.5 ppm MS/MS tolerances for first and main search").
     let before = Regex::new(&format!(
-        r"(?i)(\d+(?:\.\d+)?)[\s-]*(ppm|mda|da|th)\s+(?:{keyword})(?:\s+ions?)?\s+(?:mass\s+)?(?:tolerance|accuracy)"
+        r"(?i)([±+−]?\s*\d+(?:\.\d+)?)[\s-]*(ppm|mmu|mda|da|th)\s+(?:{keyword})(?:\s+ions?)?\s+(?:mass\s+)?(?:tolerance|accuracy)"
     ))
     .ok()?;
     let mut values = BTreeSet::new();
@@ -610,10 +610,11 @@ fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
         }
         let unit = match c[2].to_ascii_lowercase().as_str() {
             "ppm" => "ppm",
+            "mmu" => "mmu",
             "mda" => "mDa",
             _ => "Da",
         };
-        values.insert(format!("{} {unit}", &c[1]));
+        values.insert(format!("{} {unit}", c[1].trim()));
         if snippet.is_empty() {
             snippet = c[0].to_string();
         }
@@ -630,10 +631,11 @@ fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
         }
         let unit = match c[2].to_ascii_lowercase().as_str() {
             "ppm" => "ppm",
+            "mmu" => "mmu",
             "mda" => "mDa",
             _ => "Da",
         };
-        values.insert(format!("{} {unit}", &c[1]));
+        values.insert(format!("{} {unit}", c[1].trim()));
         if snippet.is_empty() {
             snippet = c[0].to_string();
         }
@@ -1898,10 +1900,24 @@ fn dda_by_absence(facts: &ProjectFacts, files: &[String]) -> Option<(&'static st
 /// curated cleavage agents contain this enzyme (Trypsin/P counts as trypsin)
 /// in 0.986 of the projects with one named enzyme (3964/4019, even
 /// accessions) and 0.986 (3959/4017, odd).
-fn protocol_enzyme(facts: &ProjectFacts) -> Option<(&'static str, String)> {
+fn protocol_enzyme(facts: &ProjectFacts) -> Option<(String, String)> {
     let own = format!("{}\n{}", facts.sample_protocol, facts.data_protocol);
-    if !named_enzymes(&own).is_empty() {
-        return one_enzyme(&own).map(|t| (t, "the protocol text names one enzyme".to_string()));
+    let enzymes = named_enzymes(&own);
+    if !enzymes.is_empty() {
+        if enzymes.iter().all(|t| !t.is_empty()) {
+            let ordered = ["NT=Lys-C;AC=MS:1001309", TRYPSIN];
+            let terms: Vec<&str> = ordered
+                .into_iter()
+                .filter(|term| enzymes.contains(term))
+                .collect();
+            if terms.len() == enzymes.len() {
+                return Some((
+                    terms.join(" | "),
+                    "the protocol text names the enzyme(s)".to_string(),
+                ));
+            }
+        }
+        return None;
     }
     // Older submissions keep the methods in the project description and
     // leave the protocols "Not available" ("Enzyme: trypain, [RK]|{P}").
@@ -1913,7 +1929,7 @@ fn protocol_enzyme(facts: &ProjectFacts) -> Option<(&'static str, String)> {
     // Other single enzymes in descriptions match less often (0/3).
     if named_enzymes(&facts.description).as_slice() == [TRYPSIN] {
         return Some((
-            TRYPSIN,
+            TRYPSIN.to_string(),
             "the project description names trypsin and the protocols name no enzyme".to_string(),
         ));
     }
@@ -1925,7 +1941,7 @@ fn protocol_enzyme(facts: &ProjectFacts) -> Option<(&'static str, String)> {
     // no such odd project.
     one_enzyme(&facts.referenced_protocol).map(|t| {
         (
-            t,
+            t.to_string(),
             "the protocol of the referenced project names one enzyme".to_string(),
         )
     })
@@ -2137,6 +2153,24 @@ pub(crate) fn project_to_templates(
     let columns = reg.columns_for(&ctx.templates);
     let (mods, mod_sources) = dataset_modifications(facts);
     let search_mods = search_modifications(&evidence.metadata_scaffold.row_values);
+    let search_mod_fallback = {
+        let distinct: BTreeSet<Vec<String>> = search_mods
+            .values()
+            .map(|(terms, _)| terms.clone())
+            .collect();
+        (distinct.len() == 1).then(|| {
+            let terms = distinct
+                .into_iter()
+                .next()
+                .expect("one search modification set");
+            let source = search_mods
+                .values()
+                .next()
+                .map(|(_, s)| s.clone())
+                .unwrap_or_default();
+            (terms, source)
+        })
+    };
 
     // Column set: required and recommended template columns, plus optional
     // template columns that the generator already filled for some row.
@@ -2464,7 +2498,9 @@ pub(crate) fn project_to_templates(
             };
             match name.as_str() {
                 "comment[modification parameters]" => {
-                    if let Some((terms, source)) = search_mods.get(&data_file.to_ascii_lowercase())
+                    if let Some((terms, source)) = search_mods
+                        .get(&data_file.to_ascii_lowercase())
+                        .or(search_mod_fallback.as_ref())
                     {
                         value = terms
                             .get(mod_k)
@@ -3112,6 +3148,18 @@ mod tests {
         let text = format!("{}", facts.data_protocol);
         assert_eq!(tolerance(&text, "precursor").unwrap().0, "10 ppm");
         assert_eq!(tolerance(&text, "fragment").unwrap().0, "0.02 Da");
+        assert_eq!(
+            tolerance("±25 mmu precursor tolerance", "precursor")
+                .unwrap()
+                .0,
+            "±25 mmu"
+        );
+        assert_eq!(
+            tolerance("±10 ppm precursor tolerance", "precursor")
+                .unwrap()
+                .0,
+            "±10 ppm"
+        );
         assert!(dissociation(&facts).unwrap().0.contains("MS:1000422"));
     }
 
@@ -3682,13 +3730,16 @@ mod tests {
         };
         assert_eq!(
             protocol_enzyme(&lysc).map(|e| e.0),
-            Some("NT=Lys-C;AC=MS:1001309")
+            Some("NT=Lys-C;AC=MS:1001309".into())
         );
         let two = ProjectFacts {
             sample_protocol: "digested with Lys-C and trypsin".into(),
             ..Default::default()
         };
-        assert!(protocol_enzyme(&two).is_none());
+        assert_eq!(
+            protocol_enzyme(&two).map(|e| e.0),
+            Some("NT=Lys-C;AC=MS:1001309 | NT=Trypsin;AC=MS:1001251".into())
+        );
         let elastase = ProjectFacts {
             sample_protocol: "digested with elastase".into(),
             ..Default::default()
@@ -3702,14 +3753,17 @@ mod tests {
         };
         assert_eq!(
             protocol_enzyme(&referenced).map(|e| e.0),
-            Some("NT=Trypsin;AC=MS:1001251")
+            Some("NT=Trypsin;AC=MS:1001251".into())
         );
         let own_two = ProjectFacts {
             sample_protocol: "Lys-C and trypsin digestion as in PXD051640.".into(),
             referenced_protocol: "Trypsin digestion.".into(),
             ..Default::default()
         };
-        assert!(protocol_enzyme(&own_two).is_none());
+        assert_eq!(
+            protocol_enzyme(&own_two).map(|e| e.0),
+            Some("NT=Lys-C;AC=MS:1001309 | NT=Trypsin;AC=MS:1001251".into())
+        );
         // Protocols "Not available": trypsin from the project description,
         // also as the X!Tandem cleavage rule next to a misspelled name.
         let described = ProjectFacts {
@@ -3721,7 +3775,7 @@ mod tests {
         };
         assert_eq!(
             protocol_enzyme(&described).map(|e| e.0),
-            Some("NT=Trypsin;AC=MS:1001251")
+            Some("NT=Trypsin;AC=MS:1001251".into())
         );
         // Another enzyme in the description gives no value.
         let described_lysc = ProjectFacts {
