@@ -20498,10 +20498,15 @@ mod tests {
         };
         let mut evidence = evidence;
         if let Ok(dir) = std::env::var("REPLAY_LEGEND_DIR") {
+            // An explicit override must apply: a missing or malformed legend
+            // fails the replay instead of silently keeping the saved one.
             let path = Path::new(&dir).join(format!("{}.design_legend.json", evidence.accession));
-            if let Ok(text) = fs::read_to_string(path) {
-                evidence.template_context.design_legend = serde_json::from_str(&text).ok();
-            }
+            let text = fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("REPLAY_LEGEND_DIR {}: {err}", path.display()));
+            evidence.template_context.design_legend = Some(
+                serde_json::from_str(&text)
+                    .unwrap_or_else(|err| panic!("REPLAY_LEGEND_DIR {}: {err}", path.display())),
+            );
         }
         let state: ScientificWorkspaceState =
             serde_json::from_str(&fs::read_to_string(st).unwrap()).unwrap();

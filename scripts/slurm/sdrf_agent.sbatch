@@ -88,14 +88,28 @@ CLI=("$CONTAINER_BIN" exec --cleanenv "${BINDS[@]}" "$PRIDE_SCP_SIF" /usr/bin/en
 "${CLI[@]}" sh -c 'command -v "$1" >/dev/null && "$1" --help >/dev/null' _ "$PARSE_SDRF" \
   || { echo "ERROR: validator '$PARSE_SDRF' is not executable inside $PRIDE_SCP_SIF" >&2; exit 2; }
 
-# The loopback port is visible to other jobs on the node. Accept the server only
-# when the listening socket belongs to this job's own ollama process. `ss -p`
+# The loopback port is visible to other jobs on the node, including other jobs
+# of the same user. Accept the server only when the listening socket belongs to
+# a process descended from this job's `ollama serve` launch (SERVER_PID). `ss -p`
 # shows the owner only for processes of the current user, so a listener with no
 # visible owner is never accepted.
+descends_from_server() {
+  local pid=$1
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    [ "$pid" = "$SERVER_PID" ] && return 0
+    pid=$(awk '/^PPid:/ {print $2}' "/proc/$pid/status" 2>/dev/null)
+  done
+  return 1
+}
 port_owned_by_ollama() {
-  local listeners
+  local listeners pid
   listeners=$(ss -ltnpH "sport = :$PORT" 2>/dev/null)
-  [[ $listeners == *'users:(("ollama"'* ]] && return 0
+  if [[ $listeners == *'users:(("ollama"'* ]]; then
+    pid=$(sed -n 's/.*users:(("ollama",pid=\([0-9]*\).*/\1/p' <<< "$listeners" | head -1)
+    descends_from_server "$pid" && return 0
+    echo "ERROR: port $PORT is held by an ollama server of another job: $listeners" >&2
+    exit 2
+  fi
   if [[ $listeners == *'users:'* ]]; then
     echo "ERROR: port $PORT is held by another process: $listeners" >&2
     exit 2
@@ -107,7 +121,7 @@ port_owned_by_ollama() {
 SERVER_PID=$!
 READY=0
 for _ in $(seq 1 90); do
-  if port_owned_by_ollama && curl --silent --fail "http://$HOST/api/version" >/dev/null; then READY=1; break; fi
+  if port_owned_by_ollama && curl --silent --fail --max-time 5 "http://$HOST/api/version" >/dev/null; then READY=1; break; fi
   kill -0 "$SERVER_PID" 2>/dev/null || { tail -80 "$LOGS/ollama.log"; exit 2; }
   sleep 2
 done

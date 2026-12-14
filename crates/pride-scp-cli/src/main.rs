@@ -253,7 +253,7 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
         /// Re-apply the gates to the legends already in --output (no model call).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "dry_run")]
         resolve_only: bool,
         /// Ontology label TSV from tools/export_ontology_labels.py.
         #[arg(long)]
@@ -621,7 +621,7 @@ async fn main() -> Result<()> {
                         .filter(|l| !l.is_empty() && !l.starts_with('#')),
                 );
             }
-            let (labelled, with_rules) = run_design_legends(&SdrfDesignLegendOptions {
+            let summary = run_design_legends(&SdrfDesignLegendOptions {
                 snapshot_dir: snapshot,
                 annotations_dir,
                 publication_manifest,
@@ -635,7 +635,13 @@ async fn main() -> Result<()> {
                 ontology_labels,
             })
             .await?;
-            println!("{{\"labelled\": {labelled}, \"with_rules\": {with_rules}}}");
+            println!("{}", serde_json::to_string(&summary)?);
+            if !summary.failed.is_empty() {
+                anyhow::bail!(
+                    "design legend failed for {} accession(s)",
+                    summary.failed.len()
+                );
+            }
         }
         Command::SdrfAgent {
             accessions,

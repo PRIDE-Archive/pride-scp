@@ -2273,6 +2273,9 @@ pub(crate) fn project_to_templates(
     }
 
     let mut filled: BTreeSet<(String, String)> = BTreeSet::new();
+    // (row, column) cells that hold a template default rather than a source
+    // value; the design legend may replace only these.
+    let mut defaulted: BTreeSet<(usize, String)> = BTreeSet::new();
     let mut out_rows = Vec::with_capacity(project_rows.len());
     for row in &project_rows {
         let data_file = source_index("comment[data file]")
@@ -2509,6 +2512,7 @@ pub(crate) fn project_to_templates(
                             "1".into(),
                             "no replicate number in sources (template convention)".into(),
                         );
+                        defaulted.insert((out_rows.len(), name.clone()));
                     }
                 }
                 "comment[fraction identifier]" if is_missing(&existing) => {
@@ -2542,6 +2546,7 @@ pub(crate) fn project_to_templates(
                             "no fractionation in protocol or file names (template convention)"
                                 .into(),
                         );
+                        defaulted.insert((out_rows.len(), name.clone()));
                     } else {
                         // A fractionated protocol without a file-level mapping still
                         // needs a numeric value. `1` is the template convention for
@@ -2552,6 +2557,7 @@ pub(crate) fn project_to_templates(
                             "fractionation mentioned but no per-file fraction source (template convention)"
                                 .into(),
                         );
+                        defaulted.insert((out_rows.len(), name.clone()));
                     }
                 }
                 "comment[technical replicate]" if is_missing(&existing) => {
@@ -2615,6 +2621,7 @@ pub(crate) fn project_to_templates(
                             "1".into(),
                             "no repeated injection in protocol or file names".into(),
                         );
+                        defaulted.insert((out_rows.len(), name.clone()));
                     }
                 }
                 "comment[reduction reagent]" if is_unresolved(&existing) => {
@@ -2678,7 +2685,13 @@ pub(crate) fn project_to_templates(
             format!("{column} filled from {source}"),
         ));
     }
-    crate::design_legend::apply_design_legend(&mut ordered, &mut out_rows, ctx, &mut issues);
+    crate::design_legend::apply_design_legend(
+        &mut ordered,
+        &mut out_rows,
+        &defaulted,
+        ctx,
+        &mut issues,
+    );
     drop_empty_columns(&mut ordered, &mut out_rows, &added_optional);
     // Recommended columns that do not allow `not available` (sample type in
     // templates 2.0.0, for example) are left out when no source gives a

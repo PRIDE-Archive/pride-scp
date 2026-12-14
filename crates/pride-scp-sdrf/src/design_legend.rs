@@ -131,12 +131,16 @@ pub(crate) fn load_run_labels(annotations_dir: &Path, accession: &str) -> Vec<Ru
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    let mut lines = text.lines();
-    let Some(header) = lines.next() else {
+    // `tools/run_labels.py` writes with Python's csv module, which quotes
+    // cells that hold a tab, quote or newline.
+    let mut reader = csv::ReaderBuilder::new()
+        .delimiter(b'\t')
+        .flexible(true)
+        .from_reader(text.as_bytes());
+    let Ok(header) = reader.headers().cloned() else {
         return Vec::new();
     };
-    let cols: Vec<&str> = header.split('\t').collect();
-    let at = |name: &str| cols.iter().position(|c| *c == name);
+    let at = |name: &str| header.iter().position(|c| c == name);
     let (Some(f), Some(c), Some(v), Some(s), sheet) = (
         at("data_file"),
         at("column"),
@@ -146,10 +150,11 @@ pub(crate) fn load_run_labels(annotations_dir: &Path, accession: &str) -> Vec<Ru
     ) else {
         return Vec::new();
     };
-    lines
-        .filter_map(|line| {
-            let cells: Vec<&str> = line.split('\t').collect();
-            let get = |i: usize| cells.get(i).copied().unwrap_or("").trim().to_string();
+    reader
+        .records()
+        .filter_map(Result::ok)
+        .filter_map(|cells| {
+            let get = |i: usize| cells.get(i).unwrap_or("").trim().to_string();
             let (data_file, value) = (get(f), get(v));
             if data_file.is_empty() || value.is_empty() {
                 return None;
@@ -547,8 +552,10 @@ pub struct SdrfDesignLegendOptions {
 }
 
 /// Write `<output>/<PXD>.design_legend.json` (and the prompt) for each
-/// accession with run labels. Returns (accessions with labels, with rules).
-pub async fn run_design_legends(opts: &SdrfDesignLegendOptions) -> anyhow::Result<(usize, usize)> {
+/// accession with run labels, and the gated per-run values.
+pub async fn run_design_legends(
+    opts: &SdrfDesignLegendOptions,
+) -> anyhow::Result<DesignLegendSummary> {
     std::fs::create_dir_all(&opts.output_dir)?;
     let loaded = opts
         .ontology_labels
@@ -558,8 +565,15 @@ pub async fn run_design_legends(opts: &SdrfDesignLegendOptions) -> anyhow::Resul
         anyhow::bail!("no ontology labels in {:?}", opts.ontology_labels);
     }
     let terms = loaded.as_ref().or_else(|| ontology_terms());
-    let (mut labelled, mut with_rules) = (0, 0);
+    let mut summary = DesignLegendSummary::default();
+    // One run per accession, however often it is listed.
+    let mut seen = BTreeSet::new();
     for accession in &opts.accessions {
+        let accession = accession.trim().to_ascii_uppercase();
+        if accession.is_empty() || !seen.insert(accession.clone()) {
+            continue;
+        }
+        let accession = &accession;
         let annotate = crate::SdrfAnnotateOptions {
             snapshot_dir: opts.snapshot_dir.clone(),
             annotations_dir: opts.annotations_dir.clone(),
@@ -580,6 +594,9 @@ pub async fn run_design_legends(opts: &SdrfDesignLegendOptions) -> anyhow::Resul
             Ok(e) => e,
             Err(err) => {
                 log::warn!("{accession}: evidence: {err:#}");
+                summary
+                    .failed
+                    .push(format!("{accession}: evidence: {err:#}"));
                 continue;
             }
         };
@@ -597,7 +614,7 @@ pub async fn run_design_legends(opts: &SdrfDesignLegendOptions) -> anyhow::Resul
         let Some((_, prompt)) = legend_request(accession, &ctx, &evidence.evidence, &runs) else {
             continue;
         };
-        labelled += 1;
+        summary.labelled += 1;
         std::fs::write(
             opts.output_dir
                 .join(format!("{accession}.design_legend.prompt.txt")),
@@ -609,12 +626,27 @@ pub async fn run_design_legends(opts: &SdrfDesignLegendOptions) -> anyhow::Resul
         let saved = opts
             .output_dir
             .join(format!("{accession}.design_legend.json"));
+        let values_path = opts
+            .output_dir
+            .join(format!("{accession}.design_legend.values.json"));
+        // A failed run must not leave an earlier result in place.
+        let _ = std::fs::remove_file(&values_path);
         let legend = if opts.resolve_only {
-            std::fs::read_to_string(&saved)
-                .ok()
-                .and_then(|t| serde_json::from_str::<DesignLegend>(&t).ok())
+            match std::fs::read_to_string(&saved)
+                .map_err(anyhow::Error::from)
+                .and_then(|t| Ok(serde_json::from_str::<DesignLegend>(&t)?))
+            {
+                Ok(legend) => legend,
+                Err(err) => {
+                    log::warn!("{accession}: saved legend {}: {err:#}", saved.display());
+                    summary
+                        .failed
+                        .push(format!("{accession}: saved legend: {err:#}"));
+                    continue;
+                }
+            }
         } else {
-            call_design_legend(
+            let Some(legend) = call_design_legend(
                 &opts.ollama_url,
                 &opts.model,
                 opts.timeout_seconds,
@@ -624,25 +656,40 @@ pub async fn run_design_legends(opts: &SdrfDesignLegendOptions) -> anyhow::Resul
                 &runs,
             )
             .await
+            else {
+                continue;
+            };
+            std::fs::write(&saved, serde_json::to_string_pretty(&legend)?)?;
+            legend
         };
-        if let Some(legend) = legend {
-            with_rules += usize::from(!legend.rules.is_empty());
-            std::fs::write(
-                opts.output_dir
-                    .join(format!("{accession}.design_legend.json")),
-                serde_json::to_string_pretty(&legend)?,
-            )?;
-            // Per-run values after the gates, for measurement.
-            let (values, rejected) =
-                resolve_legend(&legend, &ctx.run_labels, &runs, &ctx.facts, terms);
-            std::fs::write(
-                opts.output_dir
-                    .join(format!("{accession}.design_legend.values.json")),
-                serde_json::to_string_pretty(&json!({"values": values, "rejected": rejected}))?,
-            )?;
+        if !legend.error.is_empty() {
+            log::warn!("{accession}: design legend: {}", legend.error);
+            summary
+                .failed
+                .push(format!("{accession}: model call: {}", legend.error));
+            continue;
         }
+        summary.with_rules += usize::from(!legend.rules.is_empty());
+        // Per-run values after the gates, for measurement.
+        let (values, rejected) = resolve_legend(&legend, &ctx.run_labels, &runs, &ctx.facts, terms);
+        std::fs::write(
+            &values_path,
+            serde_json::to_string_pretty(&json!({"values": values, "rejected": rejected}))?,
+        )?;
     }
-    Ok((labelled, with_rules))
+    Ok(summary)
+}
+
+/// Result of `run_design_legends`.
+#[derive(Debug, Default, Serialize)]
+pub struct DesignLegendSummary {
+    /// Accessions with run labels (a prompt was written).
+    pub labelled: usize,
+    /// Accessions whose legend has rules.
+    pub with_rules: usize,
+    /// `<PXD>: reason` for model calls that failed and saved legends that
+    /// could not be read.
+    pub failed: Vec<String>,
 }
 
 /// An organism part is one that PRIDE declares for the project (same words,
@@ -917,6 +964,120 @@ pub(crate) fn ontology_terms() -> Option<&'static OntologyTerms> {
         .as_ref()
 }
 
+/// Words a quote must contain before a label part becomes a time, dose or
+/// age (word starts, after a space).
+fn part_concept_words(column: &str) -> Option<&'static [&'static str]> {
+    match column {
+        "characteristics[time]" => Some(&[
+            "time", "h ", "hr", "hour", "min", "day", "week", "month", "post", "after",
+        ]),
+        "characteristics[dose]" => Some(&[
+            "dose",
+            "concentration",
+            "µg",
+            "ug ",
+            "mg ",
+            "ng ",
+            "nm ",
+            "um ",
+            "µm",
+            "mm ",
+            "mol",
+        ]),
+        "characteristics[age]" => Some(&["age", "aged", "old", "year", "week", "month", "day"]),
+        _ => None,
+    }
+}
+
+/// Names that a quote may use for a PRIDE organism fact such as `Homo
+/// sapiens (human)|NEWT:9606`: the scientific name, its `H. sapiens` form,
+/// the PRIDE common name and the usual words for it.
+fn organism_names(fact: &str) -> Vec<String> {
+    let label = fact.split('|').next().unwrap_or(fact).trim();
+    let scientific = crate::template_projection::organism_name(fact);
+    let mut names = vec![scientific.clone()];
+    let mut words = scientific.split_whitespace();
+    if let (Some(genus), Some(species)) = (words.next(), words.next()) {
+        if let Some(initial) = genus.chars().next() {
+            names.push(format!("{initial} {species}"));
+        }
+    }
+    if let (Some(open), Some(close)) = (label.find(" ("), label.rfind(')')) {
+        if open + 2 < close {
+            names.push(label[open + 2..close].to_string());
+        }
+    }
+    let common: &[&str] = match normalize(&scientific).as_str() {
+        "homo sapiens" => &["human", "humans", "patient", "patients"],
+        "mus musculus" => &["mouse", "mice", "murine"],
+        "rattus norvegicus" => &["rat", "rats"],
+        "bos taurus" => &["bovine", "cow", "cattle"],
+        "sus scrofa" => &["pig", "porcine"],
+        "gallus gallus" => &["chicken"],
+        "danio rerio" => &["zebrafish"],
+        "saccharomyces cerevisiae" => &["yeast"],
+        "escherichia coli" => &["e coli"],
+        _ => &[],
+    };
+    names.extend(common.iter().map(|s| s.to_string()));
+    names
+}
+
+fn collapse_whitespace(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The number of replicates or fractions a (padded) quote states:
+/// `duplicates` 2, `biological triplicates` 3, `six fractions` 6, `5
+/// biological replicates` 5. None when it states no count or two different
+/// counts.
+fn stated_count(quote: &str) -> Option<usize> {
+    const WORDS: &[(&str, usize)] = &[
+        ("two", 2),
+        ("three", 3),
+        ("four", 4),
+        ("five", 5),
+        ("six", 6),
+        ("seven", 7),
+        ("eight", 8),
+        ("nine", 9),
+        ("ten", 10),
+        ("twelve", 12),
+    ];
+    const PLEX: &[(&str, usize)] = &[
+        ("duplicate", 2),
+        ("duplicates", 2),
+        ("triplicate", 3),
+        ("triplicates", 3),
+        ("quadruplicate", 4),
+        ("quadruplicates", 4),
+    ];
+    let words: Vec<&str> = quote.split_whitespace().collect();
+    let mut counts = BTreeSet::new();
+    for (i, w) in words.iter().enumerate() {
+        if let Some((_, n)) = PLEX.iter().find(|(p, _)| p == w) {
+            counts.insert(*n);
+        }
+        if ["replicates", "fractions", "replicate", "fraction"].contains(w) {
+            // `three biological replicates`, `6 fractions`
+            for back in 1..=2 {
+                let Some(prev) = i.checked_sub(back).map(|j| words[j]) else {
+                    break;
+                };
+                let n = prev
+                    .parse::<usize>()
+                    .ok()
+                    .or_else(|| WORDS.iter().find(|(p, _)| *p == prev).map(|(_, n)| *n));
+                if let Some(n) = n {
+                    counts.insert(n);
+                    break;
+                }
+            }
+        }
+    }
+    (counts.len() == 1).then(|| counts.into_iter().next().unwrap())
+}
+
 /// Per run, per SDRF column: the value of the rules that pass the gates, and
 /// the gate rejections.
 pub(crate) fn resolve_legend(
@@ -927,16 +1088,23 @@ pub(crate) fn resolve_legend(
     terms: Option<&OntologyTerms>,
 ) -> (BTreeMap<String, BTreeMap<String, String>>, Vec<String>) {
     let mut rejected = Vec::new();
-    let text = padded(&legend.text);
+    let mut over_count: BTreeSet<String> = BTreeSet::new();
     let labels = labels_with_file_names(labels, runs);
     // Column key -> label value -> files.
     let grouped: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> =
         label_columns(&labels).into_iter().collect();
-    let organisms: BTreeSet<String> = facts
+    // Normalized scientific name -> PRIDE organism fact.
+    let organisms: BTreeMap<String, String> = facts
         .organisms
         .iter()
-        .map(|o| normalize(&crate::template_projection::organism_name(o)))
+        .map(|o| {
+            (
+                normalize(&crate::template_projection::organism_name(o)),
+                o.clone(),
+            )
+        })
         .collect();
+    let text_verbatim = collapse_whitespace(&legend.text);
     let mut proposals: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for rule in &legend.rules {
         let column = rule.sdrf_column.trim();
@@ -945,6 +1113,9 @@ pub(crate) fn resolve_legend(
             continue;
         }
         let quote = padded(&rule.quote);
+        // The quote as written, whitespace collapsed: it must occur as is in
+        // the text the model saw (normalized forms serve the word checks).
+        let verbatim = collapse_whitespace(&rule.quote);
         // (label, files) the rule applies to.
         let targets: Vec<(String, BTreeSet<String>)> = if rule.match_kind == "all" {
             vec![(String::new(), runs.iter().cloned().collect())]
@@ -993,7 +1164,7 @@ pub(crate) fn resolve_legend(
             ));
             continue;
         }
-        let quote_ok = || !quote.trim().is_empty() && text.contains(&quote);
+        let quote_ok = || !verbatim.is_empty() && text_verbatim.contains(&verbatim);
         // Replicate, fraction and individual numbers: the quote must be
         // project text that names the concept, so a numbered label is not
         // read as the wrong kind of number (PXD004998 'experimental
@@ -1013,6 +1184,17 @@ pub(crate) fn resolve_legend(
                         "{column}: position rules are for identifiers and numbers"
                     ));
                     break;
+                }
+                // A label part is a time, dose or age only when the quote
+                // says the labels carry one; a sample identifier is not a
+                // grounded time point.
+                if let Some(words) = part_concept_words(column) {
+                    if !quote_ok() || !words.iter().any(|w| quote.contains(&format!(" {w}"))) {
+                        rejected.push(format!(
+                            "{column}: the quote does not state what the label part measures"
+                        ));
+                        break;
+                    }
                 }
                 let parts = label_parts(&label);
                 let Some(part) = parts.get(rule.position) else {
@@ -1088,10 +1270,19 @@ pub(crate) fn resolve_legend(
                         }
                     }
                 } else if column == "characteristics[organism]" {
-                    if !organisms.contains(&normalize(&value)) {
+                    let Some(fact) = organisms.get(&normalize(&value)) else {
                         rejected.push(format!(
                             "{column}={value}: not a PRIDE organism of the project"
                         ));
+                        break;
+                    };
+                    // The quote names this organism, not only another one
+                    // that PRIDE also declares.
+                    if !organism_names(fact)
+                        .iter()
+                        .any(|n| quote.contains(&padded(n)))
+                    {
+                        rejected.push(format!("{column}={value}: the quote does not name it"));
                         break;
                     }
                     value
@@ -1137,6 +1328,22 @@ pub(crate) fn resolve_legend(
             if NUMBER_COLUMNS.contains(&column) && positive_integer(&value).is_none() {
                 continue;
             }
+            // `biological triplicates` allows replicate numbers 1 to 3 only
+            // (PXD002401 experiments E1..E6 are not six replicates).
+            if let (Some(count), Some(n)) = (
+                stated_count(&quote),
+                positive_integer(&value).and_then(|n| n.parse::<usize>().ok()),
+            ) {
+                if NUMBER_COLUMNS.contains(&column) && n > count {
+                    rejected.push(format!(
+                        "{column}={value}: above the count of {count} that the quote states; no {column} values"
+                    ));
+                    // One number outside the stated count puts the whole
+                    // numbering in doubt.
+                    over_count.insert(column.to_string());
+                    continue;
+                }
+            }
             for file in files {
                 proposals
                     .entry((file, column.to_string()))
@@ -1147,6 +1354,9 @@ pub(crate) fn resolve_legend(
     }
     let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for ((file, column), values) in proposals {
+        if over_count.contains(&column) {
+            continue;
+        }
         if values.len() == 1 {
             out.entry(file)
                 .or_default()
@@ -1167,15 +1377,18 @@ fn is_placeholder(value: &str) -> bool {
 pub(crate) fn apply_design_legend(
     headers: &mut Vec<String>,
     rows: &mut [Vec<String>],
+    defaults: &BTreeSet<(usize, String)>,
     ctx: &TemplateContext,
     issues: &mut Vec<ValidationIssue>,
 ) {
-    apply_design_legend_with(headers, rows, ctx, issues, ontology_terms());
+    apply_design_legend_with(headers, rows, defaults, ctx, issues, ontology_terms());
 }
 
+/// `defaults` are the (row, column) cells that hold a template default.
 fn apply_design_legend_with(
     headers: &mut Vec<String>,
     rows: &mut [Vec<String>],
+    defaults: &BTreeSet<(usize, String)>,
     ctx: &TemplateContext,
     issues: &mut Vec<ValidationIssue>,
     terms: Option<&OntologyTerms>,
@@ -1183,6 +1396,15 @@ fn apply_design_legend_with(
     let Some(legend) = ctx.design_legend.as_ref() else {
         return;
     };
+    if !legend.error.is_empty() {
+        // The model call failed: no legend values, and the run says why.
+        issues.push(warning(
+            "design legend",
+            "design_legend_model_failed",
+            legend.error.clone(),
+        ));
+        return;
+    }
     let Some(data_col) = headers.iter().position(|h| h == "comment[data file]") else {
         return;
     };
@@ -1261,17 +1483,16 @@ fn apply_design_legend_with(
             .iter()
             .position(|h| h == "comment[data file]")
             .unwrap_or(data_col);
-        let existing: BTreeSet<String> = rows.iter().map(|r| r[j].trim().to_string()).collect();
-        let default_number = NUMBER_COLUMNS.contains(&column.as_str())
-            && existing.len() == 1
-            && existing.contains("1");
+        let existing_column = column.as_str();
         let mut written = 0;
         let mut kept = 0;
-        for r in rows.iter_mut() {
+        for (i, r) in rows.iter_mut().enumerate() {
             let Some(v) = values.get(&r[data_col]).and_then(|m| m.get(column)) else {
                 continue;
             };
-            if is_placeholder(&r[j]) || default_number {
+            // A template default (`1` with no source) may be replaced; a
+            // source-backed value, even `1`, stays.
+            if is_placeholder(&r[j]) || defaults.contains(&(i, existing_column.to_string())) {
                 r[j] = v.clone();
                 written += 1;
             } else if r[j].trim() != v {
@@ -1415,7 +1636,18 @@ mod tests {
             })
             .collect();
         let mut issues = Vec::new();
-        apply_design_legend_with(&mut headers, &mut rows, &ctx, &mut issues, Some(&terms));
+        // Rows 0 and 1 hold the template default; rows 2 and 3 a source `1`.
+        let defaults: BTreeSet<(usize, String)> = [0, 1]
+            .map(|i| (i, "comment[technical replicate]".to_string()))
+            .into();
+        apply_design_legend_with(
+            &mut headers,
+            &mut rows,
+            &defaults,
+            &ctx,
+            &mut issues,
+            Some(&terms),
+        );
         assert_eq!(headers[2], "characteristics[disease]");
         assert_eq!(headers[3], "characteristics[individual]");
         let tr = headers
@@ -1424,9 +1656,69 @@ mod tests {
             .unwrap();
         assert_eq!(
             rows.iter().map(|r| r[tr].as_str()).collect::<Vec<_>>(),
-            ["1", "2", "1", "2"]
+            ["1", "2", "1", "1"]
         );
         assert_eq!(rows[2][2], "colorectal cancer");
+
+        // A failed model call writes nothing and says so.
+        let failed = TemplateContext {
+            design_legend: Some(DesignLegend {
+                error: "timeout".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut issues = Vec::new();
+        let before = rows.clone();
+        apply_design_legend_with(
+            &mut headers,
+            &mut rows,
+            &defaults,
+            &failed,
+            &mut issues,
+            Some(&terms),
+        );
+        assert_eq!(rows, before);
+        assert_eq!(issues[0].code, "design_legend_model_failed");
+    }
+
+    #[test]
+    fn quotes_are_verbatim_and_name_their_organism_and_measure() {
+        let col = "d.txt||Sample".to_string();
+        let l = labels(&[("a.raw", &col, "M_24h_1"), ("b.raw", &col, "H_0h_1")]);
+        let runs: Vec<String> = ["a.raw", "b.raw"].map(String::from).to_vec();
+        let columns: Vec<String> = label_columns(&labels_with_file_names(&l, &runs))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        let key = format!("C{}", columns.iter().position(|c| *c == col).unwrap() + 1);
+        let facts = ProjectFacts {
+            organisms: vec![
+                "Homo sapiens (human)|NEWT:9606".into(),
+                "Mus musculus (mouse)|NEWT:10090".into(),
+            ],
+            ..Default::default()
+        };
+        let org = "characteristics[organism]";
+        let time = "characteristics[time]";
+        let legend = DesignLegend {
+            columns,
+            text: " Samples M are mouse livers; samples H are human biopsies (patient-matched). Sample identifiers were given in order. ".into(),
+            rules: vec![
+                rule(&key, "token", "", "M", 0, org, "Mus musculus", "Samples M are mouse livers"),
+                // The quote names only the other organism.
+                rule(&key, "token", "", "H", 0, org, "Mus musculus", "samples H are human biopsies"),
+                // Normalized but not verbatim: punctuation was dropped.
+                rule(&key, "token", "", "H", 0, "characteristics[disease]", "normal", "human biopsies patient matched"),
+                // An identifier part read as a time without a time quote.
+                rule(&key, "position", "", "", 1, time, "{part}", "Sample identifiers were given in order."),
+            ],
+            ..Default::default()
+        };
+        let (values, rejected) = resolve_legend(&legend, &l, &runs, &facts, None);
+        assert_eq!(values["a.raw"][org], "Mus musculus");
+        assert!(!values.contains_key("b.raw"), "{values:?}");
+        assert_eq!(rejected.len(), 3, "{rejected:?}");
     }
 
     #[test]
@@ -1520,6 +1812,51 @@ mod tests {
         assert_eq!(values["c.raw"][br], "1");
         assert!(rejected[0].contains("position value"), "{rejected:?}");
         assert_eq!(rejected.len(), 1, "{rejected:?}");
+    }
+
+    #[test]
+    fn run_labels_read_quoted_cells() {
+        let dir = std::env::temp_dir().join(format!("run_labels_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("PXD1")).unwrap();
+        std::fs::write(
+            dir.join("PXD1/PXD1.run_labels.tsv"),
+            "accession\tdata_file\tcolumn\tvalue\tsource_file\tsource_sheet\tsource_row\n\
+             PXD1\ta.raw\tCondition\t\"WT\ttreated \"\"x\"\"\"\tdesign.xlsx\tS1\t2\n",
+        )
+        .unwrap();
+        let l = load_run_labels(&dir, "PXD1");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].value, "WT\ttreated \"x\"");
+        assert_eq!(l[0].column, "design.xlsx|S1|Condition");
+    }
+
+    #[test]
+    fn stated_counts() {
+        assert_eq!(
+            stated_count(&padded("performed as biological triplicates")),
+            Some(3)
+        );
+        assert_eq!(
+            stated_count(&padded("each performed in five biological replicates")),
+            Some(5)
+        );
+        assert_eq!(
+            stated_count(&padded("high-pH reverse phase six fractions")),
+            Some(6)
+        );
+        assert_eq!(
+            stated_count(&padded("24 fractions were collected")),
+            Some(24)
+        );
+        assert_eq!(
+            stated_count(&padded("biological replicates were pooled")),
+            None
+        );
+        assert_eq!(
+            stated_count(&padded("three replicates and 12 fractions")),
+            None
+        );
     }
 
     #[test]
