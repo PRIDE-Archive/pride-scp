@@ -877,12 +877,20 @@ pub(crate) fn resolve_legend(
                 let Some(part) = parts.get(rule.position) else {
                     continue;
                 };
+                let numbers = number_tokens(part);
+                let single = (numbers.len() == 1).then(|| numbers.iter().next().cloned()).flatten();
                 match rule.value.trim() {
                     "{part}" => part.clone(),
-                    "{number}" => match number_tokens(part).into_iter().next() {
-                        Some(n) if number_tokens(part).len() == 1 => n,
-                        _ => continue,
+                    "{number}" => match single {
+                        Some(n) => n,
+                        None => continue,
                     },
+                    // A rule per label that writes the part itself (`09`
+                    // for part `09`, `1` for part `BR1`) says the same as
+                    // the placeholders, for the labels with that part only.
+                    v if v == part.as_str() => part.clone(),
+                    v if positive_integer(v).is_some() && positive_integer(v) == single => single.unwrap(),
+                    v if positive_integer(v).is_some() || label_parts(&rule.label).iter().any(|p| p == v) => continue,
                     _ => {
                         rejected.push(format!("{column}: position value must be {{part}} or {{number}}"));
                         break;
@@ -1248,6 +1256,37 @@ mod tests {
         let (values, rejected) = resolve_legend(&legend, &l, &runs, &facts, None);
         assert!(values.is_empty());
         assert!(rejected[0].contains("not an ontology label"), "{rejected:?}");
+    }
+
+    #[test]
+    fn literal_position_values_apply_to_their_own_part() {
+        let col = "d.txt||Sample".to_string();
+        let l = labels(&[("a.raw", &col, "WT_BR1"), ("b.raw", &col, "WT_BR2"), ("c.raw", &col, "KO_BR1")]);
+        let runs: Vec<String> = ["a.raw", "b.raw", "c.raw"].map(String::from).to_vec();
+        let columns: Vec<String> = label_columns(&labels_with_file_names(&l, &runs))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        let key = format!("C{}", columns.iter().position(|c| *c == col).unwrap() + 1);
+        let br = "characteristics[biological replicate]";
+        let q = "three biological replicates (BR1-BR3)";
+        let legend = DesignLegend {
+            columns,
+            text: format!(" {q} "),
+            rules: vec![
+                rule(&key, "position", "WT_BR1", "", 1, br, "1", q),
+                rule(&key, "position", "WT_BR2", "", 1, br, "2", q),
+                // A literal that is no part of its label is invented.
+                rule(&key, "position", "WT_BR1", "", 1, br, "donor A", q),
+            ],
+            ..Default::default()
+        };
+        let (values, rejected) = resolve_legend(&legend, &l, &runs, &ProjectFacts::default(), None);
+        assert_eq!(values["a.raw"][br], "1");
+        assert_eq!(values["b.raw"][br], "2");
+        assert_eq!(values["c.raw"][br], "1");
+        assert!(rejected[0].contains("position value"), "{rejected:?}");
+        assert_eq!(rejected.len(), 1, "{rejected:?}");
     }
 
     #[test]
