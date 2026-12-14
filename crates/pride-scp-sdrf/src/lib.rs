@@ -2643,6 +2643,7 @@ const DEPOSITOR_ROW_FIELDS: &[&str] = &[
     "genotype",
     "bait",
     "individual",
+    "biological_replicate",
     "time",
     "sample_type",
     "cellosaurus_accession",
@@ -11136,7 +11137,11 @@ fn name_tokens_for_matching(value: &str) -> BTreeSet<String> {
     value
         .split(|ch: char| !ch.is_ascii_alphanumeric())
         .map(str::to_ascii_lowercase)
-        .filter(|token| token.len() >= 4 && token != "raw")
+        .filter(|token| {
+            token.len() >= 4
+                && token != "raw"
+                && !(matches!(token.len(), 4..=8) && token.chars().all(|ch| ch.is_ascii_digit()))
+        })
         .collect()
 }
 
@@ -23262,6 +23267,30 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn depositor_row_loader_preserves_biological_replicate() {
+        let root = scratch("biological_replicate_rows");
+        fs::write(
+            root.join("PXD000001/PXD000001.depositor.row_metadata.tsv"),
+            "accession\tdata_file\tfield\tvalue\tsource_file\nPXD000001\ttp_1.raw\tbiological_replicate\t2\tmap.xlsx\n",
+        )
+        .unwrap();
+        let values =
+            load_depositor_row_values(&root, "PXD000001", &[raw("tp_1.raw", "RAW")], &[]).unwrap();
+        assert_eq!(
+            values
+                .iter()
+                .map(|value| (
+                    value.data_file.as_str(),
+                    value.field.as_str(),
+                    value.value.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            vec![("tp_1.raw", "biological_replicate", "2")]
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn depositor_and_raw_header_instruments_agree_by_model() {
         let root = scratch("instrument_rows");
         let header = "accession\tdata_file\tfield\tvalue\tsource_file\n";
@@ -25146,6 +25175,41 @@ mod read_text_evidence_tests {
             None
         );
     }
+    #[test]
+    fn date_only_parameter_row_does_not_match_raw_file() {
+        let evidence = vec![EvidenceItem {
+            id: "E1".into(),
+            source_kind: "typed_search_parameter_claim".into(),
+            source_label: "parameters:line=1".into(),
+            text: "row_key=2018-08-27 kind=FastaDatabase value=Homo_sapiens.fasta".into(),
+        }];
+        let declared = BTreeMap::from([("homo sapiens".into(), "Homo sapiens".into())]);
+        assert_eq!(
+            search_parameter_row_taxon("2018-08-27", "2018-08-27.raw", &evidence, &declared),
+            None
+        );
+    }
+
+    #[test]
+    fn non_date_parameter_alias_still_matches_raw_file() {
+        let evidence = vec![EvidenceItem {
+            id: "E1".into(),
+            source_kind: "typed_search_parameter_claim".into(),
+            source_label: "parameters:line=1".into(),
+            text: "row_key=2018-08-27_SC02 kind=FastaDatabase value=human.fasta".into(),
+        }];
+        let declared = BTreeMap::from([("homo sapiens".into(), "Homo sapiens".into())]);
+        assert_eq!(
+            search_parameter_row_taxon(
+                "2018-08-27_SC02",
+                "2018-08-27_SC02.raw",
+                &evidence,
+                &declared
+            ),
+            Some("Homo sapiens".into())
+        );
+    }
+
     #[test]
     fn truncated_text_keeps_only_complete_records() {
         let path = std::env::temp_dir().join(format!("read_text_{}.txt", std::process::id()));
