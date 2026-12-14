@@ -190,7 +190,17 @@ pub(crate) fn expand_multiplex_rows(
         channel_sample_map(&facts.data_protocol),
     ];
     let parsed_map = match (parsed_maps[0].as_ref(), parsed_maps[1].as_ref()) {
-        (Some(sample), Some(data)) if sample == data => Some(sample.clone()),
+        (Some(sample), Some(data))
+            if {
+                let mut left = sample.clone();
+                let mut right = data.clone();
+                left.sort();
+                right.sort();
+                left == right
+            } =>
+        {
+            Some(sample.clone())
+        }
         (Some(_), Some(_)) => return None,
         (Some(map), None) | (None, Some(map)) => Some(map.clone()),
         (None, None) => None,
