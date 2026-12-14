@@ -1892,7 +1892,7 @@ fn read_text_evidence(path: &Path, max_chars: usize) -> Result<ReadTextEvidence>
         bail!("PDF requires upstream text extraction; direct PDF parsing is intentionally not duplicated here");
     }
     let byte_budget = max_chars.saturating_mul(4).saturating_add(1);
-    let mut file =
+    let file =
         fs::File::open(path).with_context(|| format!("read manuscript text {}", path.display()))?;
     let mut bytes = Vec::new();
     file.take(byte_budget as u64)
