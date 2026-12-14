@@ -9007,7 +9007,7 @@ fn sample_source_taxon(value: &str) -> Option<String> {
     let binomial = BINOMIAL
         .get_or_init(|| Regex::new(r"\b([A-Z][a-z]+ [a-z]{3,})\b").expect("static binomial regex"));
     let non_source = Regex::new(
-        r"(?i)databas|contaminant|\bsearch|\bfasta\b|reference|listed in (?:the )?metadata|spike|\bstandard\b|\bhost\b(?:\s+(?:used|included|listed)\s+(?:only\s+)?as\s+(?:a\s+)?(?:contaminant|database|reference|search|metadata|non[- ]?sample))",
+        r"(?i)databas|contaminant|\bsearch|\bfasta\b|reference\s+(?:genome|database|proteome|search)|listed in (?:the )?metadata|spike|\bstandard\b|\bhost\b(?:\s+(?:used|included|listed)\s+(?:only\s+)?as\s+(?:a\s+)?(?:contaminant|database|reference|search|metadata|non[- ]?sample))",
     )
     .expect("static non-source regex");
     let mut sources = Vec::new();
@@ -13403,8 +13403,11 @@ mod tests {
             assert_eq!(sample_source_taxon(value), None, "{value}");
         }
         assert_eq!(
-            sample_source_taxon("Homo sapiens host and Mus musculus").as_deref(),
-            None
+            sample_source_taxon(
+                "Homo sapiens reference biological sample and Mus musculus search database"
+            )
+            .as_deref(),
+            Some("Homo sapiens")
         );
         assert_eq!(
             sample_source_taxon(
