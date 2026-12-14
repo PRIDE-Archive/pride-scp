@@ -303,6 +303,63 @@ class DepositorRowMetadataTest(unittest.TestCase):
         # One sex for every file is the project value: not exported.
         self.assertNotIn(("QE1_MS-451_S1.raw", "sex"), got)
 
+    def test_structured_project_tables_preserve_compound_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "design.tsv"
+            path.write_text(
+                "Raw file name\tCondition\tBiological Replicate\tTechnical Replicate\t\t"
+                "Raw file name\tCondition\tBiological Replicate\tTechnical Replicate\n"
+                "TP_1\tPoly I:C_NSCs\t2\t1\t\tPP_1\tSaline_Diff\t3\t2\n"
+                "TP_1R\tPoly I:C_NSCs\t2\t2\t\tPP_1R\tSaline_Diff\t3\t2\n"
+            )
+            known = {
+                "tp_1.raw": "TP_1.raw",
+                "tp_1r.raw": "TP_1R.raw",
+                "pp_1.raw": "PP_1.raw",
+                "pp_1r.raw": "PP_1R.raw",
+            }
+            out, conflicts = ROWS.extract("PXD056291", [path], known)
+        self.assertEqual(conflicts, [])
+        got = {(r["data_file"], r["field"]): r["value"] for r in out}
+        self.assertEqual(got[("TP_1.raw", "treatment")], "Poly I:C")
+        self.assertEqual(got[("TP_1.raw", "cell_type")], "NSCs")
+        self.assertEqual(got[("TP_1.raw", "biological_replicate")], "2")
+        self.assertEqual(got[("TP_1R.raw", "technical_replicate")], "2")
+        self.assertEqual(got[("PP_1.raw", "cell_type")], "Diff")
+
+    def test_structured_experiment_and_sample_tables_are_scoped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            experiment = Path(tmp) / "experimentalDesignTemplate.txt"
+            experiment.write_text(
+                "Name\tFraction\tExperiment\n"
+                "Ctrl_08.raw\t\tCtrl_08_2\n"
+                "CRC_09.raw\t\tCRC_09_3\n"
+                "Ctrl_10.raw\t\tCtrl_10_1\n"
+            )
+            sample = Path(tmp) / "sample.tsv"
+            sample.write_text(
+                "sample_id\tsample\treplicate\n"
+                "bulk_wt.raw\twild type\t1\n"
+                "bulk_mvpa.raw\tMVPA-TurboID\t2\n"
+            )
+            known = {
+                "ctrl_08.raw": "Ctrl_08.raw",
+                "crc_09.raw": "CRC_09.raw",
+                "ctrl_10.raw": "Ctrl_10.raw",
+                "bulk_wt.raw": "bulk_wt.raw",
+                "bulk_mvpa.raw": "bulk_mvpa.raw",
+            }
+            out_038, conflicts_038 = ROWS.extract("PXD038674", [experiment], known)
+            out_071, conflicts_071 = ROWS.extract("PXD071329", [sample], known)
+        self.assertEqual(conflicts_038, [])
+        got_038 = {(r["data_file"], r["field"]): r["value"] for r in out_038}
+        self.assertEqual(got_038[("Ctrl_08.raw", "disease")], "normal")
+        self.assertEqual(got_038[("Ctrl_08.raw", "individual")], "08")
+        self.assertEqual(got_038[("CRC_09.raw", "technical_replicate")], "3")
+        self.assertEqual(conflicts_071, [])
+        got_071 = {(r["data_file"], r["field"]): r["value"] for r in out_071}
+        self.assertEqual(got_071[("bulk_mvpa.raw", "genotype")], "MVPA-TurboID")
+
     def test_run_labels_blocks_results_and_duplicates(self):
         labels_tool = load("run_labels")
         with tempfile.TemporaryDirectory() as tmp:

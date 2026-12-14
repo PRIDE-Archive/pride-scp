@@ -11227,7 +11227,9 @@ fn compile_workspace_with_trusted_partial_sdrf(
     }
 
     issues.extend(crate::apply_depositor_row_values(
-        &headers, &mut rows, evidence,
+        &mut headers,
+        &mut rows,
+        evidence,
     ));
 
     issues.extend(apply_branch_row_selector_isolation_projection(

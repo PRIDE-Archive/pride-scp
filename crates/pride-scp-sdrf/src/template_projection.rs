@@ -626,7 +626,10 @@ fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
             .map(|m| m.start().saturating_sub(whole_start))
             .unwrap_or(0);
         let prefix = c.get(0).map(|m| &m.as_str()[..number_start]).unwrap_or("");
-        if prefix.to_ascii_lowercase().contains(" and ") || setting.is_match(&c[0]) {
+        let has_conjunction = prefix
+            .split_whitespace()
+            .any(|word| matches!(word.to_ascii_lowercase().as_str(), "and" | "or"));
+        if has_conjunction || setting.is_match(&c[0]) {
             continue;
         }
         let unit = match c[2].to_ascii_lowercase().as_str() {

@@ -887,6 +887,23 @@ fn quote_names(quote: &str, value: &str) -> bool {
     !v.trim().is_empty() && quote.contains(v.trim())
 }
 
+fn disease_relationship_supported(label: &str, value: &str, quote: &str) -> bool {
+    let label_words = content_words(label);
+    let label_named = !label_words.is_empty()
+        && label_words.iter().all(|word| {
+            quote.contains(&format!(" {word} "))
+                || quote.contains(&format!(" {word}s "))
+                || quote.contains(&format!(" {word}es "))
+        });
+    let value_named = special_value_supported("characteristics[disease]", value, quote)
+        || quote_names(quote, value)
+        || (!content_words(value).is_empty()
+            && content_words(value)
+                .iter()
+                .all(|word| quote.contains(&format!(" {word} "))));
+    label_named && value_named
+}
+
 /// Every number of a value is a number of the label or the quote (`12
 /// hours` needs a 12 in `12hr` or in the quote).
 fn numbers_supported(value: &str, label: &str, quote: &str) -> bool {
@@ -1476,6 +1493,13 @@ pub(crate) fn resolve_legend(
                             continue;
                         }
                     }
+                } else if column == "characteristics[disease]"
+                    && !disease_relationship_supported(&label, &value, &quote)
+                {
+                    rejected.push(format!(
+                        "{column}={value}: the quote does not relate this disease to label {label:?}"
+                    ));
+                    continue;
                 } else if column == "characteristics[organism]" {
                     let Some(fact) = organisms.get(&normalize(&value)) else {
                         rejected.push(format!(
@@ -2083,6 +2107,25 @@ mod tests {
             rejected[0].contains("not an ontology label"),
             "{rejected:?}"
         );
+    }
+
+    #[test]
+    fn disease_rules_require_label_and_value_in_same_quote() {
+        assert!(disease_relationship_supported(
+            "Control",
+            "normal",
+            &padded("post-mortem brain tissue from controls")
+        ));
+        assert!(!disease_relationship_supported(
+            "HPC",
+            "acute promyelocytic leukemia",
+            &padded("acute promyelocytic leukemia samples")
+        ));
+        assert!(!disease_relationship_supported(
+            "DLB",
+            "dementia with Lewy bodies",
+            &padded("dementia with Lewy bodies and controls")
+        ));
     }
 
     #[test]

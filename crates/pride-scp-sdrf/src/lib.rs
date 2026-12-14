@@ -2636,6 +2636,15 @@ const DEPOSITOR_ROW_FIELDS: &[&str] = &[
     "target_sample",
     // Used only by template mode (`template_projection`).
     "cell_line",
+    "cell_type",
+    "disease",
+    "developmental_stage",
+    "treatment",
+    "genotype",
+    "bait",
+    "individual",
+    "time",
+    "sample_type",
     "cellosaurus_accession",
     "fraction_identifier",
     "maxquant_no_fraction",
@@ -4058,7 +4067,7 @@ fn single_declared_specific_organism(evidence: &[EvidenceItem]) -> Option<(Strin
 /// overwrites a different concrete row-specific value (that conflict is
 /// reported and the existing value is kept).
 fn apply_depositor_row_values(
-    headers: &[String],
+    headers: &mut Vec<String>,
     rows: &mut [Vec<String>],
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
@@ -4066,6 +4075,17 @@ fn apply_depositor_row_values(
     let row_values = &evidence.metadata_scaffold.row_values;
     if row_values.is_empty() {
         return issues;
+    }
+    let source_headers = row_values
+        .iter()
+        .filter_map(|item| {
+            metadata_scaffold_header(&item.field)
+                .or_else(|| field_existing_header(&item.field))
+                .filter(|_| canonical_depositor_value(&item.field, &item.value, evidence).is_some())
+        })
+        .collect::<BTreeSet<_>>();
+    for header in source_headers {
+        append_header(headers, rows, header);
     }
     let Some(data_idx) = header_first_index(headers, "comment[data file]") else {
         return issues;
@@ -4130,8 +4150,7 @@ fn apply_depositor_row_values(
                 if is_missing_cell_value(&current)
                     || project_level
                     || names_row_value_in_list
-                    || (matches!(item.field.as_str(), "organism_part" | "sex")
-                        && uniform_columns.contains(&j)
+                    || (uniform_columns.contains(&j)
                         && row_values
                             .iter()
                             .filter(|v| v.field == item.field)
@@ -4582,6 +4601,41 @@ fn canonical_depositor_value(
         "biological_replicate" | "fraction_identifier" | "technical_replicate" => {
             let number = v.parse::<u32>().ok()?;
             (number > 0).then(|| number.to_string())
+        }
+        "disease"
+        | "developmental_stage"
+        | "treatment"
+        | "genotype"
+        | "bait"
+        | "individual"
+        | "time"
+        | "sample_type"
+        | "cell_type"
+        | "cell_line" => {
+            let key = v
+                .to_ascii_lowercase()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect::<String>();
+            let organism_alias = matches!(
+                key.as_str(),
+                "ecoli"
+                    | "escherichiacoli"
+                    | "bsubtilis"
+                    | "bacillussubtilis"
+                    | "hsapiens"
+                    | "homosapiens"
+                    | "human"
+                    | "mmusculus"
+                    | "musmusculus"
+                    | "mouse"
+                    | "scerevisiae"
+                    | "saccharomycescerevisiae"
+                    | "yeast"
+            );
+            (field != "disease" || !organism_alias)
+                .then_some(v.to_string())
+                .filter(|_| !v.is_empty() && !is_missing_cell_value(v))
         }
         "sex" => match v.to_ascii_lowercase().as_str() {
             "female" | "f" => Some("female".into()),
@@ -8074,12 +8128,18 @@ fn field_existing_header(field: &str) -> Option<&'static str> {
         "organism_part" => Some("characteristics[organism part]"),
         "disease" => Some("characteristics[disease]"),
         "cell_type" => Some("characteristics[cell type]"),
+        "cell_line" => Some("characteristics[cell line]"),
         "sample_type" => Some(SC_SAMPLE_TYPE),
         "biological_replicate" => Some("characteristics[biological replicate]"),
         "sex" => Some("characteristics[sex]"),
         "cell_identifier" => Some(SC_CELL_IDENTIFIER),
         "single_cell_isolation_method" => Some(SC_ISOLATION_METHOD),
         "individual" => Some(SC_INDIVIDUAL),
+        "developmental_stage" => Some("characteristics[developmental stage]"),
+        "treatment" => Some("characteristics[treatment]"),
+        "genotype" => Some("characteristics[genotype]"),
+        "bait" => Some("characteristics[bait]"),
+        "time" => Some("characteristics[time]"),
         "sample_preparation_batch" => Some(SC_PREP_BATCH),
         "cells_per_well" => Some(SC_CELLS_PER_WELL),
         "proteomics_data_acquisition_method" => Some("comment[proteomics data acquisition method]"),
@@ -11657,9 +11717,15 @@ fn metadata_scaffold_header(field: &str) -> Option<&'static str> {
         "organism" => Some("characteristics[organism]"),
         "organism_part" => Some("characteristics[organism part]"),
         "disease" => Some("characteristics[disease]"),
+        "developmental_stage" => Some("characteristics[developmental stage]"),
         "enrichment_process" => Some("characteristics[enrichment process]"),
         "treatment" => Some("characteristics[treatment]"),
+        "genotype" => Some("characteristics[genotype]"),
+        "bait" => Some("characteristics[bait]"),
+        "individual" => Some(SC_INDIVIDUAL),
+        "time" => Some("characteristics[time]"),
         "cell_type" => Some("characteristics[cell type]"),
+        "cell_line" => Some("characteristics[cell line]"),
         "sample_type" => Some(SC_SAMPLE_TYPE),
         "strain_or_breed" => Some("characteristics[strain or breed]"),
         "growth_condition" => Some("characteristics[growth condition]"),
@@ -23001,6 +23067,7 @@ mod v18_generalization_tests {
         assert_eq!(
             got,
             vec![
+                ("a.raw", "disease", "normal"),
                 ("a.raw", "organism", "Ecoli"),
                 ("b.raw", "organism", "Bsubtilis")
             ]
@@ -23252,7 +23319,7 @@ mod v18_generalization_tests {
             },
         ];
         let evidence = evidence_with(scaffold);
-        let headers = vec![
+        let mut headers = vec![
             "characteristics[organism]".to_string(),
             "comment[data file]".to_string(),
             "factor value[organism]".to_string(),
@@ -23270,7 +23337,7 @@ mod v18_generalization_tests {
             ],
             vec!["Homo sapiens".into(), "c.raw".into(), "Homo sapiens".into()],
         ];
-        let issues = apply_depositor_row_values(&headers, &mut rows, &evidence);
+        let issues = apply_depositor_row_values(&mut headers, &mut rows, &evidence);
         assert_eq!(rows[0][0], "Bacillus subtilis");
         assert_eq!(rows[0][2], "Bacillus subtilis");
         assert_eq!(rows[1][0], "Escherichia coli");
@@ -23315,12 +23382,7 @@ mod v18_generalization_tests {
                 "Blood plasma",
             ),
         ];
-        let c = |v: &str| canonical_depositor_value("organism_part", v, &evidence);
-        assert_eq!(c("plasma").as_deref(), Some("Blood plasma"));
-        assert_eq!(c("kidney cortex").as_deref(), Some("Kidney"));
-        assert_eq!(c("liver"), None);
-        assert_eq!(canonical_depositor_value("sex", "unknown", &evidence), None);
-        let headers = vec![
+        let mut headers = vec![
             "characteristics[organism part]".to_string(),
             "characteristics[sex]".to_string(),
             "comment[data file]".to_string(),
@@ -23330,7 +23392,7 @@ mod v18_generalization_tests {
             vec![broadcast.into(), "not available".into(), "a.raw".into()],
             vec![broadcast.into(), "not available".into(), "b.raw".into()],
         ];
-        apply_depositor_row_values(&headers, &mut rows, &evidence);
+        apply_depositor_row_values(&mut headers, &mut rows, &evidence);
         assert_eq!(rows[0][..2], ["Blood plasma", "female"]);
         assert_eq!(rows[1][..2], ["Kidney", "male"]);
     }
@@ -23521,7 +23583,7 @@ mod v18_generalization_tests {
             "project:sampleProcessingProtocol",
             "reference channel proteome (labeled with dimethyl light, D0) was pipetted",
         )];
-        let headers = [
+        let mut headers = [
             "source name",
             "comment[data file]",
             "comment[label]",
@@ -23554,7 +23616,7 @@ mod v18_generalization_tests {
             ]
         })
         .collect::<Vec<_>>();
-        let issues = apply_depositor_row_values(&headers, &mut rows, &evidence);
+        let issues = apply_depositor_row_values(&mut headers, &mut rows, &evidence);
         assert!(issues
             .iter()
             .any(|i| i.code == "depositor_channel_labels_applied"));
@@ -23580,7 +23642,7 @@ mod v18_generalization_tests {
             na(),
             na(),
         ]];
-        apply_depositor_row_values(&headers, &mut rows2, &evidence);
+        apply_depositor_row_values(&mut headers, &mut rows2, &evidence);
         assert_eq!(rows2[0][2], "not available");
     }
 

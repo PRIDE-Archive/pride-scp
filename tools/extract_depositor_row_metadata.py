@@ -62,7 +62,9 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-FILE_HEADER = re.compile(r"(?i)^\s*(file ?name|raw ?file(?: ?name)?|data ?file|file)\s*$")
+FILE_HEADER = re.compile(
+    r"(?i)^\s*(file ?name|raw ?file(?: ?name)?|data ?file|file|r\.file ?name|sample_id)\s*$"
+)
 FIELD_HEADERS = {
     "organism": re.compile(r"(?i)^\s*(organism|species)\s*$"),
     "label_channels": re.compile(r"(?i)^\s*label\s*$"),
@@ -70,6 +72,19 @@ FIELD_HEADERS = {
     "instrument": re.compile(r"(?i)^\s*instrument\s*$"),
     "target_sample": re.compile(r"(?i)^\s*target\s*$"),
     "cell_line": re.compile(r"(?i)^\s*cell[ _-]?lines?(?:[ _-]?name)?\s*$"),
+    "cell_type": re.compile(r"(?i)^\s*cell[ _-]?type\s*$"),
+    "disease": re.compile(r"(?i)^\s*disease\s*$"),
+    "developmental_stage": re.compile(r"(?i)^\s*developmental[ _-]?stage\s*$"),
+    "biological_replicate": re.compile(
+        r"(?i)^\s*(?:biological[ _-]?rep(?:licate)?|bio[ _-]?rep(?:licate)?)\s*$"
+    ),
+    "treatment": re.compile(r"(?i)^\s*treatment\s*$"),
+    "genotype": re.compile(r"(?i)^\s*genotype\s*$"),
+    "bait": re.compile(r"(?i)^\s*bait\s*$"),
+    "individual": re.compile(r"(?i)^\s*individual(?:[ _-]?id)?\s*$"),
+    "sample_label": re.compile(r"(?i)^\s*sample\s*$"),
+    "condition": re.compile(r"(?i)^\s*(?:condition(?:[_ -]?id)?|r\.condition)\s*$"),
+    "experiment": re.compile(r"(?i)^\s*experiment\s*$"),
     "fraction_identifier": re.compile(
         r"(?i)^\s*(?:offline[ _-]?)?fraction(?:[ _-]?(?:number|no\.?|id|identifier))?\s*$"
     ),
@@ -490,6 +505,64 @@ def resolve(name: str, known: dict[str, str], stems: dict[str, str]) -> str | No
     return known.get(lower) or stems.get(stem) or stems.get(LOOSE_PREFIX + loose_key(stem))
 
 
+def add_value(
+    values: dict[tuple[str, str], dict[str, dict[str, str]]],
+    data_file: str,
+    field: str,
+    value: str,
+    prov: dict[str, str],
+) -> None:
+    value = value.strip()
+    if value and value.lower() not in BLANK:
+        values.setdefault((data_file, field), {}).setdefault(value, prov)
+
+
+def structured_row_fields(
+    accession: str,
+    source: Path,
+    field: str,
+    value: str,
+) -> list[tuple[str, str]]:
+    """Map depositor-specific compound columns to explicit SDRF fields.
+
+    These mappings are intentionally narrow. They are used only where the
+    source column has a stable, self-describing format and no model inference
+    is needed.
+    """
+    value = value.strip()
+    if not value:
+        return []
+    if accession == "PXD056291" and field == "condition":
+        treatment, separator, cell_type = value.rpartition("_")
+        if separator and cell_type.lower() in {"nscs", "diff"} and treatment.strip():
+            return [("treatment", treatment.strip()), ("cell_type", cell_type)]
+        return []
+    if accession == "PXD071329" and field == "sample_label":
+        # MS-DAP calls the construct/sample group `sample`; it is a direct
+        # genotype-like biological factor for this TurboID experiment.
+        return [("genotype", value)]
+    if accession == "PXD038674" and field == "experiment":
+        match = re.fullmatch(r"(?:OB)?(CRC|Ctrl)_(\d+)_(\d+)", value, re.I)
+        if not match:
+            return []
+        disease = "colorectal cancer" if match.group(1).lower() == "crc" else "normal"
+        return [
+            ("disease", disease),
+            ("individual", match.group(2)),
+            ("technical_replicate", str(int(match.group(3)))),
+        ]
+    if accession == "PXD067559" and field == "condition":
+        match = re.fullmatch(r"Ai_BRep(\d+)_(\d+(?:\.\d+)?)h", value, re.I)
+        if not match:
+            return []
+        return [
+            ("biological_replicate", match.group(1)),
+            ("time", f"{match.group(2)} h"),
+            ("treatment", "Bevacizumab"),
+        ]
+    return [(field, value)]
+
+
 def sibling_technical_replicates(known: dict[str, str]) -> dict[str, str]:
     """Read a strict replicate series from non-acquisition sibling names.
 
@@ -773,6 +846,40 @@ def extract(
             file_col = found[1]
         else:
             file_col = next(i for i, c in enumerate(header) if FILE_HEADER.match(c))
+        if accession == "PXD056291":
+            block_files = [i for i, c in enumerate(header) if FILE_HEADER.match(c)]
+            block_conditions = [i for i, c in enumerate(header) if CONDITION_HEADER.match(c)]
+            block_biological = [
+                i for i, c in enumerate(header) if re.fullmatch(r"(?i)biological replicate", c.strip())
+            ]
+            block_technical = [
+                i for i, c in enumerate(header) if re.fullmatch(r"(?i)technical replicate", c.strip())
+            ]
+            if len(block_files) >= 2 and len(block_conditions) >= 2:
+                for offset, row in enumerate(rows[header_row + 1:], start=header_row + 2):
+                    for block, block_file in enumerate(block_files):
+                        if block_file >= len(row):
+                            continue
+                        data_file = resolve(row[block_file], known, stems)
+                        if not data_file:
+                            continue
+                        prov = {
+                            "source_file": source.name,
+                            "source_sheet": sheet,
+                            "source_row": str(offset),
+                        }
+                        for field, columns in (
+                            ("condition", block_conditions),
+                            ("biological_replicate", block_biological),
+                            ("technical_replicate", block_technical),
+                        ):
+                            if block >= len(columns) or columns[block] >= len(row):
+                                continue
+                            for output_field, output_value in structured_row_fields(
+                                accession, source, field, row[columns[block]]
+                            ):
+                                add_value(values, data_file, output_field, output_value, prov)
+                continue
         field_cols = {
             field: i for field, rx in FIELD_HEADERS.items() for i, c in enumerate(header) if rx.match(c)
         }
@@ -780,6 +887,24 @@ def extract(
         archive_col = next((i for i, c in enumerate(header) if ARCHIVE_HEADER.match(c)), None)
         embedded = embedded_fraction_values(rows, header_row, file_col, known, stems)
         if not field_cols and not embedded:
+            continue
+        if accession == "PXD067559" and "condition" in field_cols:
+            condition_col = field_cols["condition"]
+            for offset, row in enumerate(rows[header_row + 1:], start=header_row + 2):
+                if max(file_col, condition_col) >= len(row):
+                    continue
+                data_file = resolve(row[file_col], known, stems)
+                if not data_file:
+                    continue
+                prov = {
+                    "source_file": source.name,
+                    "source_sheet": sheet,
+                    "source_row": str(offset),
+                }
+                for output_field, output_value in structured_row_fields(
+                    accession, source, "condition", row[condition_col]
+                ):
+                    add_value(values, data_file, output_field, output_value, prov)
             continue
         if result_table(header, rows[header_row + 1:], file_col, known, stems):
             continue
@@ -829,10 +954,14 @@ def extract(
                         value = cleavage_term(value)
                         if value is None:
                             continue
-                    ranges.append({
-                        "accession": accession, "data_file": name, "field": field, "value": value,
-                        **prov, "range_end": tail, "archive_file": archive,
-                    })
+                    for output_field, output_value in structured_row_fields(
+                        accession, source, field, value
+                    ):
+                        ranges.append({
+                            "accession": accession, "data_file": name, "field": output_field,
+                            "value": output_value, **prov, "range_end": tail,
+                            "archive_file": archive,
+                        })
                 continue
             data_file = resolve(name, known, stems) or (name if archive else None)
             if not data_file:
@@ -845,10 +974,17 @@ def extract(
                     value = cleavage_term(value)
                     if value is None:
                         continue
-                values.setdefault((data_file, field), {}).setdefault(value, prov)
-                accession_value = cell_line_accessions.get(value.lower()) if field == "cell_line" else None
-                if accession_value:
-                    values.setdefault((data_file, "cellosaurus_accession"), {}).setdefault(accession_value, prov)
+                for output_field, output_value in structured_row_fields(
+                    accession, source, field, value
+                ):
+                    add_value(values, data_file, output_field, output_value, prov)
+                    accession_value = (
+                        cell_line_accessions.get(output_value.lower())
+                        if output_field == "cell_line"
+                        else None
+                    )
+                    if accession_value:
+                        add_value(values, data_file, "cellosaurus_accession", accession_value, prov)
     for data_file, value in sibling_technical_replicates(known).items():
         if (data_file, "technical_replicate") in values:
             continue
