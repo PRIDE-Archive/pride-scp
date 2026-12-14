@@ -468,11 +468,12 @@ def stem_index(known: dict[str, str]) -> dict[str, str]:
     # Separator-insensitive stems (`QE1_MS.451_Juan_TP_Sample_1` names
     # `QE1_MS-451_Juan_TP_Sample_1.raw`, PXD056291), unique only.
     loose: dict[str, list[str]] = {}
-    for stem, name in list(index.items()):
-        loose.setdefault(LOOSE_PREFIX + loose_key(stem), []).append(name)
+    for stem, names in counts.items():
+        loose.setdefault(LOOSE_PREFIX + loose_key(stem), []).extend(names)
     for key, names in loose.items():
-        if len(set(names)) == 1:
-            index[key] = names[0]
+        unique = set(names)
+        if len(unique) == 1:
+            index[key] = next(iter(unique))
     return index
 
 
@@ -733,14 +734,17 @@ def extract(
                  "source_row": f"gene symbols of {count} identified proteins"},
             )
         archive = table_archive(source.name, archives or {}) if table_species else None
-        for member in (archives or {}).get(archive or "", []):
-            data_file = resolve(member, known, stems)
-            if data_file and data_file not in per_run:
-                values.setdefault((data_file, "organism"), {}).setdefault(
-                    table_species,
-                    {"source_file": source.name, "source_sheet": sheet,
-                     "source_row": f"gene symbols of every classified run; members of {archive}"},
-                )
+        members = [resolve(member, known, stems) for member in (archives or {}).get(archive or "", [])]
+        # A truncated pridehead_ report may classify only the first runs. Do
+        # not spread that partial observation to the remaining archive members.
+        if archive and members and (not per_run or all(member in per_run for member in members if member)):
+            for data_file in members:
+                if data_file and data_file not in per_run:
+                    values.setdefault((data_file, "organism"), {}).setdefault(
+                        table_species,
+                        {"source_file": source.name, "source_sheet": sheet,
+                         "source_row": f"gene symbols of every classified run; members of {archive}"},
+                    )
         if source.name.startswith("pridehead_"):
             continue
         cut = next(
@@ -775,6 +779,10 @@ def extract(
         range_col = next((i for i, c in enumerate(header) if RANGE_HEADER.match(c)), None)
         archive_col = next((i for i, c in enumerate(header) if ARCHIVE_HEADER.match(c)), None)
         embedded = embedded_fraction_values(rows, header_row, file_col, known, stems)
+        if not field_cols and not embedded:
+            continue
+        if result_table(header, rows[header_row + 1:], file_col, known, stems):
+            continue
         for data_file, (number, source_row) in identical_row_replicates(
             rows, header_row, file_col, known, stems, declared_tech_reps
         ).items():
@@ -782,10 +790,6 @@ def extract(
                 number,
                 {"source_file": source.name, "source_sheet": sheet, "source_row": str(source_row)},
             )
-        if not field_cols and not embedded:
-            continue
-        if result_table(header, rows[header_row + 1:], file_col, known, stems):
-            continue
         fraction_col = field_cols.get("fraction_identifier")
         if fraction_col is not None:
             # A fraction series has at least two fractions of one sample. One
@@ -821,6 +825,10 @@ def extract(
                     value = cell(col)
                     if value.lower() in BLANK:
                         continue
+                    if field == "cleavage_agent":
+                        value = cleavage_term(value)
+                        if value is None:
+                            continue
                     ranges.append({
                         "accession": accession, "data_file": name, "field": field, "value": value,
                         **prov, "range_end": tail, "archive_file": archive,
@@ -856,30 +864,12 @@ def extract(
         value, prov = next(iter(by_value.items()))
         out.append({"accession": accession, "data_file": data_file, "field": field, "value": value, **prov,
                     "range_end": "", "archive_file": ""})
-    # A cleavage agent column is used only when it names two or more agents
-    # for the files of the project (the runs of one project were digested
-    # differently, so no single project value fits). Measured on the 1174
-    # curated projects of sdrf-annotated-datasets that deposit an SDRF-like
-    # table: 10 tables name two or more agents; they agree with the curated
-    # agent on 2461/2555 files. In the 5 projects with disagreements the
-    # curated SDRF gives trypsin for every file, while the protocol names the
-    # depositor's second agent and the file names mark it (`_Chym_`, `_chy_`,
-    # `_L_`/`_T_`). One-agent columns agree on only 0.87 of files (Lys-C of a
-    # Lys-C/trypsin digest, Trypsin/P against Trypsin) and are not used.
-    if len({r["value"] for r in out if r["field"] == "cleavage_agent"}) < 2:
-        out = [r for r in out if r["field"] != "cleavage_agent"]
-    # Organism part and sex columns are used only when they give two or more
-    # values for the files of the project (one value is the project value,
-    # which PRIDE already declares). Measured on the curated SDRFs of
-    # sdrf-annotated-datasets with a deposited SDRF-like table: organism
-    # part mapped to a PRIDE-declared organism part (in the generator) agrees
-    # with the curated value on 2993/3163 files (even accessions) and
-    # 2550/2662 (odd); sex on 4341/4490 and 2257/2387, most disagreements
-    # being a curated `not available`.
-    for field in ("organism_part", "sex"):
-        if len({r["value"].strip().lower() for r in out if r["field"] == field}) < 2:
-            out = [r for r in out if r["field"] != field]
-    return out + ranges, conflicts
+    filtered = out + ranges
+    for field, minimum in (("cleavage_agent", 2), ("organism_part", 2), ("sex", 2)):
+        observed = {r["value"].strip().lower() for r in filtered if r["field"] == field}
+        if len(observed) < minimum:
+            filtered = [r for r in filtered if r["field"] != field]
+    return filtered, conflicts
 
 
 def main() -> int:

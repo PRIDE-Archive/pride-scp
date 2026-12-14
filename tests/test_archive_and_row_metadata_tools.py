@@ -653,6 +653,34 @@ class DepositorRowMetadataTest(unittest.TestCase):
         other = {"projectDescription": "Tissues from liver, kidney and heart cells."}
         self.assertEqual(DEPOSITOR.listed_cell_lines(other, dictionary), [])
 
+    def test_separator_alias_rejects_ambiguous_omitted_candidate(self):
+        known = {
+            "QE1_MS.451.raw": "QE1_MS.451.raw",
+            "QE1_MS-451.raw": "QE1_MS-451.raw",
+        }
+        stems = ROWS.stem_index(known)
+        self.assertIsNone(ROWS.resolve("QE1_MS_451", known, stems))
+
+    def test_range_values_are_normalized_and_project_filters_include_ranges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp) / "overview.tsv"
+            table.write_text(
+                "File raw\tRaw file name\tRaw file name replicates >3\tEnzyme\tSex\n"
+                "a.zip\ta.raw\tb.raw\tTrypsin\tmale\n"
+                "c.zip\tc.raw\td.raw\tLys-C\tfemale\n"
+            )
+            known = {name: name for name in ("a.zip", "c.zip")}
+            out, conflicts = ROWS.extract("PXD000001", [table], known)
+        self.assertEqual(conflicts, [])
+        self.assertEqual(
+            {(row["data_file"], row["field"], row["value"]) for row in out},
+            {
+                ("a.raw", "cleavage_agent", "NT=Trypsin;AC=MS:1001251"),
+                ("a.raw", "sex", "male"),
+                ("c.raw", "cleavage_agent", "NT=Lys-C;AC=MS:1001309"),
+                ("c.raw", "sex", "female"),
+            },
+        )
 
 MQPAR = """<?xml version="1.0"?>
 <MaxQuantParams>
