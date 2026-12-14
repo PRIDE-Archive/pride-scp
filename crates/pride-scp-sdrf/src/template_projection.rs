@@ -62,6 +62,9 @@ pub(crate) struct ProjectFacts {
     /// PRIDE reference lines (authors, title, journal) of the publications.
     #[serde(default)]
     pub references: String,
+    /// PRIDE-declared organism parts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub organism_parts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -156,6 +159,7 @@ pub(crate) fn project_facts(project: &Value) -> ProjectFacts {
             .filter_map(|r| r.get("referenceLine").and_then(Value::as_str))
             .collect::<Vec<_>>()
             .join("\n"),
+        organism_parts: cv_names(project, "organismParts"),
     }
 }
 

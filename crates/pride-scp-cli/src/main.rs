@@ -252,6 +252,9 @@ enum Command {
         /// Write the prompts only.
         #[arg(long)]
         dry_run: bool,
+        /// Re-apply the gates to the legends already in --output (no model call).
+        #[arg(long)]
+        resolve_only: bool,
     },
     /// Run a persistent scientific-agent harness that reconstructs study design before SDRF rows are compiled.
     SdrfAgent {
@@ -604,6 +607,7 @@ async fn main() -> Result<()> {
             model,
             timeout,
             dry_run,
+            resolve_only,
         } => {
             if let Some(path) = accessions_file {
                 accessions.extend(
@@ -623,6 +627,7 @@ async fn main() -> Result<()> {
                 model,
                 timeout_seconds: timeout,
                 dry_run,
+                resolve_only,
             })
             .await?;
             println!("{{\"labelled\": {labelled}, \"with_rules\": {with_rules}}}");

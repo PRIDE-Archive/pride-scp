@@ -211,6 +211,29 @@ fn padded(s: &str) -> String {
     format!(" {} ", normalize(s))
 }
 
+/// True when `token` occurs in `label` as a whole token: the characters
+/// around it are separators, or a digit next to a letter (`WT` in `WT1-1`,
+/// `P` in `S_P10`, `F` never inside `Fusion`).
+pub(crate) fn contains_token(label: &str, token: &str) -> bool {
+    let (hay, needle) = (normalize(label), normalize(token));
+    if needle.is_empty() {
+        return false;
+    }
+    let chars: Vec<char> = hay.chars().collect();
+    let pattern: Vec<char> = needle.chars().collect();
+    let differs = |a: char, b: char| {
+        !(a.is_alphanumeric() && b.is_alphanumeric())
+            || (a.is_alphabetic() && b.is_ascii_digit())
+            || (a.is_ascii_digit() && b.is_alphabetic())
+    };
+    (0..chars.len().saturating_sub(pattern.len() - 1)).any(|i| {
+        chars[i..i + pattern.len()] == pattern[..]
+            && (i == 0 || differs(chars[i - 1], pattern[0]))
+            && (i + pattern.len() == chars.len()
+                || differs(pattern[pattern.len() - 1], chars[i + pattern.len()]))
+    })
+}
+
 /// Label parts for `position` rules: split at `_`, else at `-`, else at spaces.
 pub(crate) fn label_parts(label: &str) -> Vec<String> {
     for sep in ['_', '-', ' '] {
@@ -471,6 +494,8 @@ pub struct SdrfDesignLegendOptions {
     pub timeout_seconds: u64,
     /// Write the prompts only (no model call).
     pub dry_run: bool,
+    /// Re-apply the gates to the legends already in the output directory.
+    pub resolve_only: bool,
 }
 
 /// Write `<output>/<PXD>.design_legend.json` (and the prompt) for each
@@ -517,16 +542,23 @@ pub async fn run_design_legends(opts: &SdrfDesignLegendOptions) -> anyhow::Resul
         if opts.dry_run {
             continue;
         }
-        let legend = call_design_legend(
-            &opts.ollama_url,
-            &opts.model,
-            opts.timeout_seconds,
-            accession,
-            &ctx,
-            &evidence.evidence,
-            &runs,
-        )
-        .await;
+        let saved = opts.output_dir.join(format!("{accession}.design_legend.json"));
+        let legend = if opts.resolve_only {
+            std::fs::read_to_string(&saved)
+                .ok()
+                .and_then(|t| serde_json::from_str::<DesignLegend>(&t).ok())
+        } else {
+            call_design_legend(
+                &opts.ollama_url,
+                &opts.model,
+                opts.timeout_seconds,
+                accession,
+                &ctx,
+                &evidence.evidence,
+                &runs,
+            )
+            .await
+        };
         if let Some(legend) = legend {
             with_rules += usize::from(!legend.rules.is_empty());
             std::fs::write(
@@ -542,6 +574,26 @@ pub async fn run_design_legends(opts: &SdrfDesignLegendOptions) -> anyhow::Resul
         }
     }
     Ok((labelled, with_rules))
+}
+
+/// An organism part is one that PRIDE declares for the project (same words,
+/// or a word subset either way), or, when PRIDE declares none, words of the
+/// run label itself. Castes, conditions and cell types that the model puts in
+/// this column fail both (PXD000084 `queen`, `drone`).
+fn organism_part_supported(value: &str, label: &str, facts: &ProjectFacts) -> bool {
+    let words = |s: &str| content_words(s).into_iter().collect::<BTreeSet<_>>();
+    let v = words(value);
+    if v.is_empty() {
+        return false;
+    }
+    if facts.organism_parts.is_empty() {
+        let l = padded(label);
+        return v.iter().all(|w| l.contains(&format!(" {w} ")));
+    }
+    facts.organism_parts.iter().any(|d| {
+        let d = words(&crate::template_projection::organism_name(d));
+        !d.is_empty() && (d.is_subset(&v) || v.is_subset(&d))
+    })
 }
 
 fn special_value_supported(column: &str, value: &str, support: &str) -> bool {
@@ -601,24 +653,29 @@ pub(crate) fn resolve_legend(
                 rejected.push(format!("{column}: unknown column key {}", rule.column_key));
                 continue;
             };
+            // Channel columns (`channel 127N`) describe the reporter channels
+            // of a run, not the run: they need one row per channel.
+            let header = key
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| legend.columns.get(i.wrapping_sub(1)))
+                .map(|c| c.rsplit('|').next().unwrap_or("").to_ascii_lowercase())
+                .unwrap_or_default();
+            if header.starts_with("channel ") {
+                rejected.push(format!("{column}: channel labels need channel rows"));
+                continue;
+            }
             match rule.match_kind.as_str() {
                 "exact" => values
                     .iter()
                     .filter(|(v, _)| *v == rule.label.trim())
                     .map(|(v, f)| (v.clone(), f.clone()))
                     .collect(),
-                "token" => {
-                    let token = padded(&rule.token);
-                    if token.trim().is_empty() {
-                        Vec::new()
-                    } else {
-                        values
-                            .iter()
-                            .filter(|(v, _)| padded(v).contains(&token))
-                            .map(|(v, f)| (v.clone(), f.clone()))
-                            .collect()
-                    }
-                }
+                "token" => values
+                    .iter()
+                    .filter(|(v, _)| contains_token(v, &rule.token))
+                    .map(|(v, f)| (v.clone(), f.clone()))
+                    .collect(),
                 "position" => values.iter().map(|(v, f)| (v.clone(), f.clone())).collect(),
                 _ => Vec::new(),
             }
@@ -668,6 +725,13 @@ pub(crate) fn resolve_legend(
                             continue;
                         }
                     }
+                } else if column == "characteristics[organism part]"
+                    && !organism_part_supported(&value, &label, facts)
+                {
+                    rejected.push(format!(
+                        "{column}={value}: not a PRIDE organism part of the project, nor a word of the label"
+                    ));
+                    continue;
                 } else if column == "characteristics[organism]" {
                     if !organisms.contains(&normalize(&value)) {
                         rejected.push(format!("{column}={value}: not a PRIDE organism of the project"));
@@ -925,5 +989,11 @@ mod tests {
         assert_eq!(label_parts("Poly I:C_NSCs"), ["Poly I:C", "NSCs"]);
         assert_eq!(label_parts("cyto 3"), ["cyto", "3"]);
         assert_eq!(number_tokens("BRep01"), BTreeSet::from(["1".to_string()]));
+        assert!(contains_token("WT1-1", "WT"));
+        assert!(contains_token("120326_MWMB_P10.raw", "P"));
+        assert!(contains_token("Poly I:C_NSCs", "Poly I:C"));
+        assert!(!contains_token("Fusion_F1", "Fus"));
+        assert!(!contains_token("phospho_1", "P"));
+        assert!(!contains_token("CTR11", "CTR1"));
     }
 }
