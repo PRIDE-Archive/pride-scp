@@ -1,4 +1,5 @@
 use anyhow::{bail, Context, Result};
+use csv::ReaderBuilder;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -180,8 +181,14 @@ impl SampleInformationParser {
         let header_line = lines
             .next()
             .context("sample information is missing a header")?;
-        let headers: Vec<_> = header_line.split('\t').map(str::trim).collect();
-        let index = |name: &str| headers.iter().position(|header| *header == name);
+        let headers: Vec<_> = header_line
+            .split('\t')
+            .map(|header| header.trim().to_ascii_lowercase())
+            .collect();
+        let index = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            headers.iter().position(|header| *header == name)
+        };
         let sample = index(&self.sample_column).context("sample column is missing")?;
         let label = index(&self.label_column).context("label column is missing")?;
         let file = index(&self.file_column).context("file column is missing")?;
@@ -234,12 +241,41 @@ impl SampleInformationParser {
     }
 }
 
-/// Parse a tab-separated sample-information document using conventional column names.
+fn normalize_delimited_text(source: &str, text: &str) -> Result<String> {
+    let delimiter = if source.to_ascii_lowercase().ends_with(".csv") {
+        b','
+    } else {
+        b'\t'
+    };
+    if delimiter == b'\t' {
+        return Ok(text.to_string());
+    }
+    let mut reader = ReaderBuilder::new()
+        .has_headers(false)
+        .delimiter(delimiter)
+        .from_reader(text.as_bytes());
+    let mut normalized = String::new();
+    for record in reader.records() {
+        let record = record.context("invalid sample information CSV row")?;
+        normalized.push_str(
+            &record
+                .iter()
+                .map(|field| field.replace('\t', " "))
+                .collect::<Vec<_>>()
+                .join("\t"),
+        );
+        normalized.push('\n');
+    }
+    Ok(normalized)
+}
+
 pub fn parse_sample_information(
     source: impl Into<String>,
     text: &str,
 ) -> Result<Vec<SampleLabelClaim>> {
-    SampleInformationParser::new("Sample", "Label").parse(source, text)
+    let source = source.into();
+    let normalized = normalize_delimited_text(&source, text)?;
+    SampleInformationParser::new("sample", "label").parse(source, &normalized)
 }
 
 /// Parse a deposited sample/group table with common PRIDE column aliases.
@@ -247,7 +283,9 @@ pub fn parse_sample_group_information(
     source: impl Into<String>,
     text: &str,
 ) -> Result<Vec<SampleGroupClaim>> {
-    SampleGroupInformationParser.parse(source, text)
+    let source = source.into();
+    let normalized = normalize_delimited_text(&source, text)?;
+    SampleGroupInformationParser.parse(source, &normalized)
 }
 
 /// Build an exact lookup, rejecting duplicate mappings instead of choosing one implicitly.
@@ -272,6 +310,17 @@ pub fn index_sample_label_claims(
 mod tests {
     use super::*;
 
+    #[test]
+    fn csv_sample_information_reaches_typed_parser() {
+        let claims = parse_sample_information(
+            "Sample_Information.csv",
+            "Sample,Label,File,Group\nS1,light,sample_1.raw,E1\n",
+        )
+        .unwrap();
+        assert_eq!(claims[0].sample, "S1");
+        assert_eq!(claims[0].label, "light");
+        assert_eq!(claims[0].file, "sample_1.raw");
+    }
     #[test]
     fn parses_typed_claims_with_line_provenance() {
         let claims = parse_sample_information(
