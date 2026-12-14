@@ -79,7 +79,7 @@ class HttpRangeFile(io.RawIOBase):
         return len(data)
 
 
-def archive_records(files_json: Path) -> list[tuple[str, str]]:
+def archive_records(files_json: Path, selected: set[str] | None = None) -> list[tuple[str, str]]:
     data = json.loads(files_json.read_text())
     items = data if isinstance(data, list) else data.get("files") or data.get("_embedded", {}).get("files", [])
     out = []
@@ -98,7 +98,7 @@ def archive_records(files_json: Path) -> list[tuple[str, str]]:
         category = str((item.get("fileCategory") or {}).get("value", "")).upper()
         if category in {"SEARCH", "RESULT", "FASTA", "SPECTRUM_LIBRARY"}:
             continue
-        if category == "PEAK" and has_raw:
+        if category == "PEAK" and has_raw and name not in (selected or set()):
             continue
         urls = [loc.get("value", "") for loc in item.get("publicFileLocations", [])]
         url = next((u for u in urls if u.startswith(("ftp://", "http://", "https://"))), "")
@@ -137,7 +137,7 @@ def main() -> int:
     # fail on the HTTP status, the rest of the project is skipped.
     unavailable_limit = 3
     unavailable = 0
-    for archive, url in archive_records(args.files_json):
+    for archive, url in archive_records(args.files_json, set(args.archive)):
         if args.archive and archive not in args.archive:
             continue
         if unavailable >= unavailable_limit:
