@@ -318,6 +318,41 @@ const ACETYL_NTERM: Modification = Modification {
     position: Some("Protein N-term"),
     fixed: false,
 };
+const TMT6PLEX: Modification = Modification {
+    name: "TMT6plex",
+    unimod: "UNIMOD:737",
+    targets: "K",
+    position: None,
+    fixed: true,
+};
+const TMT_PRO: Modification = Modification {
+    name: "TMTpro",
+    unimod: "UNIMOD:2016",
+    targets: "K",
+    position: None,
+    fixed: true,
+};
+const TMT_PRO_NTERM: Modification = Modification {
+    name: "TMTpro",
+    unimod: "UNIMOD:2016",
+    targets: "",
+    position: Some("Any N-term"),
+    fixed: true,
+};
+const ITRAQ4PLEX: Modification = Modification {
+    name: "iTRAQ4plex",
+    unimod: "UNIMOD:214",
+    targets: "K",
+    position: None,
+    fixed: true,
+};
+const ITRAQ8PLEX: Modification = Modification {
+    name: "iTRAQ8plex",
+    unimod: "UNIMOD:730",
+    targets: "K",
+    position: None,
+    fixed: true,
+};
 const PHOSPHO: Modification = Modification {
     name: "Phospho",
     unimod: "UNIMOD:21",
@@ -385,6 +420,11 @@ fn text_modifications(text: &str) -> Vec<(Modification, String)> {
         r"oxidation|oxidized methionine|methionine oxidation",
     );
     add(ACETYL_NTERM, &acetyl);
+    add(TMT_PRO, r"tmt\s*pro|tmtpro");
+    add(TMT_PRO_NTERM, r"tmt\s*pro|tmtpro");
+    add(TMT6PLEX, r"\btmt\b|tandem mass tag");
+    add(ITRAQ4PLEX, r"itraq\s*4|itraq4plex");
+    add(ITRAQ8PLEX, r"itraq\s*8|itraq8plex");
     add(
         PHOSPHO,
         r"phospho\w*\s*\((sty|st|s|t|y)\b|phosphorylation (of|on|at) (ser|thr|tyr|s\b|st\b|sty)|phospho\s*sty|phospho-?(serine|threonine|tyrosine)|phosphorylation \(s",
@@ -475,11 +515,15 @@ fn search_modifications(
 /// given keyword. Several distinct values give no answer.
 fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
     let direct = Regex::new(&format!(
-        r"(?i)(\d+(?:\.\d+)?)\s*(ppm|mda|da|th)\s+(?:for|of|on)\s+(?:the\s+)?(?:{keyword})\b"
+        r"(?i)(\d+(?:\.\d+)?)\s*-?\s*(ppm|mda|da|th)\s+(?:for|of|on)\s+(?:the\s+)?(?:{keyword})\b"
     ))
     .ok()?;
     let re = Regex::new(&format!(
         r"(?i)(?:{keyword})[^.;]{{0,60}}?(\d+(?:\.\d+)?)\s*(ppm|mda|da|th)\b"
+    ))
+    .ok()?;
+    let before = Regex::new(&format!(
+        r"(?i)(\d+(?:\.\d+)?)\s*-?\s*(ppm|mda|da|th)\s+(?:the\s+)?(?:{keyword})\b"
     ))
     .ok()?;
     let mut values = BTreeSet::new();
@@ -505,6 +549,17 @@ fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
         if prefix.to_ascii_lowercase().contains(" and ") {
             continue;
         }
+        let unit = match c[2].to_ascii_lowercase().as_str() {
+            "ppm" => "ppm",
+            "mda" => "mDa",
+            _ => "Da",
+        };
+        values.insert(format!("{} {unit}", &c[1]));
+        if snippet.is_empty() {
+            snippet = c[0].to_string();
+        }
+    }
+    for c in before.captures_iter(text) {
         let unit = match c[2].to_ascii_lowercase().as_str() {
             "ppm" => "ppm",
             "mda" => "mDa",
