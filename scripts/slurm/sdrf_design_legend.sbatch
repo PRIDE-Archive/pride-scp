@@ -10,7 +10,8 @@
 #   OUT               output directory
 # Optional environment:
 #   PUBLICATION_MANIFEST, BASE_MODEL (default qwen3.6:27b), MODEL (default qwen3.6:27b-t0),
-#   SINGULARITY_MODULE
+#   ONTOLOGY_LABELS (tools/export_ontology_labels.py output; without it the cell type,
+#   organism part and disease legend values are rejected), SINGULARITY_MODULE
 #
 # Usage: mkdir -p logs && sbatch --output=logs/%j.out scripts/slurm/sdrf_design_legend.sbatch
 #SBATCH --job-name=pride-scp-design-legend
@@ -58,7 +59,8 @@ declare -A BOUND=()
 BIN_DIR=
 if [ -f "$PRIDE_SCP_BIN" ]; then BIN_DIR=$(dirname "$PRIDE_SCP_BIN"); fi
 for d in "$SNAPSHOT" "$ANNOTATIONS" "$OUT" "$(dirname "$ACCESSIONS")" "$TEMP" \
-         ${PUBLICATION_MANIFEST:+"$(dirname "$PUBLICATION_MANIFEST")"} ${BIN_DIR:+"$BIN_DIR"} ${EXTRA_BINDS:-}; do
+         ${PUBLICATION_MANIFEST:+"$(dirname "$PUBLICATION_MANIFEST")"} ${ONTOLOGY_LABELS:+"$(dirname "$ONTOLOGY_LABELS")"} \
+         ${BIN_DIR:+"$BIN_DIR"} ${EXTRA_BINDS:-}; do
   [ -n "${BOUND[$d]:-}" ] && continue
   BOUND[$d]=1
   BINDS+=(--bind "$d:$d")
@@ -96,6 +98,7 @@ timeout 300 "${SING[@]}" ollama create "$MODEL" -f "$TEMP/Modelfile" > "$LOGS/ol
 
 OPTIONAL=()
 [ -n "${PUBLICATION_MANIFEST:-}" ] && OPTIONAL+=(--publication-manifest "$PUBLICATION_MANIFEST")
+[ -n "${ONTOLOGY_LABELS:-}" ] && OPTIONAL+=(--ontology-labels "$ONTOLOGY_LABELS")
 "${CLI[@]}" "$PRIDE_SCP_BIN" sdrf-design-legend \
   --accessions-file "$ACCESSIONS" --snapshot "$SNAPSHOT" --annotations-dir "$ANNOTATIONS" \
   "${OPTIONAL[@]}" --output "$OUT" \
