@@ -249,6 +249,162 @@ pub(crate) fn organism_name(fact: &str) -> String {
     }
 }
 
+fn contains_phrase(text: &str, phrase: &str) -> bool {
+    let text_lower = text.to_ascii_lowercase();
+    let text = text_lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    let phrase_lower = phrase.to_ascii_lowercase();
+    let phrase = phrase_lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    !phrase.is_empty()
+        && text
+            .windows(phrase.len())
+            .any(|window| window == phrase.as_slice())
+}
+
+fn organism_label_names(fact: &str) -> Vec<String> {
+    let scientific = organism_name(fact);
+    let mut species_words = scientific.split_whitespace().collect::<Vec<_>>();
+    if species_words
+        .last()
+        .is_some_and(|word| word.chars().all(|c| c.is_ascii_digit()))
+    {
+        species_words.pop();
+    }
+    let species = species_words.join(" ");
+    let mut names = vec![species.clone()];
+    if scientific != species {
+        names.push(scientific.clone());
+    }
+    let mut words = species.split_whitespace();
+    if let (Some(genus), Some(species)) = (words.next(), words.next()) {
+        if let Some(initial) = genus.chars().next() {
+            names.push(format!("{initial} {species}"));
+        }
+    }
+    let normalized = scientific.to_ascii_lowercase();
+    let common = match normalized.as_str() {
+        "homo sapiens" => &["human", "humans"][..],
+        "mus musculus" => &["mouse", "mice", "murine"][..],
+        "rattus norvegicus" => &["rat", "rats"][..],
+        "saccharomyces cerevisiae" => &["yeast"][..],
+        "schizosaccharomyces pombe" => &["s pombe", "fission yeast"][..],
+        _ => &[][..],
+    };
+    names.extend(common.iter().map(|name| (*name).to_string()));
+    names
+}
+
+/// Resolve organism values from exact depositor run-label text. A label can
+/// override the project fallback only when it names one declared organism.
+/// Unlabelled files inherit a primary organism only when the project text
+/// names exactly one declared organism as the experimental subject and at
+/// least two labelled files corroborate it. This keeps database-only taxa and
+/// mixed or ambiguous rows unresolved.
+fn run_label_organisms(
+    facts: &ProjectFacts,
+    labels: &[crate::design_legend::RunLabel],
+    files: &[String],
+) -> BTreeMap<String, (String, String)> {
+    let declared = facts
+        .organisms
+        .iter()
+        .map(|fact| (organism_name(fact), organism_label_names(fact)))
+        .collect::<Vec<_>>();
+    if declared.is_empty() || labels.is_empty() {
+        return BTreeMap::new();
+    }
+    let file_set = files
+        .iter()
+        .map(|file| file.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    let mut direct = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut sources = BTreeMap::<(String, String), String>::new();
+    for label in labels {
+        let file = label.data_file.to_ascii_lowercase();
+        if !file_set.contains(&file) {
+            continue;
+        }
+        let matches = declared
+            .iter()
+            .filter(|(_, names)| names.iter().any(|name| contains_phrase(&label.value, name)))
+            .map(|(organism, _)| organism.clone())
+            .collect::<BTreeSet<_>>();
+        if matches.len() != 1 {
+            continue;
+        }
+        let organism = matches.into_iter().next().expect("one organism match");
+        direct
+            .entry(file.clone())
+            .or_default()
+            .insert(organism.clone());
+        sources.insert(
+            (file, organism),
+            format!("depositor run label {}: {}", label.column, label.value),
+        );
+    }
+    let mut resolved = BTreeMap::new();
+    for (file, organisms) in &direct {
+        if organisms.len() == 1 {
+            let organism = organisms.iter().next().expect("one organism").clone();
+            let source = sources
+                .get(&(file.clone(), organism.clone()))
+                .cloned()
+                .unwrap_or_else(|| "depositor run label".into());
+            resolved.insert(file.clone(), (organism, source));
+        }
+    }
+    if declared.len() < 2 {
+        return resolved;
+    }
+
+    let text = format!(
+        "{}\n{}\n{}\n{}",
+        facts.title, facts.description, facts.abstracts, facts.sample_protocol
+    );
+    let subject_hits = declared
+        .iter()
+        .filter(|(_, names)| {
+            names.iter().any(|name| {
+                [
+                    format!("using purified {name} proteins"),
+                    format!("purified {name} proteins"),
+                    format!("using {name} proteins"),
+                    format!("{name} samples"),
+                    format!("samples from {name}"),
+                ]
+                .iter()
+                .any(|phrase| contains_phrase(&text, phrase))
+            })
+        })
+        .map(|(organism, _)| organism.clone())
+        .collect::<BTreeSet<_>>();
+    let explicit_counts = resolved
+        .values()
+        .fold(BTreeMap::new(), |mut counts, (organism, _)| {
+            *counts.entry(organism.clone()).or_insert(0usize) += 1;
+            counts
+        });
+    let Some(primary) = subject_hits.iter().find(|organism| {
+        subject_hits.len() == 1 && explicit_counts.get(*organism).copied().unwrap_or_default() >= 2
+    }) else {
+        return resolved;
+    };
+    for file in &file_set {
+        resolved.entry(file.clone()).or_insert_with(|| {
+            (
+                primary.clone(),
+                "primary organism named in the project subject description; no contrary per-file run label".into(),
+            )
+        });
+    }
+    resolved
+}
+
 fn single<'a>(values: impl Iterator<Item = &'a String>) -> Option<String> {
     let set: BTreeSet<String> = values.map(|v| v.trim().to_string()).collect();
     (set.len() == 1).then(|| set.into_iter().next().unwrap())
@@ -2440,6 +2596,7 @@ pub(crate) fn project_to_templates(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    let run_label_organism = run_label_organisms(facts, &ctx.run_labels, &unique_files);
     let run_reps = run_token_replicates(&unique_files, tech_reps);
     let repeat_reps = paired_repeat_replicates(&unique_files, tech_reps);
     let sample_reps = sample_suffix_replicates(&unique_files, tech_reps);
@@ -2708,7 +2865,11 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "characteristics[organism]" if is_missing(&existing) => {
-                    if let Some(v) = &organism {
+                    if let Some((v, source)) =
+                        run_label_organism.get(&data_file.to_ascii_lowercase())
+                    {
+                        set(v.clone(), source.clone());
+                    } else if let Some(v) = &organism {
                         set(v.clone(), "project.organisms".into());
                     }
                 }
@@ -3438,6 +3599,72 @@ mod tests {
         assert!(mixed_sample_name("HYE110_run_007.wiff"));
         assert!(!mixed_sample_name("HYE110_DDA_Yeast_run_004.wiff"));
         assert!(!mixed_sample_name("Ecoli_run_01.raw"));
+    }
+
+    #[test]
+    fn run_labels_resolve_declared_organisms_without_broadcasting_database_taxa() {
+        let facts = ProjectFacts {
+            organisms: vec![
+                "Schizosaccharomyces pombe 927|NEWT:1264690".into(),
+                "Homo sapiens (human)|NEWT:9606".into(),
+            ],
+            description:
+                "We confirm the activity using purified Schizosaccharomyces pombe proteins.".into(),
+            ..ProjectFacts::default()
+        };
+        let labels = vec![
+            crate::design_legend::RunLabel {
+                data_file: "S1.raw".into(),
+                column: "summary|uploaded files summary|description".into(),
+                value: "Nse1 purification from S. pombe".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "S5.raw".into(),
+                column: "summary|uploaded files summary|description".into(),
+                value: "human NSE4B ubiquitination in vivo".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "S2.raw".into(),
+                column: "summary|uploaded files summary|description".into(),
+                value: "background purification from S. pombe".into(),
+            },
+        ];
+        let resolved = run_label_organisms(
+            &facts,
+            &labels,
+            &[
+                "S1.raw".into(),
+                "S2.raw".into(),
+                "S3.raw".into(),
+                "S5.raw".into(),
+            ],
+        );
+        assert_eq!(
+            resolved.get("s1.raw").map(|(value, _)| value.as_str()),
+            Some("Schizosaccharomyces pombe 927")
+        );
+        assert_eq!(
+            resolved.get("s5.raw").map(|(value, _)| value.as_str()),
+            Some("Homo sapiens")
+        );
+        assert_eq!(
+            resolved.get("s3.raw").map(|(value, _)| value.as_str()),
+            Some("Schizosaccharomyces pombe 927")
+        );
+    }
+
+    #[test]
+    fn ambiguous_run_label_organisms_remain_unresolved() {
+        let facts = ProjectFacts {
+            organisms: vec!["Homo sapiens".into(), "Mus musculus".into()],
+            ..ProjectFacts::default()
+        };
+        let labels = vec![crate::design_legend::RunLabel {
+            data_file: "mixed.raw".into(),
+            column: "summary|uploaded files summary|description".into(),
+            value: "human and mouse proteins".into(),
+        }];
+        assert!(run_label_organisms(&facts, &labels, &["mixed.raw".into()]).is_empty());
     }
 
     #[test]
