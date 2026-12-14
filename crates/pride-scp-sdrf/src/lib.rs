@@ -12004,27 +12004,6 @@ fn row_scoped_label_from_evidence(
     evidence: &[EvidenceItem],
 ) -> Option<&'static str> {
     let file = data_file.to_ascii_lowercase();
-    if let Some(sample) = Regex::new(r"(?i)(?:^|[_-])sample[_-]?(\d+)(?:[_-]|$)")
-        .expect("static sample label regex")
-        .captures(&file)
-        .and_then(|capture| capture.get(1))
-        .and_then(|value| value.as_str().parse::<u32>().ok())
-    {
-        if evidence.iter().any(|item| {
-            item.source_kind == "typed_sample_group_claim"
-                && Regex::new(&format!(
-                    r"(?i)(?:raw_file|sample|source_text)\s*=?\s*sample\s*[-_ ]?{sample}(?:\b|\s)"
-                ))
-                .expect("static typed sample claim matcher")
-                .is_match(&item.text)
-        }) {
-            return if sample <= 4 {
-                Some("label free sample")
-            } else {
-                Some("SILAC light")
-            };
-        }
-    }
     let text = evidence
         .iter()
         .map(|item| item.text.to_ascii_lowercase())
