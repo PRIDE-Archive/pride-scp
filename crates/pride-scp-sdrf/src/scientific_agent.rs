@@ -8951,6 +8951,7 @@ fn adjudication_record(
 /// the project value and is applied to no row. A project organism claim, or
 /// a branch with linked files, keeps the normal path.
 fn sole_branch_organism_as_project(
+    evidence: &DatasetEvidence,
     state: &ScientificWorkspaceState,
 ) -> Option<ScientificWorkspaceState> {
     let [branch] = state.branches.as_slice() else {
@@ -8958,6 +8959,7 @@ fn sole_branch_organism_as_project(
     };
     let organism = |claim: &ScientificClaim| claim.concept_type == "organism";
     if !branch.linked_raw_files.is_empty()
+        || !branch.row_selectors.is_empty()
         || state
             .claims
             .iter()
@@ -8969,6 +8971,12 @@ fn sole_branch_organism_as_project(
     let mut changed = false;
     for claim in &mut lifted.claims {
         if organism(claim) && claim.scope == "branch" && claim.branch_id == branch.id {
+            if !matches!(
+                adjudicate_workspace_claim(evidence, state, claim),
+                ClaimAdjudication::Canonical { .. } | ClaimAdjudication::SupportedConcept { .. }
+            ) {
+                return None;
+            }
             claim.scope = "project".into();
             claim.branch_id = "project".into();
             changed = true;
@@ -8987,7 +8995,7 @@ fn sample_source_taxon(value: &str) -> Option<String> {
     let binomial = BINOMIAL
         .get_or_init(|| Regex::new(r"\b([A-Z][a-z]+ [a-z]{3,})\b").expect("static binomial regex"));
     let non_source = Regex::new(
-        r"(?i)databas|contaminant|\bsearch|\bfasta\b|reference|\bhost\b|listed in (?:the )?metadata|spike|\bstandard\b",
+        r"(?i)databas|contaminant|\bsearch|\bfasta\b|reference|listed in (?:the )?metadata|spike|\bstandard\b|\bhost\b(?:\s+(?:used|included|listed)\s+(?:only\s+)?as\s+(?:a\s+)?(?:contaminant|database|reference|search|metadata|non[- ]?sample))",
     )
     .expect("static non-source regex");
     let mut sources = Vec::new();
@@ -11039,7 +11047,7 @@ fn compile_workspace_with_trusted_partial_sdrf(
     apply_dynamic_semantic_bootstrap(&mut proposal, evidence, &mut issues);
     harden_factor_isolation_project_baseline(&mut proposal, state, &mut issues);
     harden_factor_acquisition_project_baseline(&mut proposal, state, &mut issues);
-    let overlay_state = sole_branch_organism_as_project(state);
+    let overlay_state = sole_branch_organism_as_project(evidence, state);
     apply_scientific_overlay(
         &mut proposal,
         evidence,
@@ -13350,7 +13358,6 @@ mod tests {
             sample_source_taxon("Mus musculus and Bos taurus (BSA spike-in standard)").as_deref(),
             Some("Mus musculus")
         );
-        // Both annotated as non-source, both plain, or one taxon: no value.
         for value in [
             "Populus trichocarpa (database search organism) and Populus cathayana (listed in metadata)",
             "Homo sapiens and Mus musculus",
@@ -13358,6 +13365,17 @@ mod tests {
         ] {
             assert_eq!(sample_source_taxon(value), None, "{value}");
         }
+        assert_eq!(
+            sample_source_taxon("Homo sapiens host and Mus musculus").as_deref(),
+            None
+        );
+        assert_eq!(
+            sample_source_taxon(
+                "Homo sapiens host used only as a contaminant database and Mus musculus"
+            )
+            .as_deref(),
+            Some("Mus musculus")
+        );
     }
 
     #[test]
@@ -13373,19 +13391,33 @@ mod tests {
         state
             .claims
             .push(claim("cleavage_agent", "trypsin", "branch", "leaf"));
-        let lifted = sole_branch_organism_as_project(&state).expect("lifted");
+        let evidence = evidence_with(
+            vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "test".into(),
+                source_label: "test organism".into(),
+                text: "Populus trichocarpa".into(),
+            }],
+            Vec::new(),
+        );
+        let lifted = sole_branch_organism_as_project(&evidence, &state).expect("lifted");
         assert_eq!(lifted.claims[0].scope, "project");
         assert_eq!(lifted.claims[1].scope, "branch");
-        // A branch with linked files, or a second branch, keeps branch scope.
         let mut linked = state.clone();
         linked.branches[0].linked_raw_files = vec!["a.raw".into()];
-        assert!(sole_branch_organism_as_project(&linked).is_none());
+        assert!(sole_branch_organism_as_project(&evidence, &linked).is_none());
         let mut two = state.clone();
         two.branches.push(AgentBranch {
             id: "root".into(),
             ..Default::default()
         });
-        assert!(sole_branch_organism_as_project(&two).is_none());
+        assert!(sole_branch_organism_as_project(&evidence, &two).is_none());
+        let mut selected = state;
+        selected.branches[0].row_selectors.push(AgentRowSelector {
+            field: "characteristics[organism]".into(),
+            value: "Populus trichocarpa".into(),
+        });
+        assert!(sole_branch_organism_as_project(&evidence, &selected).is_none());
     }
 
     #[test]
