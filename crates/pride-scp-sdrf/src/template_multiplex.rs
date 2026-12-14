@@ -122,6 +122,42 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
     }
 }
 
+fn channel_sample_map(text: &str, labels: &[String]) -> Option<Vec<(String, String)>> {
+    let mut found = Vec::new();
+    for part in text.split([',', ';', '\n', '|']) {
+        let (left, right) = match part.split_once(':').or_else(|| part.split_once('=')) {
+            Some(pair) => pair,
+            None => continue,
+        };
+        let token = left.trim().split_whitespace().last().unwrap_or("");
+        let channel = token
+            .strip_prefix("TMT")
+            .or_else(|| token.strip_prefix("tmt"))
+            .unwrap_or(token)
+            .to_ascii_uppercase();
+        if !channel.starts_with('1') {
+            continue;
+        }
+        let label = labels
+            .iter()
+            .find(|candidate| candidate.strip_prefix("TMT").is_some_and(|c| c == channel))
+            .or_else(|| {
+                labels.iter().find(|candidate| {
+                    candidate
+                        .strip_prefix("ITRAQ")
+                        .is_some_and(|c| c == channel)
+                })
+            })?
+            .clone();
+        let sample = right.trim().to_string();
+        if sample.is_empty() || found.iter().any(|(existing, _)| existing == &label) {
+            return None;
+        }
+        found.push((label, sample));
+    }
+    (found.len() >= 2).then_some(found)
+}
+
 pub(crate) fn expand_multiplex_rows(
     headers: &[String],
     rows: &[Vec<String>],
@@ -133,21 +169,49 @@ pub(crate) fn expand_multiplex_rows(
     let label_i = headers.iter().position(|h| h == "comment[label]")?;
     let source_i = headers.iter().position(|h| h == "source name")?;
     let assay_i = headers.iter().position(|h| h == "assay name")?;
-    let mut out = Vec::with_capacity(rows.len() * labels.len());
+    let mapped = channel_sample_map(&facts.sample_protocol, &labels)
+        .or_else(|| channel_sample_map(&facts.data_protocol, &labels));
+    let assignments = mapped.as_deref().unwrap_or(&[]);
+    let expansion_labels: Vec<(String, Option<String>)> = if assignments.is_empty() {
+        labels.into_iter().map(|label| (label, None)).collect()
+    } else {
+        assignments
+            .iter()
+            .map(|(label, sample)| (label.clone(), Some(sample.clone())))
+            .collect()
+    };
+    let mut out = Vec::with_capacity(rows.len() * expansion_labels.len());
     for row in rows {
-        for label in &labels {
+        for (label, sample) in &expansion_labels {
             let mut expanded = row.clone();
             expanded[label_i] = label.clone();
-            expanded[source_i] = format!("{} {}", row[source_i], label);
-            expanded[assay_i] = format!("{} {}", row[assay_i], label);
+            if let Some(sample) = sample {
+                expanded[source_i] = sample.clone();
+                expanded[assay_i] = sample.clone();
+            } else {
+                expanded[source_i] = format!("{} {}", row[source_i], label);
+                expanded[assay_i] = format!("{} {}", row[assay_i], label);
+            }
             let _ = &row[data_i];
             out.push(expanded);
         }
     }
-    let issues = vec![
+    let issues = if assignments.is_empty() {
+        vec![
         ValidationIssue { level: "warning".into(), code: "template_multiplex_rows_expanded".into(), row: 0, column: "comment[label]".into(), message: format!("expanded rows using {source} channels from source metadata"), },
         ValidationIssue { level: "error".into(), code: "template_multiplex_sample_map_unresolved".into(), row: 0, column: "source name".into(), message: format!("{source} channels are identified, but channel-to-sample assignments are not identified"), },
-    ];
+    ]
+    } else {
+        vec![ValidationIssue {
+            level: "warning".into(),
+            code: "template_multiplex_sample_map_applied".into(),
+            row: 0,
+            column: "source name".into(),
+            message: format!(
+                "applied explicit {source} channel-to-sample map from source metadata"
+            ),
+        }]
+    };
     Some((out, issues))
 }
 
@@ -209,6 +273,41 @@ mod tests {
         assert_eq!(out.len(), 10);
         assert_eq!(out[0][3], "TMT126");
         assert_eq!(issues[1].code, "template_multiplex_sample_map_unresolved");
+    }
+
+    #[test]
+    fn explicit_channel_sample_map_replaces_source_names() {
+        let facts = ProjectFacts {
+            quantification_methods: vec!["TMT 6-plex".into()],
+            sample_protocol: "126: HC_Replicate 1, 127: MCI_Replicate 1".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            channel_sample_map(
+                &facts.sample_protocol,
+                &channels(&source_text(&facts)).unwrap().1
+            )
+            .map(|m| m.len()),
+            Some(2)
+        );
+        let headers = vec![
+            "source name".into(),
+            "assay name".into(),
+            "comment[data file]".into(),
+            "comment[label]".into(),
+        ];
+        let rows = vec![vec![
+            "old".into(),
+            "assay".into(),
+            "run.raw".into(),
+            "na".into(),
+        ]];
+        let (out, issues) = expand_multiplex_rows(&headers, &rows, &facts).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0][0], "HC_Replicate 1");
+        assert_eq!(out[0][3], "TMT126");
+        assert_eq!(out[1][0], "MCI_Replicate 1");
+        assert_eq!(issues[0].code, "template_multiplex_sample_map_applied");
     }
     #[test]
     fn fails_closed_on_conflict() {
