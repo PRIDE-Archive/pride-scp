@@ -463,7 +463,7 @@ fn tmt_fixed_modifications(lower: &str) -> Vec<(Modification, String)> {
         [
             Regex::new(&format!(r"{tmt}(?:[^.;]|\.\d){{0,200}}?\b(?:static|fixed)\b")).unwrap(),
             Regex::new(&format!(r"\b(?:static|fixed) modifications?\b[^.;]{{0,80}}?{tmt}")).unwrap(),
-            Regex::new(r"lys|\bk\b|n-?\s*term|amino[- ]termin|229\.|304\.|modif").unwrap(),
+            Regex::new(r"lys|\bk\b|n-?\s*term|amino[- ]termin|229\.|304\.").unwrap(),
             Regex::new(r"tmt\s*-?\s*pro|\b1[68]\s*-?\s*plex|304\.207").unwrap(),
             Regex::new(r"\b(?:6|10|11)\s*-?\s*plex|229\.16").unwrap(),
         ]
@@ -599,9 +599,23 @@ fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
     // 36 -> 50 (the new wrong ones are mostly text the curator overrode,
     // "7 and 4.5 ppm MS/MS tolerances for first and main search").
     let before = Regex::new(&format!(
-        r"(?i)([±+−]?\s*\d+(?:\.\d+)?)[\s-]*(ppm|mmu|mda|da|th)\s+(?:{keyword})(?:\s+ions?)?\s+(?:mass\s+)?(?:tolerance|accuracy)"
+        r"(?i)([±+−]?\s*\d+(?:\.\d+)?)[\s-]*(ppm|mmu|mda|da|th)\s+(?:{keyword})(?:\s+ions?)?\s+(?:mass\s+)?(?:tolerances?|accuracy)"
     ))
     .ok()?;
+    let ambiguous_before = Regex::new(&format!(
+        r"(?i)\d+(?:\.\d+)?\s+and\s+\d+(?:\.\d+)?\s*(?:ppm|mmu|mda|da|th)\s+(?:{keyword}).*?tolerances?"
+    ))
+    .ok()?;
+    if ambiguous_before.is_match(text) {
+        return None;
+    }
+    let value = Regex::new(r"(?i)[±+−]?\s*\d+(?:\.\d+)?\s*(?:ppm|mmu|mda|da|th)\b").ok()?;
+    if text
+        .split(['.', ';'])
+        .any(|sentence| before.is_match(sentence) && value.find_iter(sentence).count() > 1)
+    {
+        return None;
+    }
     let mut values = BTreeSet::new();
     let mut snippet = String::new();
     for c in direct.captures_iter(text).chain(before.captures_iter(text)) {
@@ -1224,8 +1238,10 @@ fn lettered_technical_replicates(
         letters.sort_unstable();
         letters.dedup();
         if letters != ['A', 'B', 'C'] || members.len() != 3 {
-            continue;
+            return HashMap::new();
         }
+    }
+    for members in groups.values() {
         for (file, letter) in members {
             out.insert(file.clone(), ((*letter as u8) - b'A' + 1).to_string());
         }
@@ -2278,7 +2294,9 @@ pub(crate) fn project_to_templates(
             .values()
             .map(|(terms, _)| terms.clone())
             .collect();
-        (distinct.len() == 1).then(|| {
+        let draft_files: BTreeSet<String> = listed;
+        let settings_files: BTreeSet<String> = search_mods.keys().cloned().collect();
+        (draft_files == settings_files && distinct.len() == 1).then(|| {
             let terms = distinct
                 .into_iter()
                 .next()
@@ -2418,6 +2436,12 @@ pub(crate) fn project_to_templates(
     let lettered_reps = lettered_technical_replicates(&unique_files, tech_reps);
     let legacy_four_reps = legacy_four_technical_replicates(&unique_files, facts);
     let lettered_prmt1_project = !lettered_reps.is_empty()
+        && unique_files.iter().all(|file| {
+            !file_stem(file)
+                .to_ascii_lowercase()
+                .contains("_dmmi_prmt1ip_")
+                || lettered_reps.contains_key(file)
+        })
         && format!("{}\n{}", facts.sample_protocol, facts.data_protocol)
             .to_ascii_lowercase()
             .contains("label-free peptides from prmt1 immunoprecipitation");
@@ -2893,6 +2917,7 @@ pub(crate) fn project_to_templates(
                             "single injection of a non-PRMT1 technical-triplicate assay file"
                                 .into(),
                         );
+                        defaulted.insert((out_rows.len(), name.clone()));
                     } else if let Some(n) = legacy_four_reps.get(&data_file) {
                         set(
                             n.clone(),
@@ -2903,6 +2928,7 @@ pub(crate) fn project_to_templates(
                             "1".into(),
                             "single injection outside the four legacy FY4 technical replicate files named by the data protocol".into(),
                         );
+                        defaulted.insert((out_rows.len(), name.clone()));
                     } else if converted_peak_aggregate
                         && data_file.to_ascii_lowercase().ends_with(".mzml")
                     {
@@ -2910,6 +2936,7 @@ pub(crate) fn project_to_templates(
                             "1".into(),
                             "converted aggregate of combined technical triplicate runs".into(),
                         );
+                        defaulted.insert((out_rows.len(), name.clone()));
                     } else if let Some(number) =
                         Regex::new(r"(?i)(?:^|[_\-.])mkh(?:[_\-.].*?)?[_\-.]([12])$")
                             .expect("static MKH technical replicate regex")
@@ -3433,6 +3460,31 @@ mod tests {
         assert_eq!(reps.len(), 6);
     }
 
+    #[test]
+    fn incomplete_prmt1_groups_are_not_technical_replicates() {
+        let files = vec![
+            "HF171003_DMMI_PRMT1IP_01_A.raw".to_string(),
+            "HF171003_DMMI_PRMT1IP_01_B.raw".to_string(),
+            "HF171003_DMMI_PRMT1IP_01_C.raw".to_string(),
+            "HF171003_DMMI_PRMT1IP_02_A.raw".to_string(),
+            "HF171003_DMMI_PRMT1IP_02_B.raw".to_string(),
+        ];
+        assert!(lettered_technical_replicates(&files, true).is_empty());
+    }
+
+    #[test]
+    fn value_first_tolerance_with_two_values_is_rejected() {
+        let text = "7 and 4.5 ppm MS/MS tolerances for first and main search";
+        assert!(tolerance(text, "fragment|ms/ms|ms2|product ion").is_none());
+    }
+
+    #[test]
+    fn tmt_fixed_setting_must_describe_the_label() {
+        assert!(tmt_fixed_modifications(
+            "tmt quantitative processing used fixed carbamidomethyl modifications"
+        )
+        .is_empty());
+    }
     #[test]
     fn legacy_four_technical_replicates_require_protocol_and_complete_file_family() {
         let files = vec![
