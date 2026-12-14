@@ -2714,9 +2714,14 @@ pub(crate) fn project_to_templates(
         .iter()
         .position(|column| column == "comment[label]")
         .is_some_and(|label_idx| {
-            out_rows
-                .iter()
-                .all(|row| row.get(label_idx).is_some_and(|value| !is_missing(value)))
+            out_rows.iter().all(|row| {
+                row.get(label_idx).is_some_and(|value| {
+                    !is_missing(value)
+                        && (value.to_ascii_lowercase().contains("tmt")
+                            || value.to_ascii_lowercase().contains("itraq")
+                            || value.to_ascii_lowercase().contains("silac"))
+                })
+            })
         });
     if (multiplexed || !label_chemistry.is_empty()) && !multiplex_expanded && !labels_resolved {
         issues.push(ValidationIssue {

@@ -144,6 +144,12 @@ fn channel_sample_map(text: &str) -> Option<Vec<(String, String)>> {
 }
 
 fn inferred_kit(map: &[(String, String)]) -> Option<(&'static str, Vec<String>)> {
+    if !map
+        .iter()
+        .any(|(_, sample)| sample.chars().any(|character| character.is_alphabetic()))
+    {
+        return None;
+    }
     let channels = map.iter().map(|(c, _)| c.as_str()).collect::<BTreeSet<_>>();
     let kits: &[(&str, &[&str])] = &[
         ("TMT6plex", &["126", "127", "128", "129", "130", "131"]),
@@ -179,25 +185,35 @@ pub(crate) fn expand_multiplex_rows(
 ) -> Option<(Vec<Vec<String>>, Vec<ValidationIssue>)> {
     let text = source_text(facts);
     let data_i = headers.iter().position(|h| h == "comment[data file]")?;
-    let parsed_map = channel_sample_map(&facts.sample_protocol)
-        .or_else(|| channel_sample_map(&facts.data_protocol));
+    let parsed_maps = [
+        channel_sample_map(&facts.sample_protocol),
+        channel_sample_map(&facts.data_protocol),
+    ];
+    let parsed_map = match (parsed_maps[0].as_ref(), parsed_maps[1].as_ref()) {
+        (Some(sample), Some(data)) if sample == data => Some(sample.clone()),
+        (Some(_), Some(_)) => return None,
+        (Some(map), None) | (None, Some(map)) => Some(map.clone()),
+        (None, None) => None,
+    };
+    let declared = channels(&text).or_else(|| file_name_channels(rows, data_i));
     let (source, labels, mapped) = if let Some(map) = parsed_map {
-        if let Some((source, inferred)) = inferred_kit(&map) {
-            (source, inferred, Some(map))
-        } else {
-            let (source, labels) = channels(&text).or_else(|| file_name_channels(rows, data_i))?;
+        if let Some((source, labels)) = declared {
             let expected = labels
                 .iter()
                 .map(|l| l.trim_start_matches("TMT").trim_start_matches("ITRAQ"))
                 .collect::<BTreeSet<_>>();
-            if map.iter().all(|(c, _)| expected.contains(c.as_str())) && map.len() == labels.len() {
+            if map.len() == labels.len() && map.iter().all(|(c, _)| expected.contains(c.as_str())) {
                 (source, labels, Some(map))
             } else {
                 (source, labels, None)
             }
+        } else if let Some((source, labels)) = inferred_kit(&map) {
+            (source, labels, Some(map))
+        } else {
+            return None;
         }
     } else {
-        let (source, labels) = channels(&text).or_else(|| file_name_channels(rows, data_i))?;
+        let (source, labels) = declared?;
         (source, labels, None)
     };
     let label_i = headers.iter().position(|h| h == "comment[label]")?;
@@ -290,6 +306,14 @@ mod tests {
         // A bare `TMT10` token can be a sample number; it names no plex.
         assert!(file_name_channels(&[row("WT_TMT10_1.raw")], 0).is_none());
     }
+    #[test]
+    fn numeric_sample_ids_do_not_infer_a_kit() {
+        assert!(inferred_kit(
+            &channel_sample_map("126: 1, 127: 2, 128: 3, 129: 4, 130: 5, 131: 6").unwrap()
+        )
+        .is_none());
+    }
+
     #[test]
     fn detects_tmt_and_expands_rows() {
         let facts = ProjectFacts {
