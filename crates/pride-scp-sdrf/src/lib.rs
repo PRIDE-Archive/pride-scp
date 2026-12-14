@@ -1891,15 +1891,15 @@ fn read_text_evidence(path: &Path, max_chars: usize) -> Result<ReadTextEvidence>
     if ext == "pdf" {
         bail!("PDF requires upstream text extraction; direct PDF parsing is intentionally not duplicated here");
     }
-    let byte_budget = max_chars.saturating_mul(4).saturating_add(1);
+    let byte_budget = max_chars.saturating_mul(4).saturating_add(4);
     let file =
         fs::File::open(path).with_context(|| format!("read manuscript text {}", path.display()))?;
     let mut bytes = Vec::new();
     file.take(byte_budget as u64)
         .read_to_end(&mut bytes)
         .with_context(|| format!("read manuscript text {}", path.display()))?;
-    let truncated = bytes.len() == byte_budget;
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    let truncated = bytes.len() == byte_budget || text.chars().count() > max_chars;
     text.truncate(
         text.char_indices()
             .nth(max_chars)
@@ -6532,54 +6532,51 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
                     }
                 }
                 if name.contains("sample") || name.contains("information") {
-                    if let Ok(claims) =
-                        crate::sample_information::parse_sample_information(&source, &read.text)
-                    {
-                        typed_sample_label_claims.extend(claims.iter().cloned());
-                        for claim in claims {
-                            push_evidence(
-                                &mut evidence,
-                                "typed_sample_label_claim",
-                                format!(
-                                    "{}:line={}",
-                                    claim.provenance.source, claim.provenance.line
-                                ),
-                                format!(
-                                    "sample={} label={} file={} group={} source_text={}",
-                                    claim.sample,
-                                    claim.label,
-                                    claim.file,
-                                    claim.group,
-                                    claim.provenance.text
-                                ),
-                                pre_manuscript_max_items,
-                                pre_manuscript_max_chars,
-                            );
+                    if !read.truncated {
+                        if let Ok(claims) =
+                            crate::sample_information::parse_sample_information(&source, &read.text)
+                        {
+                            typed_sample_label_claims.extend(claims.iter().cloned());
+                            for claim in claims {
+                                push_evidence(
+                                    &mut evidence,
+                                    "typed_sample_label_claim",
+                                    format!(
+                                        "{}:line={}",
+                                        claim.provenance.source, claim.provenance.line
+                                    ),
+                                    format!(
+                                        "sample={} label={} file={} group={} source_text={}",
+                                        claim.sample,
+                                        claim.label,
+                                        claim.file,
+                                        claim.group,
+                                        claim.provenance.text
+                                    ),
+                                    pre_manuscript_max_items,
+                                    pre_manuscript_max_chars,
+                                );
+                            }
                         }
-                    }
-                    if let Ok(claims) = crate::sample_information::parse_sample_group_information(
-                        &source, &read.text,
-                    ) {
-                        typed_sample_group_claims.extend(claims.iter().cloned());
-                        for claim in claims {
-                            push_evidence(
-                                &mut evidence,
-                                "typed_sample_group_claim",
-                                format!(
-                                    "{}:line={}",
-                                    claim.provenance.source, claim.provenance.line
-                                ),
-                                format!(
-                                    "raw_file={} sample={} experiment={} biological_replicate={} source_text={}",
-                                    claim.raw_file,
-                                    claim.sample,
-                                    claim.experiment,
-                                    claim.biological_replicate,
-                                    claim.provenance.text
-                                ),
-                                pre_manuscript_max_items,
-                                pre_manuscript_max_chars,
-                            );
+                        if let Ok(claims) =
+                            crate::sample_information::parse_sample_group_information(
+                                &source, &read.text,
+                            )
+                        {
+                            typed_sample_group_claims.extend(claims.iter().cloned());
+                            for claim in claims {
+                                push_evidence(
+                                    &mut evidence,
+                                    "typed_sample_group_claim",
+                                    format!("{}:line={}", claim.provenance.source, claim.provenance.line),
+                                    format!(
+                                        "raw_file={} sample={} experiment={} biological_replicate={} source_text={}",
+                                        claim.raw_file, claim.sample, claim.experiment, claim.biological_replicate, claim.provenance.text
+                                    ),
+                                    pre_manuscript_max_items,
+                                    pre_manuscript_max_chars,
+                                );
+                            }
                         }
                     }
                 }
@@ -7295,25 +7292,22 @@ fn materialize_registered_sources(
         })?;
     // Counts that each fetcher reports for what it wrote: depositor tables,
     // row values and run labels; search organism, fraction and enzyme values.
-    let produced: u64 = [
-        "tables",
-        "row_values",
-        "run_labels",
-        "fraction_values",
-        "cleavage_values",
-    ]
-    .iter()
-    .filter_map(|key| fetch_result.get(*key).and_then(|v| v.as_u64()))
-    .sum();
-    if fetch_result.get("error").is_some() || produced == 0 {
+    if fetch_result.get("error").is_some() {
         bail!(
-            "{} returned no usable materialization for accession {}",
+            "{} returned a fetch error for accession {}",
             script.display(),
             evidence.accession
         );
     }
 
     let source_dir = annotations.join(&evidence.accession).join("sources");
+    if !source_dir.is_dir() {
+        bail!(
+            "{} returned an empty materialization for accession {}",
+            script.display(),
+            evidence.accession
+        );
+    }
     if source_dir.is_dir() {
         let mut discovered = fs::read_dir(&source_dir)?
             .flatten()
@@ -25116,6 +25110,41 @@ mod v18_generalization_tests {
 mod read_text_evidence_tests {
     use super::*;
 
+    #[test]
+    fn character_limited_read_marks_40001_characters_truncated() {
+        let path = std::env::temp_dir().join(format!("read_text_40001_{}.txt", std::process::id()));
+        fs::write(&path, "a".repeat(40_001)).unwrap();
+        let read = read_text_evidence(&path, 40_000).unwrap();
+        let _ = fs::remove_file(&path);
+        assert!(read.truncated);
+        assert!(read.text.len() <= 40_000);
+    }
+
+    #[test]
+    fn conflicting_fasta_claims_do_not_choose_a_taxon() {
+        let evidence = vec![
+            EvidenceItem {
+                id: "E1".into(),
+                source_kind: "typed_search_parameter_claim".into(),
+                source_label: "parameters:line=1".into(),
+                text: "row_key=run_001 kind=FastaDatabase value=Homo_sapiens.fasta".into(),
+            },
+            EvidenceItem {
+                id: "E2".into(),
+                source_kind: "typed_search_parameter_claim".into(),
+                source_label: "parameters:line=2".into(),
+                text: "row_key=run_001 kind=FastaDatabase value=Eptesicus_fuscus.fasta".into(),
+            },
+        ];
+        let declared = BTreeMap::from([
+            ("homo sapiens".into(), "Homo sapiens".into()),
+            ("eptesicus fuscus".into(), "Eptesicus fuscus".into()),
+        ]);
+        assert_eq!(
+            search_parameter_row_taxon("run_001", "run_001.raw", &evidence, &declared),
+            None
+        );
+    }
     #[test]
     fn truncated_text_keeps_only_complete_records() {
         let path = std::env::temp_dir().join(format!("read_text_{}.txt", std::process::id()));
