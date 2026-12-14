@@ -19651,6 +19651,89 @@ mod tests {
     }
 
     #[test]
+    fn declared_organism_claims_drop_generic_taxa_and_preserve_evidence_refs() {
+        let evidence = vec![
+            EvidenceItem {
+                id: "E-HUMAN".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[0].name".into(),
+                text: "Homo sapiens (human)".into(),
+            },
+            EvidenceItem {
+                id: "E-BAC".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[1].name".into(),
+                text: "Bacteria".into(),
+            },
+        ];
+        let declared = declared_specific_organisms(&evidence);
+        assert_eq!(declared.len(), 1);
+        assert_eq!(declared["homo sapiens"].0, "Homo sapiens");
+        assert_eq!(declared["homo sapiens"].1, vec!["E-HUMAN"]);
+        assert_eq!(single_declared_specific_organism(&evidence), Some((
+            "Homo sapiens".into(),
+            vec!["E-HUMAN".into()],
+        )));
+    }
+
+    #[test]
+    fn declared_taxon_conflicts_do_not_resolve_to_an_arbitrary_species() {
+        let declared = BTreeMap::from([
+            ("bacillus subtilis".into(), "Bacillus subtilis".into()),
+            ("bacillus cereus".into(), "Bacillus cereus".into()),
+        ]);
+        assert_eq!(declared_taxon_match("Bacillus", &declared), None);
+        assert_eq!(declared_taxon_match("Bacillus subtilis", &declared), Some("Bacillus subtilis".into()));
+    }
+
+    #[test]
+    fn undeclared_row_identity_is_not_promoted_to_project_organism() {
+        let evidence = vec![
+            EvidenceItem {
+                id: "E-HUMAN".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[0].name".into(),
+                text: "Homo sapiens".into(),
+            },
+            EvidenceItem {
+                id: "E-MOUSE".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[1].name".into(),
+                text: "Mus musculus".into(),
+            },
+        ];
+        assert_eq!(
+            row_scoped_declared_organism("Danio_rerio_sample", "Danio_rerio_sample.raw", &evidence),
+            None
+        );
+    }
+
+    #[test]
+    fn mixed_sample_identity_remains_not_applicable_even_with_multiple_declarations() {
+        let evidence = vec![
+            EvidenceItem {
+                id: "E-HUMAN".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[0].name".into(),
+                text: "Homo sapiens".into(),
+            },
+            EvidenceItem {
+                id: "E-MOUSE".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[1].name".into(),
+                text: "Mus musculus".into(),
+            },
+        ];
+        assert_eq!(
+            row_scoped_organism_from_identity("150pgH_10pgY", "150pgH_10pgY.raw"),
+            Some("not applicable".into())
+        );
+        assert_eq!(
+            row_scoped_declared_organism("150pgH_10pgY", "150pgH_10pgY.raw", &evidence),
+            Some("not applicable".into())
+        );
+    }
+    #[test]
     fn row_identity_maps_common_mixed_species_aliases() {
         assert_eq!(
             row_scoped_organism_from_identity("Database_HT22_1", "Database_HT22_1.raw"),
@@ -23331,6 +23414,39 @@ mod v18_generalization_tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn explicit_file_linked_organism_claims_fill_missing_rows_but_keep_conflicts() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.values.insert("organism".into(), "Homo sapiens".into());
+        scaffold.row_values = vec![
+            DepositorRowValue {
+                data_file: "human.raw".into(),
+                field: "organism".into(),
+                value: "Homo sapiens".into(),
+                source: "design.tsv:2".into(),
+            },
+            DepositorRowValue {
+                data_file: "mouse.raw".into(),
+                field: "organism".into(),
+                value: "Mus musculus".into(),
+                source: "design.tsv:3".into(),
+            },
+        ];
+        let evidence = evidence_with(scaffold);
+        let mut headers = vec![
+            "characteristics[organism]".to_string(),
+            "comment[data file]".to_string(),
+        ];
+        let mut rows = vec![
+            vec!["not available".into(), "human.raw".into()],
+            vec!["Danio rerio".into(), "mouse.raw".into()],
+        ];
+        let issues = apply_depositor_row_values(&mut headers, &mut rows, &evidence);
+        assert_eq!(rows[0][0], "Homo sapiens");
+        assert_eq!(rows[1][0], "Danio rerio");
+        assert!(issues.iter().any(|i| i.code == "depositor_row_value_conflict" && i.row == 2));
     }
 
     #[test]

@@ -286,7 +286,39 @@ class DepositorRowMetadataTest(unittest.TestCase):
             },
         )
 
-    def test_separator_variants_and_multi_valued_organism_part_and_sex(self):
+    def test_file_linked_organism_claims_are_scoped_and_mixtures_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "organisms.tsv"
+            path.write_text(
+                "data file\torganism\n"
+                "human_01.raw\tHomo sapiens\n"
+                "mouse_01.raw\tMus musculus\n"
+                "mix_01.raw\tHomo sapiens + Saccharomyces cerevisiae\n"
+            )
+            known = {name: name for name in ("human_01.raw", "mouse_01.raw", "mix_01.raw")}
+            out, conflicts = ROWS.extract("PXD000001", [path], known)
+        self.assertEqual(conflicts, [])
+        organisms = {r["data_file"]: r["value"] for r in out if r["field"] == "organism"}
+        self.assertEqual(
+            organisms,
+            {
+                "human_01.raw": "Homo sapiens",
+                "mouse_01.raw": "Mus musculus",
+                "mix_01.raw": "Homo sapiens + Saccharomyces cerevisiae",
+            },
+        )
+
+    def test_file_linked_organism_claim_conflicts_are_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "first.tsv"
+            second = Path(tmp) / "second.tsv"
+            first.write_text("data file\torganism\na.raw\tHomo sapiens\n")
+            second.write_text("data file\tspecies\nA.RAW\tMus musculus\n")
+            out, conflicts = ROWS.extract("PXD000001", [first, second], {"a.raw": "a.raw"})
+        self.assertFalse([r for r in out if r["field"] == "organism"])
+        self.assertEqual(len(conflicts), 1)
+        self.assertIn("a.raw", conflicts[0])
+
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "design.tsv"
             path.write_text(
