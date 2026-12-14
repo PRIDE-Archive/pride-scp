@@ -109,6 +109,8 @@ pub(crate) fn apply_file_named_acquisition_rows(
     let dda_pasef = normalized_text.contains("dda-pasef");
     let mixed_dia_dda =
         normalized_text.contains("data-independent") && normalized_text.contains("data-dependent");
+    let swath_file =
+        Regex::new(r"(?i)(?:^|[_\-.])sw(?:[_\-.]|$)").expect("static SW filename token regex");
     let swath = normalized_text.contains("swath") && normalized_text.contains("srm");
     let mut applied = 0usize;
     let mut sources = BTreeSet::new();
@@ -129,7 +131,7 @@ pub(crate) fn apply_file_named_acquisition_rows(
                 "Data-independent acquisition",
                 refs(&["data-independent", "data-dependent"]),
             )
-        } else if swath && name.contains("_sw") {
+        } else if swath && swath_file.is_match(&name) {
             ("Data-independent acquisition", refs(&["swath", "srm"]))
         } else {
             continue;
