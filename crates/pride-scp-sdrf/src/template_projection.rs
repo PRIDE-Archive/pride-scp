@@ -522,6 +522,10 @@ fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
         r"(?i)(?:{keyword})[^.;]{{0,60}}?(\d+(?:\.\d+)?)\s*(ppm|mda|da|th)\b"
     ))
     .ok()?;
+    let product_ion = Regex::new(
+        r"(?i)(\d+(?:\.\d+)?)\s*-?\s*(ppm|mda|da|th)\s+product\s+ion\s+tolerance\b",
+    )
+    .ok()?;
     let before = Regex::new(&format!(
         r"(?i)(\d+(?:\.\d+)?)\s*-?\s*(ppm|mda|da|th)\s+(?:the\s+)?(?:{keyword})\b"
     ))
@@ -560,6 +564,17 @@ fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
         }
     }
     for c in before.captures_iter(text) {
+        let unit = match c[2].to_ascii_lowercase().as_str() {
+            "ppm" => "ppm",
+            "mda" => "mDa",
+            _ => "Da",
+        };
+        values.insert(format!("{} {unit}", &c[1]));
+        if snippet.is_empty() {
+            snippet = c[0].to_string();
+        }
+    }
+    for c in product_ion.captures_iter(text) {
         let unit = match c[2].to_ascii_lowercase().as_str() {
             "ppm" => "ppm",
             "mda" => "mDa",
