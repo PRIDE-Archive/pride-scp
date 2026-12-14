@@ -42,7 +42,10 @@ impl SampleGroupInformationParser {
         let header_line = lines
             .next()
             .context("sample group information is missing a header")?;
-        let headers: Vec<_> = header_line.split('\t').map(normalize_header).collect();
+        let headers: Vec<_> = parse_tsv_line(header_line)
+            .into_iter()
+            .map(|field| normalize_header(&field))
+            .collect();
         let raw_file = find_header(&headers, &["raw file", "rawfile", "file", "data file"])
             .context("raw file column is missing")?;
         let sample = find_header(&headers, &["sample", "sample name", "sample id"]);
@@ -79,11 +82,10 @@ impl SampleGroupInformationParser {
             if line.trim().is_empty() {
                 continue;
             }
-            let fields: Vec<_> = line.split('\t').map(str::trim).collect();
+            let fields = parse_tsv_line(line);
             let get = |column: Option<usize>| {
                 column
-                    .and_then(|index| fields.get(index))
-                    .copied()
+                    .and_then(|index| fields.get(index).map(String::as_str))
                     .unwrap_or("")
                     .trim()
             };
@@ -120,6 +122,29 @@ impl SampleGroupInformationParser {
         }
         Ok(claims)
     }
+}
+
+fn parse_tsv_line(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut field = String::new();
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                field.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            '\t' if !quoted => {
+                fields.push(field.trim().to_owned());
+                field.clear();
+            }
+            _ => field.push(ch),
+        }
+    }
+    fields.push(field.trim().to_owned());
+    fields
 }
 
 fn normalize_header(value: &str) -> String {
@@ -181,9 +206,9 @@ impl SampleInformationParser {
         let header_line = lines
             .next()
             .context("sample information is missing a header")?;
-        let headers: Vec<_> = header_line
-            .split('\t')
-            .map(|header| header.trim().to_ascii_lowercase())
+        let headers: Vec<_> = parse_tsv_line(header_line)
+            .into_iter()
+            .map(|field| field.trim().to_ascii_lowercase())
             .collect();
         let index = |name: &str| {
             let name = name.to_ascii_lowercase();
@@ -199,8 +224,8 @@ impl SampleInformationParser {
             if line.trim().is_empty() {
                 continue;
             }
-            let fields: Vec<_> = line.split('\t').map(str::trim).collect();
-            let get = |column: usize| fields.get(column).copied().unwrap_or("").trim();
+            let fields = parse_tsv_line(line);
+            let get = |column: usize| fields.get(column).map(String::as_str).unwrap_or("").trim();
             let sample_value = get(sample);
             let label_value = get(label);
             let file_value = get(file);

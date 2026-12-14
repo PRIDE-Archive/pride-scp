@@ -907,7 +907,7 @@ fn numbered_series_with_declared_count(
         let contiguous = repeats_ok && first <= 1 && (last - first + 1) as usize == numbers.len();
         let declared_complete = declared_count.is_some_and(|expected| {
             expected >= 5
-                && members.len() >= expected.saturating_sub(1) as usize
+                && numbers.len() >= expected.saturating_sub(1) as usize
                 && numbers.iter().all(|n| *n <= expected)
                 && first <= 1
                 && repeats_ok
@@ -1167,14 +1167,25 @@ fn sample_suffix_replicates(
         let Ok(n) = caps[2].parse::<u32>() else {
             continue;
         };
-        groups
-            .entry(caps[1].to_ascii_lowercase())
-            .or_default()
-            .push((file.clone(), n));
+        let session = &stem[..caps.get(1).unwrap().start()];
+        let key = format!(
+            "{}|{}",
+            session.to_ascii_lowercase(),
+            caps[1].to_ascii_lowercase()
+        );
+        groups.entry(key).or_default().push((file.clone(), n));
     }
     let complete_groups: Vec<&Vec<(String, u32)>> = groups
         .values()
-        .filter(|members| members.len() >= 2 && members.iter().all(|(_, n)| *n > 0))
+        .filter(|members| {
+            let numbers: BTreeSet<u32> = members.iter().map(|(_, n)| *n).collect();
+            members.len() >= 2
+                && numbers.len() == members.len()
+                && numbers
+                    .iter()
+                    .copied()
+                    .eq(1..=*numbers.iter().max().unwrap_or(&0))
+        })
         .collect();
     // A few accidental names ending in `_SampleN_k` are not enough to infer
     // injection replicates. Require several independently complete groups and
@@ -1189,7 +1200,7 @@ fn sample_suffix_replicates(
         // by the complete file name, which places the acquisition date before
         // the suffix, then assign the technical replicate ordinal.
         let mut ordered = members.clone();
-        ordered.sort_by(|(left, _), (right, _)| left.cmp(right));
+        ordered.sort_by_key(|(_, number)| *number);
         for (ordinal, (file, _)) in ordered.into_iter().enumerate() {
             out.insert(file, (ordinal + 1).to_string());
         }
@@ -1301,12 +1312,6 @@ fn paired_repeat_replicates(
         return HashMap::new();
     }
     out
-}
-
-fn has_bounded_repeat_token(file: &str) -> bool {
-    file_stem(file)
-        .split(['_', '-', '.', ' '])
-        .any(|token| token.eq_ignore_ascii_case("repeat"))
 }
 
 /// Reduction reagents of the PRIDE ontology and their names in protocols.
@@ -1718,17 +1723,24 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
         r"(?i)(?:isotop\w*[\s-]+(?:label\w*|coded|tag\w*)|deuterat\w*|heavy[\s-]+isotope\w*)[\s-]+\(?[\w-]*(?:suberate|succ\w*imid\w*|cross-?link\w*|dss|bs3|bs\(3\)|dsso|dsbu|dsg|bs2g)|\b(?:dss|bs3|bs2g|dsg)[\s-]*d\d+\b",
     )
     .unwrap();
-    let prose = format!(
-        "{} {} {} {}",
-        facts.title, facts.description, facts.sample_protocol, facts.data_protocol,
-    );
-    let prose = crosslinker.replace_all(&prose, " ");
     // Isotope labels of NMR experiments ("NMR spectroscopy of isotopically
     // labeled Pγ") label a protein for NMR, not the MS samples. The
     // Orbitrap TurboTMT option names an instrument setting ("TurboTMT was
     // set as off"), not a reagent.
     let nmr_sentence = Regex::new(r"(?i)[^.;]*\bnmr\b[^.;]*").unwrap();
-    let prose = nmr_sentence.replace_all(&prose, " ");
+    let prose = [
+        &facts.title,
+        &facts.description,
+        &facts.sample_protocol,
+        &facts.data_protocol,
+    ]
+    .into_iter()
+    .map(|field| {
+        let field = crosslinker.replace_all(field, " ");
+        nmr_sentence.replace_all(&field, " ").into_owned()
+    })
+    .collect::<Vec<_>>()
+    .join(" ");
     let turbo_tmt = Regex::new(r"(?i)\bturbo\s*-?\s*tmt\b").unwrap();
     let prose = turbo_tmt.replace_all(&prose, " ");
     if re.is_match(&prose) || files.iter().any(|f| file_re.is_match(&f.replace('_', " "))) {
@@ -1897,10 +1909,8 @@ fn technical_replicate_scope(sentence: &str) -> TechRepScope {
     )
     .unwrap();
     // Words that name acquisition without a preparation context.
-    let acquisition = Regex::new(
-        r"\banaly[sz]|\bmeasur|\bacquir|\bacquisition|\bms\b|\bms/ms\b|lc-?ms|mass spectromet",
-    )
-    .unwrap();
+    let acquisition =
+        Regex::new(r"\banaly[sz](?:e|ed|ing|es)\b|\bmeasur|\bacquir|\bacquisition").unwrap();
     let preparation = Regex::new(
         r"\bcomplet|\bprepar|\bdigest|\blys(?:ed|is)\b|\bextract|\bcultur|\bgrown\b|\bharvest",
     )
@@ -1909,16 +1919,20 @@ fn technical_replicate_scope(sentence: &str) -> TechRepScope {
         r"coefficients? of variation|\bcvs?\b|\bcorrelation|\bregression|\bstatistic|\bt-?test|\banova\b",
     )
     .unwrap();
-    if injection.is_match(sentence) || data.is_match(sentence) {
-        TechRepScope::Injection
-    } else if statistic.is_match(sentence) {
-        TechRepScope::Reference
-    } else if pooled.is_match(sentence) {
+    if pooled.is_match(sentence)
+        && !data.is_match(sentence)
+        && !acquisition.is_match(sentence)
+        && !injection.is_match(sentence)
+    {
         TechRepScope::Preparation
     } else if acquisition.is_match(sentence) {
         TechRepScope::Injection
+    } else if injection.is_match(sentence) || data.is_match(sentence) {
+        TechRepScope::Injection
     } else if preparation.is_match(sentence) {
         TechRepScope::Preparation
+    } else if statistic.is_match(sentence) {
+        TechRepScope::Reference
     } else {
         TechRepScope::Injection
     }
@@ -1979,7 +1993,16 @@ pub(crate) fn project_to_templates(
         .filter(|r| {
             data_col.is_none_or(|j| {
                 let lower = r[j].to_ascii_lowercase();
-                !is_peak_fraction_aggregate(&r[j], &evidence.raw_files, injection_tech_reps)
+                let peak_has_raw_replacement = lower.ends_with(".mzml")
+                    && listed.iter().any(|candidate| {
+                        candidate.ends_with(".raw")
+                            && (file_stem(candidate).eq_ignore_ascii_case(file_stem(&r[j]))
+                                || file_stem(candidate)
+                                    .to_ascii_lowercase()
+                                    .starts_with(&(file_stem(&r[j]).to_ascii_lowercase() + "_")))
+                    });
+                (!peak_has_raw_replacement
+                    || !is_peak_fraction_aggregate(&r[j], &evidence.raw_files, injection_tech_reps))
                     && !lower
                         .strip_suffix(".scan")
                         .is_some_and(|primary| listed.contains(primary))
@@ -2138,7 +2161,6 @@ pub(crate) fn project_to_templates(
     let sample_reps = sample_suffix_replicates(&unique_files, tech_reps);
     let declared_tech_reps = tech_reps.then(|| declared_technical_replicate_count(facts));
     let injection_reps = injection_index_replicates(&unique_files, declared_tech_reps.flatten());
-    let repeat_token_present = unique_files.iter().any(|f| has_bounded_repeat_token(f));
     let label_free_by_absence = no_label_reagent(facts, &files);
     let generic_run_label = generic_run_label(facts, &files);
     // The DDA default does not apply when detection declared the DIA template
@@ -2281,7 +2303,10 @@ pub(crate) fn project_to_templates(
         let data_file = source_index("comment[data file]")
             .map(|j| row[j].clone())
             .unwrap_or_default();
-        let direct_tech_replicate = if !repeat_token_present {
+        let repeat_token_in_file = Regex::new(r"(?i)(?:^|[_\-.])repeat(?:[_\-.]|$)")
+            .expect("static repeat token regex")
+            .is_match(file_stem(&data_file));
+        let direct_tech_replicate = if !repeat_token_in_file {
             technical_replicate_number(&data_file)
         } else {
             None
@@ -2727,9 +2752,14 @@ pub(crate) fn project_to_templates(
         .iter()
         .position(|column| column == "comment[label]")
         .is_some_and(|label_idx| {
-            out_rows
-                .iter()
-                .all(|row| row.get(label_idx).is_some_and(|value| !is_missing(value)))
+            out_rows.iter().all(|row| {
+                row.get(label_idx).is_some_and(|value| {
+                    !is_missing(value)
+                        && (value.to_ascii_lowercase().contains("tmt")
+                            || value.to_ascii_lowercase().contains("itraq")
+                            || value.to_ascii_lowercase().contains("silac"))
+                })
+            })
         });
     if (multiplexed || !label_chemistry.is_empty()) && !multiplex_expanded && !labels_resolved {
         issues.push(ValidationIssue {
