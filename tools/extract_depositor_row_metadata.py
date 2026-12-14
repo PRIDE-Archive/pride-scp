@@ -342,6 +342,69 @@ def result_table_species(
     return {}, None
 
 
+def complete_explicit_two_taxon_organisms(
+    values: dict[tuple[str, str], dict[str, dict[str, str]]],
+    known: dict[str, str],
+    organisms: list[str],
+    protocol_text: str,
+) -> None:
+    """Complete the unmapped side of an explicit two-taxon search design.
+
+    Some PRIDE projects provide a per-file result table for one organism and
+    state in the data-processing protocol that the remaining experiments were
+    searched against either of two declared taxa.  When that source-backed
+    subset contains at least two files, the unassigned acquisition files are
+    the complement of that taxon.  Do not apply this to a project-level prose
+    mention alone: both declared names must occur in the explicit either/or
+    statement, exactly one taxon must already have file-linked rows, and no
+    file may already have a conflicting organism claim.
+    """
+    declared = []
+    for organism in organisms:
+        name = organism.strip()
+        if name and name.lower() not in {item.lower() for item in declared}:
+            declared.append(name)
+    if len(declared) != 2:
+        return
+    text = " ".join(protocol_text.split()).lower()
+    if not re.search(r"\beither\b[^.]{0,600}\b(?:or|and)\b", text):
+        return
+    if not all(re.search(rf"\b{re.escape(name.lower())}\b", text) for name in declared):
+        return
+
+    organism_claims = {
+        data_file: by_value
+        for (data_file, field), by_value in values.items()
+        if field == "organism"
+    }
+    if not organism_claims:
+        return
+    mapped_taxa = {
+        next(iter(by_value)).lower()
+        for by_value in organism_claims.values()
+        if len(by_value) == 1
+    }
+    if any(len(by_value) != 1 for by_value in organism_claims.values()):
+        return
+    if len(mapped_taxa) != 1:
+        return
+    mapped_taxon = next(iter(mapped_taxa))
+    if mapped_taxon not in {name.lower() for name in declared}:
+        return
+    other = next(name for name in declared if name.lower() != mapped_taxon)
+    if len(organism_claims) < 2:
+        return
+    source = {
+        "source_file": "PRIDE project data-processing protocol",
+        "source_sheet": "",
+        "source_row": "explicit two-organism search-database complement",
+    }
+    for data_file in known.values():
+        if not ACQUISITION.search(data_file) or data_file in organism_claims:
+            continue
+        values.setdefault((data_file, "organism"), {}).setdefault(other, source)
+
+
 def table_archive(source_name: str, archives: dict[str, list[str]]) -> str | None:
     """The one archive whose name stem starts the result table name
     (`20230613_GSTP1KO_Figure1_search_engine_results.tsv` for
@@ -851,7 +914,7 @@ def result_table(
 def extract(
     accession: str, sources: list[Path], known: dict[str, str],
     organisms: list[str] | None = None, declared_tech_reps: int | None = None,
-    archives: dict[str, list[str]] | None = None,
+    archives: dict[str, list[str]] | None = None, protocol_text: str = "",
 ) -> tuple[list[dict[str, str]], list[str]]:
     """Per-file values for inventory files plus range rows for abbreviated series.
 
@@ -1095,6 +1158,7 @@ def extract(
             value,
             {"source_file": "PRIDE sibling file name", "source_sheet": "", "source_row": ""},
         )
+    complete_explicit_two_taxon_organisms(values, known, organisms or [], protocol_text)
     out, conflicts = [], []
     for (data_file, field), by_value in sorted(values.items()):
         if len(by_value) != 1:

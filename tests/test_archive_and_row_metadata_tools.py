@@ -391,6 +391,55 @@ class DepositorRowMetadataTest(unittest.TestCase):
         )
         self.assertEqual(per_file["run_A.raw"][0], "Homo sapiens")
 
+    def test_explicit_two_taxon_protocol_completes_unmapped_files(self):
+        values = {
+            ("worm_1.raw", "organism"): {
+                "Caenorhabditis elegans": {"source_file": "results.txt"}
+            },
+            ("worm_2.raw", "organism"): {
+                "Caenorhabditis elegans": {"source_file": "results.txt"}
+            },
+        }
+        known = {
+            "worm_1.raw": "worm_1.raw",
+            "worm_2.raw": "worm_2.raw",
+            "human_1.raw": "human_1.raw",
+        }
+        ROWS.complete_explicit_two_taxon_organisms(
+            values,
+            known,
+            ["Homo sapiens", "Caenorhabditis elegans"],
+            "Searches used either Caenorhabditis elegans or Homo sapiens reference proteomes.",
+        )
+        self.assertEqual(
+            next(iter(values[("human_1.raw", "organism")])), "Homo sapiens"
+        )
+        self.assertIn(
+            "explicit two-organism",
+            next(iter(values[("human_1.raw", "organism")].values()))["source_row"],
+        )
+    def test_two_taxon_project_prose_without_either_or_stays_unresolved(self):
+        values = {
+            ("worm_1.raw", "organism"): {
+                "Caenorhabditis elegans": {"source_file": "results.txt"}
+            },
+            ("worm_2.raw", "organism"): {
+                "Caenorhabditis elegans": {"source_file": "results.txt"}
+            },
+        }
+        known = {
+            "worm_1.raw": "worm_1.raw",
+            "worm_2.raw": "worm_2.raw",
+            "human_1.raw": "human_1.raw",
+        }
+        ROWS.complete_explicit_two_taxon_organisms(
+            values,
+            known,
+            ["Homo sapiens", "Caenorhabditis elegans"],
+            "The project contains Homo sapiens and Caenorhabditis elegans experiments.",
+        )
+        self.assertNotIn(("human_1.raw", "organism"), values)
+
     def test_structured_project_tables_preserve_compound_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "design.tsv"

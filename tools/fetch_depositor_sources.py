@@ -584,14 +584,19 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, max_bytes
     project_path = files_path.parent.parent / "projects" / f"{accession}.json"
     organisms: list[str] = []
     declared = None
+    protocol_text = ""
     if project_path.exists():
         project = json.loads(project_path.read_text(encoding="utf-8"))
         organisms = [
             re.sub(r"\s*\([^()]*\)\s*$", "", str(o.get("name", ""))).strip()
             for o in project.get("organisms", [])
         ]
+        protocol_text = "\n".join(
+            str(project.get(field) or "")
+            for field in ("projectDescription", "sampleProcessingProtocol", "dataProcessingProtocol")
+        )
         declared = rows_tool.declared_technical_replicate_count(
-            f"{project.get('sampleProcessingProtocol') or ''}\n{project.get('dataProcessingProtocol') or ''}"
+            protocol_text
         )
     archives: dict[str, list[str]] = {}
     for path in sorted(acc_dir.glob("*.archive_members.tsv")):
@@ -599,7 +604,9 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, max_bytes
             for row in csv.DictReader(handle, delimiter="\t"):
                 if row.get("archive_file") and row.get("member_data_file"):
                     archives.setdefault(row["archive_file"].strip(), []).append(row["member_data_file"].strip())
-    rows, conflicts = rows_tool.extract(accession, tables, known, organisms, declared, archives)
+    rows, conflicts = rows_tool.extract(
+        accession, tables, known, organisms, declared, archives, protocol_text
+    )
     labels = run_labels_tool.run_labels(
         accession,
         [table for table in tables if not table.name.lower().startswith("pridehead_")],
