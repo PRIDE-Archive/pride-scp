@@ -363,7 +363,8 @@ const GLU_PYRO_GLU: Modification = Modification {
 /// SDRFs of sdrf-annotated-datasets (even accessions, by Unimod name and
 /// fixed/variable): precision 0.89, recall 0.72; the whole set agrees in 0.42
 /// of the projects whose text names a modification (0.38 with the earlier
-/// patterns). Patterns with a precision below 0.75 are not used: TMT (0.62),
+/// patterns). Patterns with a precision below 0.75 are not used: a bare TMT
+/// mention (0.62; `tmt_fixed_modifications` needs the fixed setting),
 /// SILAC labels (0.45 to 0.63), dimethyl (0.16), Met-loss (0.40), MMTS
 /// (0.55), GlyGly (0.49). Curated files often leave out isobaric and SILAC
 /// labels that the text names.
@@ -408,7 +409,98 @@ fn text_modifications(text: &str) -> Vec<(Modification, String)> {
         GLU_PYRO_GLU,
         r"glu->pyro|e->pyro|pyro-?glu\w*[^.;]{0,15}(\(e|\bglu\b|glutamic)|glutamic acid[^.;]{0,20}pyro",
     );
+    found.extend(tmt_fixed_modifications(&lower));
     found
+}
+
+const TMT6PLEX_K: Modification = Modification {
+    name: "TMT6plex",
+    unimod: "UNIMOD:737",
+    targets: "K",
+    position: None,
+    fixed: true,
+};
+const TMT6PLEX_NTERM: Modification = Modification {
+    name: "TMT6plex",
+    unimod: "UNIMOD:737",
+    targets: "",
+    position: Some("Any N-term"),
+    fixed: true,
+};
+const TMTPRO_K: Modification = Modification {
+    name: "TMTpro",
+    unimod: "UNIMOD:2016",
+    targets: "K",
+    position: None,
+    fixed: true,
+};
+const TMTPRO_NTERM: Modification = Modification {
+    name: "TMTpro",
+    unimod: "UNIMOD:2016",
+    targets: "",
+    position: Some("Any N-term"),
+    fixed: true,
+};
+
+/// TMT labels that the search text sets as fixed (static) modifications:
+/// "TMTpro on lysine residues and peptide N termini (+304.2071 Da) and
+/// carbamidomethylation ... were set as static modifications" (PXD031982).
+/// They give the lysine and any-N-term terms, as most curated SDRFs write
+/// them. TMT6plex (UNIMOD:737) covers TMT 6/10/11-plex, TMTpro
+/// (UNIMOD:2016) the 16/18-plex reagents; a text that names both
+/// chemistries gives none.
+///
+/// On the curated SDRFs (scratch eval `tmt_mod_eval.py`, same patterns)
+/// the rule fires on 210 (even) / 217 (odd) projects. Where the curated file
+/// has a TMT modification, the chemistry agrees on 73 of 75 / 70 of 72. The
+/// other 135 / 145 curated files have none, mostly with a curated label of
+/// `label free sample`; 5 of 6 hand-sampled ones state the TMT fixed
+/// modification in the text.
+fn tmt_fixed_modifications(lower: &str) -> Vec<(Modification, String)> {
+    static RES: std::sync::OnceLock<[Regex; 5]> = std::sync::OnceLock::new();
+    let [forward, reverse, context, has_pro, has_six] = RES.get_or_init(|| {
+        let tmt = r"(\btmt\s*-?\s*pro|\btmt(?:\s*-?\s*(\d+)\s*-?\s*plex)?\b|\+?304\.207\d*|\+?229\.16\d*)";
+        [
+            Regex::new(&format!(r"{tmt}(?:[^.;]|\.\d){{0,200}}?\b(?:static|fixed)\b")).unwrap(),
+            Regex::new(&format!(r"\b(?:static|fixed) modifications?\b[^.;]{{0,80}}?{tmt}")).unwrap(),
+            Regex::new(r"lys|\bk\b|n-?\s*term|amino[- ]termin|229\.|304\.|modif").unwrap(),
+            Regex::new(r"tmt\s*-?\s*pro|\b1[68]\s*-?\s*plex|304\.207").unwrap(),
+            Regex::new(r"\b(?:6|10|11)\s*-?\s*plex|229\.16").unwrap(),
+        ]
+    });
+    // Some(true) TMTpro, Some(false) TMT6plex.
+    let chemistry = |c: &regex::Captures| -> Option<bool> {
+        let m = &c[1];
+        if m.contains("pro") || m.contains("304") {
+            return Some(true);
+        }
+        match c.get(2).map(|d| d.as_str()) {
+            None => Some(false),
+            Some("6" | "10" | "11") => Some(false),
+            Some("16" | "18") => Some(true),
+            Some(_) => None,
+        }
+    };
+    let mut pro = None;
+    let mut six = None;
+    let hits = forward
+        .captures_iter(lower)
+        .filter(|c| context.is_match(&c[0]))
+        .chain(reverse.captures_iter(lower));
+    for c in hits {
+        let slot = match chemistry(&c) {
+            Some(true) => &mut pro,
+            Some(false) => &mut six,
+            None => continue,
+        };
+        slot.get_or_insert_with(|| c[0].replace('\n', " "));
+    }
+    let (terms, snippet) = match (pro, six) {
+        (Some(s), _) if !has_six.is_match(lower) => ([TMTPRO_K, TMTPRO_NTERM], s),
+        (None, Some(s)) if !has_pro.is_match(lower) => ([TMT6PLEX_K, TMT6PLEX_NTERM], s),
+        _ => return Vec::new(),
+    };
+    terms.into_iter().map(|m| (m, snippet.clone())).collect()
 }
 
 /// PRIDE `identifiedPTMStrings` accessions with a known Unimod equivalent.
@@ -3052,6 +3144,42 @@ mod tests {
         assert_eq!(names("Gln->pyro-Glu (N-term Q)"), vec!["Gln->pyro-Glu"]);
         assert_eq!(names("pyro-glu from glutamic acid"), vec!["Glu->pyro-Glu"]);
         assert!(names("pyroglutamate formation").is_empty());
+    }
+
+    #[test]
+    fn tmt_fixed_modification_phrasings() {
+        let names = |t: &str| -> Vec<String> {
+            tmt_fixed_modifications(&t.to_ascii_lowercase())
+                .into_iter()
+                .map(|(m, _)| m.serialize())
+                .collect()
+        };
+        // PXD031982
+        assert_eq!(
+            names("TMTpro on lysine residues and peptide N termini (+304.2071 Da) and carbamidomethylation of cysteine residues (+57.0215 Da) were set as static modifications"),
+            [
+                "NT=TMTpro;AC=UNIMOD:2016;TA=K;MT=Fixed",
+                "NT=TMTpro;AC=UNIMOD:2016;PP=Any N-term;MT=Fixed"
+            ]
+        );
+        assert_eq!(
+            names("TMT six-plex amino-termini and TMT six-plex lysines were specified as fixed")[0],
+            "NT=TMT6plex;AC=UNIMOD:737;TA=K;MT=Fixed"
+        );
+        assert_eq!(names("Static modifications were TMT (K, N-term)").len(), 2);
+        // iTRAQ 8-plex has +304.2054, not TMTpro.
+        assert!(names("iTRAQ (+304.2053 Da) as fixed").is_empty());
+        // No modification context between the mention and `fixed`.
+        assert!(names(
+            "TMT quantitative processing in PD 2.1: two mis-cleavages with fixed carbamidomethyl"
+        )
+        .is_empty());
+        // Both chemistries named.
+        assert!(
+            names("TMT-10plex on lysines was set as fixed. A second set used TMTpro 16-plex.")
+                .is_empty()
+        );
+        assert!(names("TMT10plex (K, N-term) as variable modifications").is_empty());
     }
 
     #[test]
