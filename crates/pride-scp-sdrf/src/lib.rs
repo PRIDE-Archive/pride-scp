@@ -12414,7 +12414,7 @@ fn serialized_label_value(value: &str) -> String {
         || (v.to_ascii_lowercase().contains("stable isotope")
             && v.to_ascii_lowercase().contains("acetyl"))
     {
-        return "NT=stable isotope labeling;AC=PRIDE:0000514".into();
+        return "NT=isotope labeling;AC=PRIDE:0000310".into();
     }
     if v.eq_ignore_ascii_case("label free") || v.eq_ignore_ascii_case("label-free") {
         return "NT=label free sample;AC=MS:1002038".into();
@@ -20006,7 +20006,7 @@ mod tests {
             serialized_label_value(
                 "Stable isotope labeling via chemical acetylation using d6-acetic anhydride"
             ),
-            "NT=stable isotope labeling;AC=PRIDE:0000514"
+            "NT=isotope labeling;AC=PRIDE:0000310"
         );
         assert_eq!(
             serialized_label_value("label-free"),
