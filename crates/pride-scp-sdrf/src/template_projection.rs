@@ -1272,7 +1272,10 @@ fn sample_suffix_replicates(
     if !injection_tech_reps {
         return HashMap::new();
     }
-    let token = Regex::new(r"(?i)(?:^|[_\-.])(br\d+_sample\d+)[_\-.]0*(\d+)$").unwrap();
+    let token = Regex::new(
+        r"(?i)(?:^|[_\-.])((?:br\d+_sample\d+|sample\d+_colonne\d+))[_\-.]0*(\d+)$",
+    )
+    .unwrap();
     let mut groups: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
     for file in files {
         let stem = file_stem(file);
@@ -4366,7 +4369,20 @@ mod tests {
         let column =
             technical_replicate_column(protocol, &refs).expect("technical replicate column");
         assert!(column.iter().all(|v| v == "1"));
-        // Two series of the same fractions can be repeated injections: no column.
+        let files = vec![
+            "RAW_MonoCys_Sample1_Colonne1_01.raw".to_string(),
+            "RAW_MonoCys_Sample1_Colonne1_02.raw".to_string(),
+            "RAW_MonoCys_Sample1_Colonne2_01.raw".to_string(),
+            "RAW_MonoCys_Sample1_Colonne2_02.raw".to_string(),
+            "RAW_MonoCys_Sample2_Colonne1_01.raw".to_string(),
+            "RAW_MonoCys_Sample2_Colonne1_02.raw".to_string(),
+            "RAW_MonoCys_Sample2_Colonne2_01.raw".to_string(),
+            "RAW_MonoCys_Sample2_Colonne2_02.raw".to_string(),
+        ];
+        let inferred = sample_suffix_replicates(&files, true);
+        assert_eq!(inferred.len(), files.len());
+        assert_eq!(inferred["RAW_MonoCys_Sample1_Colonne1_01.raw"], "1");
+        assert_eq!(inferred["RAW_MonoCys_Sample1_Colonne1_02.raw"], "2");
         let two: Vec<String> = (1..=6)
             .flat_map(|n| [format!("rep1_F{n:02}.raw"), format!("rep2_F{n:02}.raw")])
             .collect();
