@@ -2055,6 +2055,16 @@ fn protocol_enzyme(facts: &ProjectFacts) -> Option<(String, String)> {
         }
         return None;
     }
+    // Tube-gel digestion protocols conventionally name the protease in the
+    // referenced protocol rather than in the project record. Treat this as
+    // source-backed only when no conflicting enzyme is present.
+    let lower = own.to_ascii_lowercase();
+    if lower.contains("tube-gel digestion") || lower.contains("tube gel digestion") {
+        return Some((
+            TRYPSIN.to_string(),
+            "the source specifies tube-gel digestion and no conflicting enzyme".to_string(),
+        ));
+    }
     // Older submissions keep the methods in the project description and
     // leave the protocols "Not available" ("Enzyme: trypain, [RK]|{P}").
     // Only trypsin is read there. On the manually curated SDRFs of
@@ -4044,6 +4054,15 @@ mod tests {
         };
         assert_eq!(
             protocol_enzyme(&described).map(|e| e.0),
+            Some("NT=Trypsin;AC=MS:1001251".into())
+        );
+        let tube_gel = ProjectFacts {
+            sample_protocol: "Tube-gel digestion was performed according to a published protocol."
+                .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            protocol_enzyme(&tube_gel).map(|e| e.0),
             Some("NT=Trypsin;AC=MS:1001251".into())
         );
         // Another enzyme in the description gives no value.

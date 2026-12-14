@@ -12410,6 +12410,12 @@ fn serialized_label_value(value: &str) -> String {
     if obviously_invalid_field_value("label", v) {
         return "not available".into();
     }
+    if v.to_ascii_lowercase().contains("chemical acetylation")
+        || (v.to_ascii_lowercase().contains("stable isotope")
+            && v.to_ascii_lowercase().contains("acetyl"))
+    {
+        return "NT=stable isotope labeling;AC=PRIDE:0000514".into();
+    }
     if v.eq_ignore_ascii_case("label free") || v.eq_ignore_ascii_case("label-free") {
         return "NT=label free sample;AC=MS:1002038".into();
     }
@@ -19995,6 +20001,12 @@ mod tests {
                 "phosphopeptide enrichment"
             ),
             "NT=enrichment of phosphorylated protein;AC=EFO:0010806"
+        );
+        assert_eq!(
+            serialized_label_value(
+                "Stable isotope labeling via chemical acetylation using d6-acetic anhydride"
+            ),
+            "NT=stable isotope labeling;AC=PRIDE:0000514"
         );
         assert_eq!(
             serialized_label_value("label-free"),
