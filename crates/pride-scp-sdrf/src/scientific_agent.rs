@@ -11397,14 +11397,19 @@ fn expand_external_validator_issue(
     let Some(field) = external_validator_field(&issue.message) else {
         return vec![issue.clone()];
     };
-    let Ok(text) = fs::read_to_string(candidate) else {
-        return vec![issue.clone()];
+    let mut reader = match ReaderBuilder::new()
+        .delimiter(b'\t')
+        .has_headers(true)
+        .flexible(true)
+        .from_path(candidate)
+    {
+        Ok(reader) => reader,
+        Err(_) => return vec![issue.clone()],
     };
-    let mut lines = text.lines();
-    let Some(header_line) = lines.next() else {
-        return vec![issue.clone()];
+    let headers = match reader.headers() {
+        Ok(headers) => headers.iter().map(str::trim).collect::<Vec<_>>(),
+        Err(_) => return vec![issue.clone()],
     };
-    let headers = header_line.split('\t').map(str::trim).collect::<Vec<_>>();
     let target_header = field_existing_header(field).unwrap_or(field);
     let Some(target_col) = headers.iter().position(|header| *header == target_header) else {
         return vec![issue.clone()];
@@ -11414,8 +11419,11 @@ fn expand_external_validator_issue(
         .position(|header| *header == "comment[data file]");
     let unresolved = external_validator_unresolved_value(&issue.message).unwrap();
     let mut expanded = Vec::new();
-    for (index, line) in lines.enumerate() {
-        let fields = line.split('\t').map(str::trim).collect::<Vec<_>>();
+    for (index, record) in reader.records().enumerate() {
+        let Ok(record) = record else {
+            continue;
+        };
+        let fields = record.iter().map(str::trim).collect::<Vec<_>>();
         let Some(value) = fields.get(target_col) else {
             continue;
         };
@@ -11565,17 +11573,13 @@ async fn run_external_validation(
         }
         let messages = external_validator_messages(&run);
         let had_messages = !messages.is_empty();
-        let row = messages
-            .iter()
-            .find_map(|message| {
-                Regex::new(r"\brows?\s*:\s*(\d+)")
-                    .ok()
-                    .and_then(|regex| regex.captures(message))
-                    .and_then(|captures| captures.get(1))
-                    .and_then(|match_| match_.as_str().parse::<usize>().ok())
-            })
-            .unwrap_or(0);
         for message in messages {
+            let row = Regex::new(r"\brows?\s*:\s*(\d+)")
+                .ok()
+                .and_then(|regex| regex.captures(&message))
+                .and_then(|captures| captures.get(1))
+                .and_then(|match_| match_.as_str().parse::<usize>().ok())
+                .unwrap_or(0);
             let issue = external_validator_issue(&message, row);
             report
                 .issues
@@ -12889,7 +12893,11 @@ async fn run_one_scientific_agent(
                     if let (Some(field), Some(previous)) =
                         (edited_field.as_ref(), previous_field_outcome.as_ref())
                     {
-                        let current = field_task_outcome_fingerprint(&compiled_now, field);
+                        let mut fingerprint_compiled = compiled_now.clone();
+                        fingerprint_compiled
+                            .issues
+                            .extend(carried_external_issues(compiled.as_ref()));
+                        let current = field_task_outcome_fingerprint(&fingerprint_compiled, field);
                         let no_progress = record_field_edit_outcome(
                             &mut state,
                             &edit.task_id,
@@ -13061,6 +13069,7 @@ async fn run_one_scientific_agent(
     )
     .await;
     replace_external_validation_issues(&mut compiled, &final_external);
+    refresh_scientific_tasks(&evidence, &mut state, &compiled.issues);
     trace.final_external_validation = Some(final_external.clone());
     fs::write(
         workspace_dir.join("external_validation.final.json"),
