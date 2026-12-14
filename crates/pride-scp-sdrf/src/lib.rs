@@ -4672,6 +4672,7 @@ fn canonical_depositor_organism(value: &str, evidence: &DatasetEvidence) -> Opti
                 "scerevisiae" | "saccharomycescerevisiae" | "yeast" => {
                     Some("Saccharomyces cerevisiae")
                 }
+                "spombe" | "schizosaccharomycespombe" => Some("Schizosaccharomyces pombe"),
                 "xlaevis" | "xenopuslaevis" => Some("Xenopus laevis"),
                 _ => None,
             };
@@ -4700,6 +4701,7 @@ fn canonical_depositor_organism(value: &str, evidence: &DatasetEvidence) -> Opti
             "hsapiens" | "homosapiens" | "human" => Some("Homo sapiens"),
             "mmusculus" | "musmusculus" | "mouse" => Some("Mus musculus"),
             "scerevisiae" | "saccharomycescerevisiae" | "yeast" => Some("Saccharomyces cerevisiae"),
+            "spombe" | "schizosaccharomycespombe" => Some("Schizosaccharomyces pombe"),
             "xlaevis" | "xenopuslaevis" => Some("Xenopus laevis"),
             _ => None,
         };
@@ -23743,6 +23745,10 @@ mod v18_generalization_tests {
         let ev = evidence_with(DeterministicMetadataScaffold::default());
         let c = |f: &str, v: &str| canonical_depositor_value(f, v, &ev);
         assert_eq!(c("organism", "Ecoli").as_deref(), Some("Escherichia coli"));
+        assert_eq!(
+            c("organism", "S. pombe").as_deref(),
+            Some("Schizosaccharomyces pombe")
+        );
         assert_eq!(
             c("organism", "B. subtilis").as_deref(),
             Some("Bacillus subtilis")

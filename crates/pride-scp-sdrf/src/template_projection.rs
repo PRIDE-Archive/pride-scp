@@ -3064,6 +3064,22 @@ pub(crate) fn project_to_templates(
         .map(|c| c.name.clone())
         .collect();
     drop_empty_columns(&mut ordered, &mut out_rows, &unresolved_recommended);
+    // An optional column that is only partially supported cannot contain
+    // `not available`: sdrf-pipelines validates the whole column, not just
+    // the rows where a source supplied a value.  Drop the column rather than
+    // clearing supported values or inventing values for unresolved rows.
+    let dropped = drop_partial_unresolved_optional_columns(&mut ordered, &mut out_rows, &columns);
+    if !dropped.is_empty() {
+        for column in dropped {
+            issues.push(issue(
+                &column,
+                "template_partial_column_dropped",
+                format!(
+                    "optional template column {column} has both supported and unresolved rows; omitted rather than emitting validator-invalid not available"
+                ),
+            ));
+        }
+    }
     drop_contradicted_dia_template(&mut ordered, &mut out_rows, &mut issues);
     if ctx.mode == TEMPLATE_MODE_AUTO {
         drop_unfilled_experiment_templates(&mut ordered, &mut out_rows, &mut issues);
@@ -3175,6 +3191,35 @@ fn drop_empty_columns(headers: &mut Vec<String>, rows: &mut [Vec<String>], colum
             keep[k - 1]
         });
     }
+}
+
+fn drop_partial_unresolved_optional_columns(
+    headers: &mut Vec<String>,
+    rows: &mut [Vec<String>],
+    columns: &[crate::templates::TemplateColumn],
+) -> Vec<String> {
+    let dropped: Vec<String> = columns
+        .iter()
+        .filter(|c| !c.is_required() && c.forbids_not_available())
+        .filter(|c| {
+            let positions: Vec<usize> = headers
+                .iter()
+                .enumerate()
+                .filter(|(_, h)| **h == c.name)
+                .map(|(j, _)| j)
+                .collect();
+            !positions.is_empty()
+                && rows
+                    .iter()
+                    .any(|row| positions.iter().any(|&j| is_unresolved(&row[j])))
+                && rows
+                    .iter()
+                    .any(|row| positions.iter().any(|&j| !is_unresolved(&row[j])))
+        })
+        .map(|c| c.name.clone())
+        .collect();
+    drop_empty_columns(headers, rows, &dropped);
+    dropped
 }
 
 /// A detected experiment template (for example `cell-lines`) needs values in
@@ -4399,6 +4444,29 @@ mod tests {
         );
         drop_empty_columns(&mut h, &mut rows, &drop);
         assert_eq!(h, headers());
+    }
+
+    #[test]
+    fn partial_unresolved_optional_column_is_dropped() {
+        let reg = registry();
+        let columns = reg.columns_for(&["ms-proteomics".into(), "human".into()]);
+        let cell_line = columns
+            .iter()
+            .find(|c| c.name == "characteristics[cell line]")
+            .unwrap();
+        assert!(!cell_line.is_required() && cell_line.forbids_not_available());
+        let mut headers = vec![
+            "source name".to_string(),
+            "characteristics[cell line]".to_string(),
+        ];
+        let mut rows = vec![
+            vec!["s1".to_string(), "HeLa".to_string()],
+            vec!["s2".to_string(), "not available".to_string()],
+        ];
+        let dropped = drop_partial_unresolved_optional_columns(&mut headers, &mut rows, &columns);
+        assert_eq!(dropped, vec!["characteristics[cell line]"]);
+        assert_eq!(headers, vec!["source name"]);
+        assert_eq!(rows, vec![vec!["s1"], vec!["s2"]]);
     }
 
     #[test]
