@@ -614,7 +614,11 @@ fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
             "mda" => "mDa",
             _ => "Da",
         };
-        values.insert(format!("{} {unit}", c[1].trim()));
+        let number = c[1]
+            .trim()
+            .trim_start_matches(|ch| matches!(ch, '±' | '+' | '−'))
+            .trim();
+        values.insert(format!("{number} {unit}"));
         if snippet.is_empty() {
             snippet = c[0].to_string();
         }
@@ -638,7 +642,11 @@ fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
             "mda" => "mDa",
             _ => "Da",
         };
-        values.insert(format!("{} {unit}", c[1].trim()));
+        let number = c[1]
+            .trim()
+            .trim_start_matches(|ch| matches!(ch, '±' | '+' | '−'))
+            .trim();
+        values.insert(format!("{number} {unit}"));
         if snippet.is_empty() {
             snippet = c[0].to_string();
         }
@@ -3155,13 +3163,13 @@ mod tests {
             tolerance("±25 mmu precursor tolerance", "precursor")
                 .unwrap()
                 .0,
-            "±25 mmu"
+            "25 mmu"
         );
         assert_eq!(
             tolerance("±10 ppm precursor tolerance", "precursor")
                 .unwrap()
                 .0,
-            "±10 ppm"
+            "10 ppm"
         );
         assert!(dissociation(&facts).unwrap().0.contains("MS:1000422"));
     }
