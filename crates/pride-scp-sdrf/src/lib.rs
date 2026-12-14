@@ -5463,7 +5463,7 @@ fn structured_project_acquisition(evidence: &[EvidenceItem]) -> Option<(String, 
         let text = item.text.trim().to_ascii_lowercase();
         let kind = if text == "data-dependent acquisition" {
             "NT=data-dependent acquisition;AC=PRIDE:0000627"
-        } else if text == "data-independent acquisition" {
+        } else if matches!(text.as_str(), "data-independent acquisition" | "swath ms") {
             "Data-independent acquisition"
         } else {
             continue;
@@ -23884,6 +23884,17 @@ mod v18_generalization_tests {
             infer_acquisition_method_repair(&with_text).unwrap().0,
             "Data-independent acquisition"
         );
+    }
+
+    #[test]
+    fn structured_swath_experiment_type_projects_as_dia() {
+        let evidence = vec![
+            experiment_type("E1", 0, "SWATH MS"),
+            experiment_type("E2", 1, "Shotgun proteomics"),
+        ];
+        let (value, refs) = structured_project_acquisition(&evidence).unwrap();
+        assert_eq!(value, "Data-independent acquisition");
+        assert_eq!(refs, vec!["E1".to_string()]);
     }
 
     #[test]
