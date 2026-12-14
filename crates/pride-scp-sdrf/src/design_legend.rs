@@ -30,6 +30,7 @@
 
 use crate::template_projection::{ProjectFacts, TemplateContext};
 use crate::{EvidenceItem, ValidationIssue};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1078,6 +1079,32 @@ fn stated_count(quote: &str) -> Option<usize> {
     (counts.len() == 1).then(|| counts.into_iter().next().unwrap())
 }
 
+/// An age as the SDRF writes it: `57Y`, `8W`, `12M`, `3D`, or a range
+/// `20Y-30Y`; `57 years`, `57 years old`, `8 weeks` and `8-week-old` are
+/// converted. None for anything else.
+fn sdrf_age(value: &str) -> Option<String> {
+    let v = value.trim();
+    let pattern = Regex::new(
+        r"^(>=?|<=?)?(\d+[Yy](\d+[Mm](\d+[Ww](\d+[Dd])?)?)?|\d+[Mm](\d+[Ww](\d+[Dd])?)?|\d+[Ww](\d+[Dd])?|\d+[Dd])(-((\d+[Yy](\d+[Mm](\d+[Ww](\d+[Dd])?)?)?|\d+[Mm](\d+[Ww](\d+[Dd])?)?|\d+[Ww](\d+[Dd])?|\d+[Dd])))?$",
+    )
+    .unwrap();
+    if pattern.is_match(v) {
+        return Some(v.to_uppercase());
+    }
+    let words =
+        Regex::new(r"(?i)^(\d+)[\s-]*(years?|yrs?|months?|weeks?|wks?|days?)(?:[\s-]*old)?$")
+            .unwrap();
+    let c = words.captures(v)?;
+    let unit = match c[2].to_ascii_lowercase().chars().next()? {
+        'y' => 'Y',
+        'm' => 'M',
+        'w' => 'W',
+        'd' => 'D',
+        _ => return None,
+    };
+    Some(format!("{}{unit}", &c[1]))
+}
+
 /// Per run, per SDRF column: the value of the rules that pass the gates, and
 /// the gate rejections.
 pub(crate) fn resolve_legend(
@@ -1259,6 +1286,35 @@ pub(crate) fn resolve_legend(
                 } else if column == "characteristics[cell type]" && !cell_type_supported(&value) {
                     rejected.push(format!("{column}={value}: a cell line or not a cell type"));
                     continue;
+                } else if column == "characteristics[sex]" {
+                    // The validators accept male and female (PXD065027 `In
+                    // Gel` is no sex); the quote must say it.
+                    let v = normalize(&value);
+                    let named = match v.as_str() {
+                        "male" => ["male", "males", "man", "men", "boy", "boys"]
+                            .iter()
+                            .any(|w| quote.contains(&format!(" {w} "))),
+                        "female" => ["female", "females", "woman", "women", "girl", "girls"]
+                            .iter()
+                            .any(|w| quote.contains(&format!(" {w} "))),
+                        _ => false,
+                    };
+                    if !named {
+                        rejected.push(format!("{column}={value}: not male or female in the quote"));
+                        break;
+                    }
+                    v
+                } else if column == "characteristics[age]" {
+                    // SDRF ages are `57Y`, `8W`, `3M2W`: `57 years` becomes
+                    // `57Y` when 57 is in the label or quote; `middle-aged` is
+                    // no age.
+                    match sdrf_age(&value) {
+                        Some(age) if numbers_supported(&value, &label, &quote) => age,
+                        _ => {
+                            rejected.push(format!("{column}={value}: not an age in years, months, weeks or days of the label or quote"));
+                            continue;
+                        }
+                    }
                 } else if column == "characteristics[cell line]" {
                     match crate::template_cell_lines::lookup(&value) {
                         Some(line) if quote_names(&quote, &value) => line.name.clone(),
@@ -1857,6 +1913,78 @@ mod tests {
             stated_count(&padded("three replicates and 12 fractions")),
             None
         );
+    }
+
+    #[test]
+    fn ages_and_sexes() {
+        assert_eq!(sdrf_age("57Y").as_deref(), Some("57Y"));
+        assert_eq!(sdrf_age("57 years old").as_deref(), Some("57Y"));
+        assert_eq!(sdrf_age("8-week-old").as_deref(), Some("8W"));
+        assert_eq!(sdrf_age("20Y-30Y").as_deref(), Some("20Y-30Y"));
+        assert_eq!(sdrf_age("middle-aged"), None);
+        assert_eq!(sdrf_age("E16.5"), None);
+
+        let col = "d.txt||Sample".to_string();
+        let l = labels(&[("a.raw", &col, "F_57"), ("b.raw", &col, "G_1")]);
+        let runs: Vec<String> = ["a.raw", "b.raw"].map(String::from).to_vec();
+        let columns: Vec<String> = label_columns(&labels_with_file_names(&l, &runs))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        let key = format!("C{}", columns.iter().position(|c| *c == col).unwrap() + 1);
+        let legend = DesignLegend {
+            columns,
+            text: " Plasma of a 57 years old woman (F). Proteins were separated In Gel (G). "
+                .into(),
+            rules: vec![
+                rule(
+                    &key,
+                    "token",
+                    "",
+                    "F",
+                    0,
+                    "characteristics[sex]",
+                    "female",
+                    "a 57 years old woman (F)",
+                ),
+                rule(
+                    &key,
+                    "token",
+                    "",
+                    "F",
+                    0,
+                    "characteristics[age]",
+                    "57 years old",
+                    "a 57 years old woman (F)",
+                ),
+                rule(
+                    &key,
+                    "token",
+                    "",
+                    "G",
+                    0,
+                    "characteristics[sex]",
+                    "In Gel",
+                    "Proteins were separated In Gel (G).",
+                ),
+                rule(
+                    &key,
+                    "token",
+                    "",
+                    "G",
+                    0,
+                    "characteristics[age]",
+                    "middle-aged",
+                    "Proteins were separated In Gel (G).",
+                ),
+            ],
+            ..Default::default()
+        };
+        let (values, rejected) = resolve_legend(&legend, &l, &runs, &ProjectFacts::default(), None);
+        assert_eq!(values["a.raw"]["characteristics[sex]"], "female");
+        assert_eq!(values["a.raw"]["characteristics[age]"], "57Y");
+        assert!(!values.contains_key("b.raw"), "{values:?}");
+        assert_eq!(rejected.len(), 2, "{rejected:?}");
     }
 
     #[test]
