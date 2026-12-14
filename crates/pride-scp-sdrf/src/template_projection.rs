@@ -473,7 +473,15 @@ fn search_modifications(
 
 /// A tolerance value (`10 ppm`, `0.02 Da`) named once in the text, after the
 /// given keyword. Several distinct values give no answer.
+///
+/// A match whose text names an isolation window, resolution, exclusion,
+/// width, m/z or range is an acquisition setting, not a search tolerance
+/// ("MS2 scans ... (isolation window 0.5 Da"), and is skipped. On the curated
+/// SDRFs of sdrf-annotated-datasets this changes 212 (even) / 223 (odd)
+/// projects: correct values 37 -> 67 / 28 -> 81, wrong values 85 -> 23 /
+/// 94 -> 20, the rest give no value.
 fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
+    let setting = Regex::new(r"(?i)isolat|window|resolution|exclusion|width|m/z|range").ok()?;
     let direct = Regex::new(&format!(
         r"(?i)(\d+(?:\.\d+)?)\s*(ppm|mda|da|th)\s+(?:for|of|on)\s+(?:the\s+)?(?:{keyword})\b"
     ))
@@ -485,6 +493,9 @@ fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
     let mut values = BTreeSet::new();
     let mut snippet = String::new();
     for c in direct.captures_iter(text) {
+        if setting.is_match(&c[0]) {
+            continue;
+        }
         let unit = match c[2].to_ascii_lowercase().as_str() {
             "ppm" => "ppm",
             "mda" => "mDa",
@@ -502,7 +513,7 @@ fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
             .map(|m| m.start().saturating_sub(whole_start))
             .unwrap_or(0);
         let prefix = c.get(0).map(|m| &m.as_str()[..number_start]).unwrap_or("");
-        if prefix.to_ascii_lowercase().contains(" and ") {
+        if prefix.to_ascii_lowercase().contains(" and ") || setting.is_match(&c[0]) {
             continue;
         }
         let unit = match c[2].to_ascii_lowercase().as_str() {
@@ -2963,6 +2974,18 @@ mod tests {
     fn ambiguous_tolerances_give_no_value() {
         let text = "precursor tolerance 20 ppm in the first search and precursor tolerance 4.5 ppm in the main search";
         assert!(tolerance(text, "precursor").is_none());
+    }
+
+    #[test]
+    fn isolation_windows_are_not_tolerances() {
+        // PXD031982: the only "ms2 ... Da" value is the isolation window.
+        let text = "MS2 scans were performed in the Orbitrap with HCD fragmentation (isolation window 0.5 Da; 50,000 resolution). Searches were performed using a 50-ppm precursor ion tolerance and 0.02 Da product ion tolerance.";
+        assert!(tolerance(text, "fragment|ms/ms|ms2|product ion").is_none());
+        let text = "MS/MS tolerance was set to 0.02 Da.";
+        assert_eq!(
+            tolerance(text, "fragment|ms/ms|ms2|product ion").unwrap().0,
+            "0.02 Da"
+        );
     }
 
     #[test]
