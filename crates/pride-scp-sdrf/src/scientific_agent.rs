@@ -992,6 +992,8 @@ struct ScientificTask {
     #[serde(default)]
     search_blocked: bool,
     #[serde(default)]
+    search_followup_available: bool,
+    #[serde(default)]
     evidence_actions_since_edit: usize,
     #[serde(default)]
     material_edits: usize,
@@ -1269,6 +1271,10 @@ fn scientific_agent_schema(
         "COMPARE_CONFLICTING_EVIDENCE",
         "MATERIALIZE_DEPOSITOR_SOURCES",
         "MATERIALIZE_SEARCH_SOURCES",
+        "SEARCH_SEARCH_PARAMETERS",
+        "SEARCH_SAMPLE_INFORMATION",
+        "SEARCH_RAW_HEADERS",
+        "SEARCH_ARCHIVE_LISTINGS",
     ];
     if allow_prideqc {
         search_action_names.push("RUN_PRIDEQC_TMT_REPORTER_EVIDENCE");
@@ -1592,6 +1598,7 @@ fn build_scientific_tasks(
             evidence_reads: Vec::new(),
             decision_required: false,
             search_blocked: false,
+            search_followup_available: false,
             evidence_actions_since_edit: 0,
             material_edits: 0,
             consecutive_no_progress_edits: 0,
@@ -1642,6 +1649,7 @@ fn build_scientific_tasks(
                     evidence_reads: Vec::new(),
                     decision_required: false,
                     search_blocked: false,
+                    search_followup_available: false,
                     evidence_actions_since_edit: 0,
                     material_edits: 0,
                     consecutive_no_progress_edits: 0,
@@ -1765,6 +1773,7 @@ fn load_readiness_tasks(
             evidence_reads: Vec::new(),
             decision_required: false,
             search_blocked: false,
+            search_followup_available: false,
             evidence_actions_since_edit: 0,
             material_edits: 0,
             consecutive_no_progress_edits: 0,
@@ -1859,6 +1868,7 @@ fn automatic_readiness_tasks(
                 evidence_reads: Vec::new(),
                 decision_required: false,
                 search_blocked: false,
+                search_followup_available: false,
                 evidence_actions_since_edit: 0,
                 material_edits: 0,
                 consecutive_no_progress_edits: 0,
@@ -7074,7 +7084,7 @@ fn active_task_command_permissions(state: &ScientificWorkspaceState) -> (bool, b
         && task.evidence_actions_since_edit >= SCIENTIFIC_AGENT_STUDY_STRUCTURE_EVIDENCE_CHECKPOINT;
     (
         !task.decision_required,
-        !task.search_blocked && !structure_checkpoint,
+        !task.search_blocked && !structure_checkpoint || task.search_followup_available,
     )
 }
 
@@ -8951,6 +8961,7 @@ fn adjudication_record(
 /// the project value and is applied to no row. A project organism claim, or
 /// a branch with linked files, keeps the normal path.
 fn sole_branch_organism_as_project(
+    evidence: &DatasetEvidence,
     state: &ScientificWorkspaceState,
 ) -> Option<ScientificWorkspaceState> {
     let [branch] = state.branches.as_slice() else {
@@ -8958,6 +8969,7 @@ fn sole_branch_organism_as_project(
     };
     let organism = |claim: &ScientificClaim| claim.concept_type == "organism";
     if !branch.linked_raw_files.is_empty()
+        || !branch.row_selectors.is_empty()
         || state
             .claims
             .iter()
@@ -8969,6 +8981,12 @@ fn sole_branch_organism_as_project(
     let mut changed = false;
     for claim in &mut lifted.claims {
         if organism(claim) && claim.scope == "branch" && claim.branch_id == branch.id {
+            if !matches!(
+                adjudicate_workspace_claim(evidence, state, claim),
+                ClaimAdjudication::Canonical { .. } | ClaimAdjudication::SupportedConcept { .. }
+            ) {
+                return None;
+            }
             claim.scope = "project".into();
             claim.branch_id = "project".into();
             changed = true;
@@ -8987,7 +9005,7 @@ fn sample_source_taxon(value: &str) -> Option<String> {
     let binomial = BINOMIAL
         .get_or_init(|| Regex::new(r"\b([A-Z][a-z]+ [a-z]{3,})\b").expect("static binomial regex"));
     let non_source = Regex::new(
-        r"(?i)databas|contaminant|\bsearch|\bfasta\b|reference|\bhost\b|listed in (?:the )?metadata|spike|\bstandard\b",
+        r"(?i)databas|contaminant|\bsearch|\bfasta\b|reference|listed in (?:the )?metadata|spike|\bstandard\b|\bhost\b(?:\s+(?:used|included|listed)\s+(?:only\s+)?as\s+(?:a\s+)?(?:contaminant|database|reference|search|metadata|non[- ]?sample))",
     )
     .expect("static non-source regex");
     let mut sources = Vec::new();
@@ -11039,7 +11057,7 @@ fn compile_workspace_with_trusted_partial_sdrf(
     apply_dynamic_semantic_bootstrap(&mut proposal, evidence, &mut issues);
     harden_factor_isolation_project_baseline(&mut proposal, state, &mut issues);
     harden_factor_acquisition_project_baseline(&mut proposal, state, &mut issues);
-    let overlay_state = sole_branch_organism_as_project(state);
+    let overlay_state = sole_branch_organism_as_project(evidence, state);
     apply_scientific_overlay(
         &mut proposal,
         evidence,
@@ -11379,14 +11397,19 @@ fn expand_external_validator_issue(
     let Some(field) = external_validator_field(&issue.message) else {
         return vec![issue.clone()];
     };
-    let Ok(text) = fs::read_to_string(candidate) else {
-        return vec![issue.clone()];
+    let mut reader = match ReaderBuilder::new()
+        .delimiter(b'\t')
+        .has_headers(true)
+        .flexible(true)
+        .from_path(candidate)
+    {
+        Ok(reader) => reader,
+        Err(_) => return vec![issue.clone()],
     };
-    let mut lines = text.lines();
-    let Some(header_line) = lines.next() else {
-        return vec![issue.clone()];
+    let headers = match reader.headers() {
+        Ok(headers) => headers.iter().map(str::trim).collect::<Vec<_>>(),
+        Err(_) => return vec![issue.clone()],
     };
-    let headers = header_line.split('\t').map(str::trim).collect::<Vec<_>>();
     let target_header = field_existing_header(field).unwrap_or(field);
     let Some(target_col) = headers.iter().position(|header| *header == target_header) else {
         return vec![issue.clone()];
@@ -11396,8 +11419,11 @@ fn expand_external_validator_issue(
         .position(|header| *header == "comment[data file]");
     let unresolved = external_validator_unresolved_value(&issue.message).unwrap();
     let mut expanded = Vec::new();
-    for (index, line) in lines.enumerate() {
-        let fields = line.split('\t').map(str::trim).collect::<Vec<_>>();
+    for (index, record) in reader.records().enumerate() {
+        let Ok(record) = record else {
+            continue;
+        };
+        let fields = record.iter().map(str::trim).collect::<Vec<_>>();
         let Some(value) = fields.get(target_col) else {
             continue;
         };
@@ -11547,17 +11573,13 @@ async fn run_external_validation(
         }
         let messages = external_validator_messages(&run);
         let had_messages = !messages.is_empty();
-        let row = messages
-            .iter()
-            .find_map(|message| {
-                Regex::new(r"\brows?\s*:\s*(\d+)")
-                    .ok()
-                    .and_then(|regex| regex.captures(message))
-                    .and_then(|captures| captures.get(1))
-                    .and_then(|match_| match_.as_str().parse::<usize>().ok())
-            })
-            .unwrap_or(0);
         for message in messages {
+            let row = Regex::new(r"\brows?\s*:\s*(\d+)")
+                .ok()
+                .and_then(|regex| regex.captures(&message))
+                .and_then(|captures| captures.get(1))
+                .and_then(|match_| match_.as_str().parse::<usize>().ok())
+                .unwrap_or(0);
             let issue = external_validator_issue(&message, row);
             report
                 .issues
@@ -11971,6 +11993,10 @@ fn search_actions_for_command(
         "COMPARE_CONFLICTING_EVIDENCE",
         "MATERIALIZE_DEPOSITOR_SOURCES",
         "MATERIALIZE_SEARCH_SOURCES",
+        "SEARCH_SEARCH_PARAMETERS",
+        "SEARCH_SAMPLE_INFORMATION",
+        "SEARCH_RAW_HEADERS",
+        "SEARCH_ARCHIVE_LISTINGS",
     ]
     .into_iter()
     .collect::<BTreeSet<_>>();
@@ -12433,6 +12459,10 @@ async fn run_one_scientific_agent(
                         trace.states.push(state.clone());
                         continue;
                     }
+                    if let Some(task) = state.tasks.iter_mut().find(|task| task.id == *task_id) {
+                        task.search_followup_available = false;
+                    }
+                    let evidence_count_before = evidence.evidence.len();
                     let round_results = execute_scientific_agent_actions(
                         &mut evidence,
                         &executable,
@@ -12443,7 +12473,12 @@ async fn run_one_scientific_agent(
                     let produced_new_evidence = round_results.iter().any(|result| {
                         result.outcome == "matched" && !result.matched_evidence_refs.is_empty()
                     });
+                    let materialized_sources = evidence.evidence.len() > evidence_count_before;
                     trace.tool_actions_completed += executed_actions;
+                    if let Some(task) = state.tasks.iter_mut().find(|task| task.id == *task_id) {
+                        task.search_followup_available =
+                            !produced_new_evidence || materialized_sources;
+                    }
                     set_task_decision_required(&mut state, task_id, !produced_new_evidence);
                     set_task_search_blocked(&mut state, task_id, !produced_new_evidence);
                     if executed_actions > 0
@@ -12858,7 +12893,11 @@ async fn run_one_scientific_agent(
                     if let (Some(field), Some(previous)) =
                         (edited_field.as_ref(), previous_field_outcome.as_ref())
                     {
-                        let current = field_task_outcome_fingerprint(&compiled_now, field);
+                        let mut fingerprint_compiled = compiled_now.clone();
+                        fingerprint_compiled
+                            .issues
+                            .extend(carried_external_issues(compiled.as_ref()));
+                        let current = field_task_outcome_fingerprint(&fingerprint_compiled, field);
                         let no_progress = record_field_edit_outcome(
                             &mut state,
                             &edit.task_id,
@@ -13030,6 +13069,7 @@ async fn run_one_scientific_agent(
     )
     .await;
     replace_external_validation_issues(&mut compiled, &final_external);
+    refresh_scientific_tasks(&evidence, &mut state, &compiled.issues);
     trace.final_external_validation = Some(final_external.clone());
     fs::write(
         workspace_dir.join("external_validation.final.json"),
@@ -13350,7 +13390,6 @@ mod tests {
             sample_source_taxon("Mus musculus and Bos taurus (BSA spike-in standard)").as_deref(),
             Some("Mus musculus")
         );
-        // Both annotated as non-source, both plain, or one taxon: no value.
         for value in [
             "Populus trichocarpa (database search organism) and Populus cathayana (listed in metadata)",
             "Homo sapiens and Mus musculus",
@@ -13358,6 +13397,17 @@ mod tests {
         ] {
             assert_eq!(sample_source_taxon(value), None, "{value}");
         }
+        assert_eq!(
+            sample_source_taxon("Homo sapiens host and Mus musculus").as_deref(),
+            None
+        );
+        assert_eq!(
+            sample_source_taxon(
+                "Homo sapiens host used only as a contaminant database and Mus musculus"
+            )
+            .as_deref(),
+            Some("Mus musculus")
+        );
     }
 
     #[test]
@@ -13373,19 +13423,33 @@ mod tests {
         state
             .claims
             .push(claim("cleavage_agent", "trypsin", "branch", "leaf"));
-        let lifted = sole_branch_organism_as_project(&state).expect("lifted");
+        let evidence = evidence_with(
+            vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "test".into(),
+                source_label: "test organism".into(),
+                text: "Populus trichocarpa".into(),
+            }],
+            Vec::new(),
+        );
+        let lifted = sole_branch_organism_as_project(&evidence, &state).expect("lifted");
         assert_eq!(lifted.claims[0].scope, "project");
         assert_eq!(lifted.claims[1].scope, "branch");
-        // A branch with linked files, or a second branch, keeps branch scope.
         let mut linked = state.clone();
         linked.branches[0].linked_raw_files = vec!["a.raw".into()];
-        assert!(sole_branch_organism_as_project(&linked).is_none());
+        assert!(sole_branch_organism_as_project(&evidence, &linked).is_none());
         let mut two = state.clone();
         two.branches.push(AgentBranch {
             id: "root".into(),
             ..Default::default()
         });
-        assert!(sole_branch_organism_as_project(&two).is_none());
+        assert!(sole_branch_organism_as_project(&evidence, &two).is_none());
+        let mut selected = state;
+        selected.branches[0].row_selectors.push(AgentRowSelector {
+            field: "characteristics[organism]".into(),
+            value: "Populus trichocarpa".into(),
+        });
+        assert!(sole_branch_organism_as_project(&evidence, &selected).is_none());
     }
 
     #[test]
@@ -20557,5 +20621,44 @@ mod tests {
             compiled.rows.len(),
             errors
         );
+    }
+
+    #[test]
+    fn focused_search_actions_are_executable_and_followup_permission_is_bounded() {
+        let evidence = evidence_with(Vec::new(), Vec::new());
+        let actions = [
+            "SEARCH_SEARCH_PARAMETERS",
+            "SEARCH_SAMPLE_INFORMATION",
+            "SEARCH_RAW_HEADERS",
+            "SEARCH_ARCHIVE_LISTINGS",
+        ]
+        .into_iter()
+        .map(|action| AgentEvidenceAction {
+            action: action.into(),
+            reason: "focused evidence search".into(),
+            target_concepts: Vec::new(),
+            queries: vec![EvidenceQuery {
+                match_kind: "phrase".into(),
+                value: "focused query".into(),
+                terms: Vec::new(),
+                document_hint: String::new(),
+            }],
+            evidence_refs: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+        assert_eq!(search_actions_for_command(&evidence, &actions).len(), 4);
+
+        let mut state = ScientificWorkspaceState::default();
+        state.tasks.push(ScientificTask {
+            id: "task:test".into(),
+            decision_required: true,
+            search_blocked: true,
+            search_followup_available: true,
+            ..Default::default()
+        });
+        state.active_task_id = "task:test".into();
+        assert_eq!(active_task_command_permissions(&state), (false, true));
+        state.tasks[0].search_followup_available = false;
+        assert_eq!(active_task_command_permissions(&state), (false, false));
     }
 }
