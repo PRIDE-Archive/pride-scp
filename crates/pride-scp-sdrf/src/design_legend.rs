@@ -1731,7 +1731,10 @@ fn apply_design_legend_with(
             };
             // A template default (`1` with no source) may be replaced; a
             // source-backed value, even `1`, stays.
-            if is_placeholder(&r[j]) || defaults.contains(&(i, existing_column.to_string())) {
+            if is_placeholder(&r[j])
+                || defaults.contains(&(i, existing_column.to_string()))
+                || narrows_pooled_value(&r[j], v)
+            {
                 r[j] = v.clone();
                 written += 1;
             } else if r[j].trim() != v {
@@ -1747,6 +1750,20 @@ fn apply_design_legend_with(
             ),
         ));
     }
+}
+
+/// A project-wide value that pools several parts (`kidney cortical tissue
+/// and plasma`, PXD030797) gives way to the per-run legend value that names
+/// exactly one of them (`kidney`, `Blood plasma`).
+fn narrows_pooled_value(existing: &str, legend: &str) -> bool {
+    let parts: Vec<BTreeSet<String>> = existing
+        .split([',', ';', '&'])
+        .flat_map(|p| p.split(" and "))
+        .map(|p| content_words(p).into_iter().collect::<BTreeSet<_>>())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let words: BTreeSet<String> = content_words(legend).into_iter().collect();
+    parts.len() >= 2 && parts.iter().filter(|p| !p.is_disjoint(&words)).count() == 1
 }
 
 fn warning(column: &str, code: &str, message: String) -> ValidationIssue {
@@ -1793,6 +1810,19 @@ mod tests {
             value: value.into(),
             quote: quote.into(),
         }
+    }
+
+    #[test]
+    fn pooled_values_give_way_to_one_part() {
+        let pooled = "kidney cortical tissue and plasma";
+        assert!(narrows_pooled_value(pooled, "kidney"));
+        assert!(narrows_pooled_value(pooled, "Blood plasma"));
+        assert!(!narrows_pooled_value(pooled, "liver"));
+        assert!(!narrows_pooled_value("kidney", "kidney cortex"));
+        assert!(!narrows_pooled_value(
+            "plasma, serum and plasma exosomes",
+            "plasma"
+        ));
     }
 
     #[test]
