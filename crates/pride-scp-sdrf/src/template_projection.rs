@@ -1272,10 +1272,9 @@ fn sample_suffix_replicates(
     if !injection_tech_reps {
         return HashMap::new();
     }
-    let token = Regex::new(
-        r"(?i)(?:^|[_\-.])((?:br\d+_sample\d+|sample\d+_colonne\d+))[_\-.]0*(\d+)$",
-    )
-    .unwrap();
+    let token =
+        Regex::new(r"(?i)(?:^|[_\-.])((?:br\d+_sample\d+|sample\d+_colonne\d+))[_\-.]0*(\d+)$")
+            .unwrap();
     let mut groups: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
     for file in files {
         let stem = file_stem(file);
