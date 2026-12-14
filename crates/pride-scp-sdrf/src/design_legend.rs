@@ -378,8 +378,15 @@ of column_key as a whole token (e.g. 'Ctrl', 'Poly I:C', 'KO'); it applies to ev
 match='position': position = 0-based part index after splitting the label at '_' (else '-', else spaces); value = \
 '{{part}}' (the part itself) or '{{number}}' (the digits of the part); only for individual, replicate, fraction, time, \
 dose and age. match='all' with column_key='ALL': a value that the text states for every run of the project.\n\
-- quote: copy the shortest exact passage of the PROJECT TEXT that states the meaning of the label. \
+- quote (every rule, also position rules): copy the shortest exact passage of the PROJECT TEXT that states the \
+meaning of the label; for replicate, fraction and individual numbers it must name that numbering ('three \
+biological replicates', 'injected twice', 'six fractions', 'patients'). \
 Values must use words of the quote (write 'colorectal cancer', not the label abbreviation 'CRC'). Use 'normal' for healthy/control subjects in disease, 'wild type' for WT.\n\
+- Columns describe the biological sample only: treatment/compound/dose = a drug, ligand, stimulus, stress or \
+infection applied to the organism or cells; genotype = a knockout, mutant, transgene or wild type; disease = the \
+disease of the donor or 'normal'; organism part = a tissue, organ or body fluid; cell type = a cell type; time = the \
+time point of the treatment or sampling. Labels (SILAC, TMT, heavy/light), acquisition (DDA, DIA), instruments and \
+sample preparation (digestion, enrichment, fractionation, extraction kits, workflows) are NOT treatments and get no rule.\n\
 - Replicates: characteristics[biological replicate] numbers different biological samples of the same condition; \
 comment[technical replicate] numbers repeated injections/analyses of the same sample; comment[fraction identifier] \
 numbers fractions of one sample.\n\
@@ -596,6 +603,79 @@ fn organism_part_supported(value: &str, label: &str, facts: &ProjectFacts) -> bo
     })
 }
 
+/// Columns that describe what was done to the sample.
+const SAMPLE_COLUMNS: &[&str] = &[
+    "characteristics[treatment]",
+    "characteristics[compound]",
+    "characteristics[genotype]",
+    "characteristics[phenotype]",
+    "characteristics[disease]",
+    "characteristics[cell type]",
+    "characteristics[organism part]",
+];
+/// Words of labelling, acquisition and sample preparation methods. A value
+/// with one of them describes the measurement, not the sample (PXD014847
+/// `Data independent acquisition`, PXD018832 `heavy isotope-labeled amino
+/// acids`, PXD006257 `Readyprep total protein extraction kit`).
+const METHOD_WORDS: &[&str] = &[
+    "dia", "dda", "acquisition", "silac", "tmt", "itraq", "tmtpro", "label", "labeled", "labelled",
+    "labeling", "labelling", "isotope", "heavy", "light", "digestion", "digested", "desalting",
+    "enrichment", "enriched", "extraction", "kit", "fractionation", "workflow", "injection",
+    "lc", "ms", "mass", "spectrometry", "instrument", "orbitrap", "column",
+];
+
+fn is_method_value(value: &str) -> bool {
+    normalize(value).split(' ').any(|w| METHOD_WORDS.contains(&w))
+}
+
+/// Word starts that a quote must contain to support numbers of a column.
+fn concept_words(column: &str) -> Option<&'static [&'static str]> {
+    match column {
+        "comment[fraction identifier]" => Some(&[
+            "fraction", "slice", "sliced", "band", "pool", "scx", "high ph", "gel", "concatenat",
+        ]),
+        "comment[technical replicate]" => Some(&[
+            "technical", "injection", "injected", "re injected", "repeated", "duplicate", "triplicate",
+        ]),
+        "characteristics[biological replicate]" => Some(&[
+            "biological", "independent", "replicate", "animal", "mice", "mouse", "donor", "patient",
+            "individual", "plant", "culture",
+        ]),
+        "characteristics[individual]" => Some(&[
+            "individual", "patient", "donor", "subject", "animal", "mice", "mouse", "participant",
+            "volunteer", "case", "control",
+        ]),
+        _ => None,
+    }
+}
+
+/// A cell type names a kind of cell (`CD4+ T cells`, `neutrophil`,
+/// `primary HUVEC`); a cell line (`HEK293T cells`) or a molecule (`HLA class
+/// I molecules`) is not one.
+fn cell_type_supported(value: &str) -> bool {
+    let v = normalize(value);
+    let cell_word = v.split(' ').any(|w| {
+        ["cell", "cells", "huvec", "huvecs", "platelet", "platelets", "neuron", "neurons", "glia"]
+            .contains(&w)
+            || ["cyte", "cytes", "blast", "blasts", "phage", "phages", "phil", "phils"]
+                .iter()
+                .any(|suffix| w.len() > suffix.len() + 2 && w.ends_with(suffix))
+    });
+    cell_word && crate::template_cell_lines::lookup(value).is_none()
+}
+
+fn quote_names(quote: &str, value: &str) -> bool {
+    let v = padded(value);
+    !v.trim().is_empty() && quote.contains(v.trim())
+}
+
+/// Every number of a value is a number of the label or the quote (`12
+/// hours` needs a 12 in `12hr` or in the quote).
+fn numbers_supported(value: &str, label: &str, quote: &str) -> bool {
+    let have: BTreeSet<String> = number_tokens(label).union(&number_tokens(quote)).cloned().collect();
+    number_tokens(value).is_subset(&have)
+}
+
 fn special_value_supported(column: &str, value: &str, support: &str) -> bool {
     let v = normalize(value);
     let has = |w: &str| support.contains(&format!(" {w} "));
@@ -685,6 +765,16 @@ pub(crate) fn resolve_legend(
             continue;
         }
         let quote_ok = || !quote.trim().is_empty() && text.contains(&quote);
+        // Replicate, fraction and individual numbers: the quote must be
+        // project text that names the concept, so a numbered label is not
+        // read as the wrong kind of number (PXD004998 'experimental
+        // replicates' as technical replicates).
+        if let Some(words) = concept_words(column) {
+            if !quote_ok() || !words.iter().any(|w| quote.contains(&format!(" {w}"))) {
+                rejected.push(format!("{column}: the quote does not state the {column} numbering"));
+                continue;
+            }
+        }
         for (label, files) in targets {
             let value = if rule.match_kind == "position" {
                 if !PART_COLUMNS.contains(&column) {
@@ -732,12 +822,29 @@ pub(crate) fn resolve_legend(
                         "{column}={value}: not a PRIDE organism part of the project, nor a word of the label"
                     ));
                     continue;
+                } else if column == "characteristics[cell type]" && !cell_type_supported(&value) {
+                    rejected.push(format!("{column}={value}: a cell line or not a cell type"));
+                    continue;
+                } else if column == "characteristics[cell line]" {
+                    match crate::template_cell_lines::lookup(&value) {
+                        Some(line) if quote_names(&quote, &value) => line.name.clone(),
+                        _ => {
+                            rejected.push(format!("{column}={value}: not a Cellosaurus cell line of the dictionary"));
+                            continue;
+                        }
+                    }
                 } else if column == "characteristics[organism]" {
                     if !organisms.contains(&normalize(&value)) {
                         rejected.push(format!("{column}={value}: not a PRIDE organism of the project"));
                         break;
                     }
                     value
+                } else if !numbers_supported(&value, &label, &quote) {
+                    rejected.push(format!("{column}={value}: a number of the value is not in the label or quote"));
+                    continue;
+                } else if SAMPLE_COLUMNS.contains(&column) && is_method_value(&value) {
+                    rejected.push(format!("{column}={value}: a label, acquisition or preparation method, not the sample"));
+                    break;
                 } else if special_value_supported(column, &value, &support)
                     || (!content_words(&value).is_empty()
                         && content_words(&value)
@@ -939,12 +1046,12 @@ mod tests {
         let key = format!("C{}", columns.iter().position(|c| *c == col).unwrap() + 1);
         let legend = DesignLegend {
             columns,
-            text: " platelets from six colorectal cancer (CRC) patients and six healthy subjects (Ctrl) ".into(),
+            text: " platelets from six colorectal cancer (CRC) patients and six healthy subjects (Ctrl); each sample was injected three times ".into(),
             rules: vec![
                 rule(&key, "token", "", "Ctrl", 0, "characteristics[disease]", "normal", "six healthy subjects (Ctrl)"),
                 rule(&key, "token", "", "CRC", 0, "characteristics[disease]", "colorectal cancer", "colorectal cancer (CRC) patients"),
-                rule(&key, "position", "", "", 1, "characteristics[individual]", "{part}", ""),
-                rule(&key, "position", "", "", 2, "comment[technical replicate]", "{number}", ""),
+                rule(&key, "position", "", "", 1, "characteristics[individual]", "{part}", "six healthy subjects"),
+                rule(&key, "position", "", "", 2, "comment[technical replicate]", "{number}", "each sample was injected three times"),
                 // Invented quote, invented words, wrong number: rejected.
                 rule(&key, "token", "", "CRC", 0, "characteristics[treatment]", "aspirin", "patients took aspirin"),
                 rule(&key, "exact", "CRC_09_1", "", 0, "characteristics[biological replicate]", "3", "CRC_09_1"),
@@ -995,5 +1102,13 @@ mod tests {
         assert!(!contains_token("Fusion_F1", "Fus"));
         assert!(!contains_token("phospho_1", "P"));
         assert!(!contains_token("CTR11", "CTR1"));
+        assert!(is_method_value("Data independent acquisition"));
+        assert!(cell_type_supported("CD4+ T cells"));
+        assert!(cell_type_supported("neutrophil"));
+        assert!(!cell_type_supported("HLA class I molecules"));
+        assert!(!cell_type_supported("HeLa cells"));
+        assert!(!is_method_value("rapamycin"));
+        assert!(numbers_supported("12 hours", "IFN_12hr_1", "a few hours"));
+        assert!(!numbers_supported("24 hours", "IFN_12hr_1", "a few hours"));
     }
 }
