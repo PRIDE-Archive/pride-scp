@@ -1925,6 +1925,10 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     // Orbitrap TurboTMT option names an instrument setting ("TurboTMT was
     // set as off"), not a reagent.
     let nmr_sentence = Regex::new(r"(?i)[^.;]*\bnmr\b[^.;]*").unwrap();
+    let label_reagent = Regex::new(
+        r"(?i)\btmt\b|itraq|silac|dimethyl|icat|icpl|neucode|isobaric|reporter ion|tandem mass tag",
+    )
+    .unwrap();
     let prose = [
         &facts.title,
         &facts.description,
@@ -1934,7 +1938,15 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     .into_iter()
     .map(|field| {
         let field = crosslinker.replace_all(field, " ");
-        nmr_sentence.replace_all(&field, " ").into_owned()
+        nmr_sentence
+            .replace_all(&field, |caps: &regex::Captures| {
+                if label_reagent.is_match(&caps[0]) {
+                    caps[0].to_string()
+                } else {
+                    " ".to_string()
+                }
+            })
+            .into_owned()
     })
     .collect::<Vec<_>>()
     .join(" ");
@@ -1997,18 +2009,33 @@ fn protocol_enzyme(facts: &ProjectFacts) -> Option<(String, String)> {
     let own = format!("{}\n{}", facts.sample_protocol, facts.data_protocol);
     let enzymes = named_enzymes(&own);
     if !enzymes.is_empty() {
+        if enzymes.len() == 1 {
+            if let Some(term) = enzymes.first().filter(|t| !t.is_empty()) {
+                return Some((
+                    (*term).to_string(),
+                    "the protocol text names one recognized enzyme".to_string(),
+                ));
+            }
+        }
         if enzymes.iter().all(|t| !t.is_empty()) {
-            let ordered = ["NT=Lys-C;AC=MS:1001309", TRYPSIN];
+            let ordered = [
+                "NT=Lys-C;AC=MS:1001309",
+                TRYPSIN,
+                "NT=Chymotrypsin;AC=MS:1001306",
+                "NT=glutamyl endopeptidase;AC=MS:1001917",
+                "NT=Asp-N;AC=MS:1001304",
+                "NT=Arg-C;AC=MS:1001303",
+                "NT=Lys-N;AC=MS:1003093",
+                "NT=PepsinA;AC=MS:1001311",
+            ];
             let terms: Vec<&str> = ordered
                 .into_iter()
                 .filter(|term| enzymes.contains(term))
                 .collect();
-            if terms.len() == enzymes.len() {
-                return Some((
-                    terms.join(" | "),
-                    "the protocol text names the enzyme(s)".to_string(),
-                ));
-            }
+            return Some((
+                terms.join(" | "),
+                "the protocol text names the enzyme(s)".to_string(),
+            ));
         }
         return None;
     }
@@ -3795,6 +3822,12 @@ mod tests {
             ..Default::default()
         };
         assert!(no_label_reagent(&nmr, &files));
+        let nmr_with_tmt = ProjectFacts {
+            description:
+                "NMR spectroscopy was used before peptides were labeled with TMT reagents.".into(),
+            ..Default::default()
+        };
+        assert!(!no_label_reagent(&nmr_with_tmt, &files));
         let turbo = ProjectFacts {
             data_protocol: "MS2 at a resolution of 15000 with the TurboTMT was set as off.".into(),
             ..Default::default()
@@ -3913,6 +3946,14 @@ mod tests {
             ..Default::default()
         };
         assert!(protocol_enzyme(&elastase).is_none());
+        let chymotrypsin = ProjectFacts {
+            sample_protocol: "digested with chymotrypsin".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            protocol_enzyme(&chymotrypsin).map(|e| e.0),
+            Some("NT=Chymotrypsin;AC=MS:1001306".into())
+        );
         // No enzyme in the own protocols: the referenced project's protocols.
         let referenced = ProjectFacts {
             sample_protocol: "Samples were processed as in the project PXD051640.".into(),
