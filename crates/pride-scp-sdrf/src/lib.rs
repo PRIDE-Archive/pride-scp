@@ -2615,6 +2615,9 @@ const DEPOSITOR_ROW_FIELDS: &[&str] = &[
     // Depositor table cleavage agent column (PSI-MS term per data file).
     "cleavage_agent",
     "search_modifications",
+    // Depositor table columns with two or more values per project.
+    "organism_part",
+    "sex",
 ];
 
 /// A depositor series row names its first acquisition in full and only the
@@ -4040,6 +4043,18 @@ fn apply_depositor_row_values(
     };
     let mut applied = 0usize;
     let mut sources = BTreeSet::new();
+    // Columns whose cells are one value on every row. A depositor table that
+    // gives two or more organism parts or sexes is more specific than such a
+    // project-wide cell ("kidney cortical tissue and plasma" on every row of
+    // PXD030797, whose table gives plasma or kidney cortex per file).
+    let uniform_columns = (0..headers.len())
+        .filter(|&j| {
+            let mut values = rows.iter().filter_map(|r| r.get(j)).map(|v| v.trim());
+            values
+                .next()
+                .is_some_and(|first| values.all(|v| v.eq_ignore_ascii_case(first)))
+        })
+        .collect::<BTreeSet<_>>();
     for (row_number, row) in rows.iter_mut().enumerate() {
         let data_file = row
             .get(data_idx)
@@ -4086,6 +4101,8 @@ fn apply_depositor_row_values(
                 if is_missing_cell_value(&current)
                     || project_level
                     || names_row_value_in_list
+                    || (matches!(item.field.as_str(), "organism_part" | "sex")
+                        && uniform_columns.contains(&j))
                     || current.eq_ignore_ascii_case(&value)
                 {
                     if !current.eq_ignore_ascii_case(&value) {
@@ -4569,6 +4586,12 @@ fn canonical_depositor_value(
             let number = v.parse::<u32>().ok()?;
             (number > 0).then(|| number.to_string())
         }
+        "sex" => match v.to_ascii_lowercase().as_str() {
+            "female" | "f" => Some("female".into()),
+            "male" | "m" => Some("male".into()),
+            _ => None,
+        },
+        "organism_part" => project_declared_organism_part(&evidence.evidence, v),
         "label" => {
             let lower = v.to_ascii_lowercase();
             let explicit = lower.starts_with("nt=")
@@ -4581,6 +4604,55 @@ fn canonical_depositor_value(
         }
         _ => None,
     }
+}
+
+/// The PRIDE-declared organism part that a depositor organism part names:
+/// the same name, else the one declared name whose words contain the
+/// depositor's words (`plasma` -> `Blood plasma`) or are contained in them
+/// (`kidney cortex` -> `Kidney`). No match or several give `None`.
+fn project_declared_organism_part(evidence: &[EvidenceItem], value: &str) -> Option<String> {
+    let words = |s: &str| {
+        s.to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect::<BTreeSet<_>>()
+    };
+    let name = value
+        .trim()
+        .strip_prefix("NT=")
+        .or_else(|| value.trim().strip_prefix("nt="))
+        .unwrap_or(value.trim())
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if name.is_empty() || is_missing_cell_value(&name) {
+        return None;
+    }
+    let declared = evidence
+        .iter()
+        .filter(|item| {
+            item.source_kind == "pride_project"
+                && item.source_label.starts_with("project:organismParts[")
+                && item.source_label.ends_with(".name")
+        })
+        .map(|item| item.text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .collect::<BTreeSet<_>>();
+    if let Some(exact) = declared.iter().find(|d| d.eq_ignore_ascii_case(&name)) {
+        return Some(exact.clone());
+    }
+    let wanted = words(&name);
+    let hits = declared
+        .iter()
+        .filter(|d| {
+            let have = words(d);
+            !have.is_empty() && (wanted.is_subset(&have) || have.is_subset(&wanted))
+        })
+        .collect::<Vec<_>>();
+    (hits.len() == 1).then(|| hits[0].clone())
 }
 
 /// `NT=<name>;AC=<accession>` for a PRIDE project `instruments[i]` entry whose
@@ -7954,6 +8026,7 @@ fn field_existing_header(field: &str) -> Option<&'static str> {
         "cell_type" => Some("characteristics[cell type]"),
         "sample_type" => Some(SC_SAMPLE_TYPE),
         "biological_replicate" => Some("characteristics[biological replicate]"),
+        "sex" => Some("characteristics[sex]"),
         "cell_identifier" => Some(SC_CELL_IDENTIFIER),
         "single_cell_isolation_method" => Some(SC_ISOLATION_METHOD),
         "individual" => Some(SC_INDIVIDUAL),
@@ -23138,6 +23211,53 @@ mod v18_generalization_tests {
         assert!(issues
             .iter()
             .any(|i| i.code == "depositor_row_values_applied"));
+    }
+
+    #[test]
+    fn depositor_organism_parts_map_to_declared_parts_and_replace_broadcasts() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = [
+            ("a.raw", "organism_part", "plasma"),
+            ("b.raw", "organism_part", "kidney cortex"),
+            ("a.raw", "sex", "F"),
+            ("b.raw", "sex", "male"),
+        ]
+        .into_iter()
+        .map(|(file, field, value)| DepositorRowValue {
+            data_file: file.into(),
+            field: field.into(),
+            value: value.into(),
+            source: "t".into(),
+        })
+        .collect();
+        let mut evidence = evidence_with(scaffold);
+        evidence.evidence = vec![
+            item("E1", "pride_project", "project:organismParts[0].name", "Kidney"),
+            item(
+                "E2",
+                "pride_project",
+                "project:organismParts[1].name",
+                "Blood plasma",
+            ),
+        ];
+        let c = |v: &str| canonical_depositor_value("organism_part", v, &evidence);
+        assert_eq!(c("plasma").as_deref(), Some("Blood plasma"));
+        assert_eq!(c("kidney cortex").as_deref(), Some("Kidney"));
+        assert_eq!(c("liver"), None);
+        assert_eq!(canonical_depositor_value("sex", "unknown", &evidence), None);
+        let headers = vec![
+            "characteristics[organism part]".to_string(),
+            "characteristics[sex]".to_string(),
+            "comment[data file]".to_string(),
+        ];
+        let broadcast = "kidney cortical tissue and plasma";
+        let mut rows = vec![
+            vec![broadcast.into(), "not available".into(), "a.raw".into()],
+            vec![broadcast.into(), "not available".into(), "b.raw".into()],
+        ];
+        apply_depositor_row_values(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][..2], ["Blood plasma", "female"]);
+        assert_eq!(rows[1][..2], ["Kidney", "male"]);
     }
 
     #[test]

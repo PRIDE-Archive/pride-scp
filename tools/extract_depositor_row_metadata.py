@@ -17,7 +17,8 @@ exactly one organism; mixtures (HYE, "HeLa+Yeast") give "not applicable".
 Only columns whose header names a supported SDRF field are exported:
 organism/species, label (a channel set such as ``dimethyl_0_4_8``), scan mode
 (acquisition), instrument, target (the target-channel material), cell line,
-fraction and technical replicate. SDRF-style headers name the field inside
+fraction and technical replicate, and organism part and sex when a table gives
+two or more values. SDRF-style headers name the field inside
 the brackets (``characteristics[organism]``, ``comment[technical replicate]``).
 Values are copied verbatim; canonicalisation happens in the
 generator. Search result tables (more than 40 rows per data file on average,
@@ -73,6 +74,8 @@ FIELD_HEADERS = {
         r"(?i)^\s*(?:offline[ _-]?)?fraction(?:[ _-]?(?:number|no\.?|id|identifier))?\s*$"
     ),
     "technical_replicate": re.compile(r"(?i)^\s*tech(?:nical)?[ _-]?rep(?:licate)?\s*$"),
+    "organism_part": re.compile(r"(?i)^\s*(?:organism[ _-]?part|tissue)\s*$"),
+    "sex": re.compile(r"(?i)^\s*(?:sex|gender)\s*$"),
     "cleavage_agent": re.compile(
         r"(?i)^\s*(?:cleavage[ _-]?agent(?:[ _-]?details)?|enzyme|protease|digestion(?:[ _-]?enzyme)?)\s*$"
     ),
@@ -849,6 +852,17 @@ def extract(
     # Lys-C/trypsin digest, Trypsin/P against Trypsin) and are not used.
     if len({r["value"] for r in out if r["field"] == "cleavage_agent"}) < 2:
         out = [r for r in out if r["field"] != "cleavage_agent"]
+    # Organism part and sex columns are used only when they give two or more
+    # values for the files of the project (one value is the project value,
+    # which PRIDE already declares). Measured on the curated SDRFs of
+    # sdrf-annotated-datasets with a deposited SDRF-like table: organism
+    # part mapped to a PRIDE-declared organism part (in the generator) agrees
+    # with the curated value on 2993/3163 files (even accessions) and
+    # 2550/2662 (odd); sex on 4341/4490 and 2257/2387, most disagreements
+    # being a curated `not available`.
+    for field in ("organism_part", "sex"):
+        if len({r["value"].strip().lower() for r in out if r["field"] == field}) < 2:
+            out = [r for r in out if r["field"] != field]
     return out + ranges, conflicts
 
 
