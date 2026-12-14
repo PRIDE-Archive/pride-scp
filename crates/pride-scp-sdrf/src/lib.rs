@@ -4809,6 +4809,21 @@ pub(crate) fn organism_identity_taxa(hay: &str) -> Vec<&'static str> {
     if hay.contains("xenopus") || hay.contains("xla") {
         taxa.push("Xenopus laevis");
     }
+    if hay.contains("dmel")
+        || Regex::new(r"(?:^|[^a-z0-9])dm(?:[_\-.]|$)")
+            .expect("static Drosophila row regex")
+            .is_match(hay)
+    {
+        taxa.push("Drosophila melanogaster");
+    }
+    if hay.contains("zfish")
+        || hay.contains("zebrafish")
+        || Regex::new(r"(?:^|[^a-z0-9])zf(?:[_\-.]|$)")
+            .expect("static zebrafish row regex")
+            .is_match(hay)
+    {
+        taxa.push("Danio rerio");
+    }
     if hay.contains("rattus")
         || Regex::new(r"(?:^|[^a-z0-9])rat(?:[^a-z0-9]|$)")
             .expect("static rat regex")
@@ -22914,6 +22929,26 @@ mod v18_generalization_tests {
         let (headers, mut rows) = organism_rows(&["EIFK3_24h1_B2_1_243.d.zip"]);
         apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
         assert_eq!(rows[0][1], "Eptesicus fuscus");
+    }
+
+    #[test]
+    fn row_identity_recovers_explicit_drosophila_and_zebrafish_abbreviations() {
+        let evidence = organism_evidence(
+            &[
+                "Drosophila melanogaster (fruit fly)",
+                "Danio rerio (zebrafish)",
+            ],
+            &[],
+        );
+        let (headers, mut rows) = organism_rows(&[
+            "Dm_0-2hr_NM_1p1.raw",
+            "Rahul_ZF_1dpf_NM_1.raw",
+            "unrelated_sample.raw",
+        ]);
+        apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][1], "Drosophila melanogaster");
+        assert_eq!(rows[1][1], "Danio rerio");
+        assert_eq!(rows[2][1], "not available");
     }
 
     #[test]
