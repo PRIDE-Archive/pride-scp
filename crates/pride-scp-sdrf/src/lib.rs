@@ -4543,37 +4543,7 @@ fn canonical_depositor_value(
 ) -> Option<String> {
     let v = value.trim();
     match field {
-        "organism" => {
-            let key = v
-                .to_ascii_lowercase()
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric())
-                .collect::<String>();
-            Some(match key.as_str() {
-                "ecoli" | "escherichiacoli" => "Escherichia coli".into(),
-                "bsubtilis" | "bacillussubtilis" => "Bacillus subtilis".into(),
-                "hsapiens" | "homosapiens" | "human" => "Homo sapiens".into(),
-                "mmusculus" | "musmusculus" | "mouse" => "Mus musculus".into(),
-                "scerevisiae" | "saccharomycescerevisiae" | "yeast" => {
-                    "Saccharomyces cerevisiae".into()
-                }
-                "xlaevis" | "xenopuslaevis" => "Xenopus laevis".into(),
-                // A lowercase binomial (`desmodus rotundus`) that PRIDE lists:
-                // the genus starts with a capital letter.
-                _ if Regex::new(r"^[a-z]+ [a-z]+$").unwrap().is_match(v)
-                    && evidence.evidence.iter().any(|item| {
-                        item.source_kind == "pride_project"
-                            && item.source_label.starts_with("project:organisms[")
-                            && item.text.trim().to_ascii_lowercase().starts_with(v)
-                    }) =>
-                {
-                    let mut name = v.to_string();
-                    name[..1].make_ascii_uppercase();
-                    name
-                }
-                _ => v.to_string(),
-            })
-        }
+        "organism" => canonical_depositor_organism(v, evidence),
         "proteomics_data_acquisition_method" => {
             let head = v
                 .split(|c| c == '(' || c == ',')
@@ -4656,6 +4626,99 @@ fn canonical_depositor_value(
             explicit.then(|| v.to_string())
         }
         _ => None,
+    }
+}
+
+/// Normalize an explicit per-file organism claim against the project's
+/// declared taxa when they are available. A depositor table is useful
+/// evidence only when its value names one declared organism exactly, or names
+/// several declared organisms and therefore describes a mixed sample. Unknown
+/// and undeclared values are rejected instead of being passed to the validator
+/// as if they were correct. Projects without structured organism declarations
+/// retain the legacy handling for explicit depositor values.
+fn canonical_depositor_organism(value: &str, evidence: &DatasetEvidence) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || is_missing_cell_value(value) {
+        return None;
+    }
+    if canonical_reserved_alias(value) == Some("not applicable") {
+        return Some("not applicable".into());
+    }
+    let pieces = value
+        .split([',', ';', '/', '+'])
+        .flat_map(|piece| piece.split(" and "))
+        .map(str::trim)
+        .filter(|piece| !piece.is_empty())
+        .collect::<Vec<_>>();
+    let declared = declared_specific_organisms(&evidence.evidence)
+        .into_iter()
+        .map(|(key, (name, _))| (key, name))
+        .collect::<BTreeMap<_, _>>();
+    if declared.is_empty() {
+        let mut aliases = BTreeSet::new();
+        for piece in pieces {
+            let key = piece
+                .to_ascii_lowercase()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect::<String>();
+            let alias = match key.as_str() {
+                "ecoli" | "escherichiacoli" => Some("Escherichia coli"),
+                "bsubtilis" | "bacillussubtilis" => Some("Bacillus subtilis"),
+                "hsapiens" | "homosapiens" | "human" => Some("Homo sapiens"),
+                "mmusculus" | "musmusculus" | "mouse" => Some("Mus musculus"),
+                "scerevisiae" | "saccharomycescerevisiae" | "yeast" => {
+                    Some("Saccharomyces cerevisiae")
+                }
+                "xlaevis" | "xenopuslaevis" => Some("Xenopus laevis"),
+                _ => None,
+            };
+            if let Some(alias) = alias {
+                aliases.insert(alias);
+            } else {
+                return Some(value.to_string());
+            }
+        }
+        return match aliases.len() {
+            0 => None,
+            1 => aliases.into_iter().next().map(str::to_string),
+            _ => Some("not applicable".into()),
+        };
+    }
+    let mut matches = BTreeSet::new();
+    for piece in pieces {
+        let key = piece
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>();
+        let alias = match key.as_str() {
+            "ecoli" | "escherichiacoli" => Some("Escherichia coli"),
+            "bsubtilis" | "bacillussubtilis" => Some("Bacillus subtilis"),
+            "hsapiens" | "homosapiens" | "human" => Some("Homo sapiens"),
+            "mmusculus" | "musmusculus" | "mouse" => Some("Mus musculus"),
+            "scerevisiae" | "saccharomycescerevisiae" | "yeast" => Some("Saccharomyces cerevisiae"),
+            "xlaevis" | "xenopuslaevis" => Some("Xenopus laevis"),
+            _ => None,
+        };
+        let candidate = alias
+            .and_then(|taxon| declared_taxon_match(taxon, &declared))
+            .or_else(|| {
+                let normalized = normalize_project_organism(piece.to_string());
+                declared
+                    .get(&normalized.to_ascii_lowercase())
+                    .cloned()
+                    .or_else(|| declared_taxon_match(&normalized, &declared))
+            });
+        let Some(candidate) = candidate else {
+            return None;
+        };
+        matches.insert(candidate);
+    }
+    match matches.len() {
+        0 => None,
+        1 => matches.into_iter().next(),
+        _ => Some("not applicable".into()),
     }
 }
 
@@ -19670,10 +19733,10 @@ mod tests {
         assert_eq!(declared.len(), 1);
         assert_eq!(declared["homo sapiens"].0, "Homo sapiens");
         assert_eq!(declared["homo sapiens"].1, vec!["E-HUMAN"]);
-        assert_eq!(single_declared_specific_organism(&evidence), Some((
-            "Homo sapiens".into(),
-            vec!["E-HUMAN".into()],
-        )));
+        assert_eq!(
+            single_declared_specific_organism(&evidence),
+            Some(("Homo sapiens".into(), vec!["E-HUMAN".into()],))
+        );
     }
 
     #[test]
@@ -19683,7 +19746,10 @@ mod tests {
             ("bacillus cereus".into(), "Bacillus cereus".into()),
         ]);
         assert_eq!(declared_taxon_match("Bacillus", &declared), None);
-        assert_eq!(declared_taxon_match("Bacillus subtilis", &declared), Some("Bacillus subtilis".into()));
+        assert_eq!(
+            declared_taxon_match("Bacillus subtilis", &declared),
+            Some("Bacillus subtilis".into())
+        );
     }
 
     #[test]
@@ -23419,7 +23485,9 @@ mod v18_generalization_tests {
     #[test]
     fn explicit_file_linked_organism_claims_fill_missing_rows_but_keep_conflicts() {
         let mut scaffold = DeterministicMetadataScaffold::default();
-        scaffold.values.insert("organism".into(), "Homo sapiens".into());
+        scaffold
+            .values
+            .insert("organism".into(), "Homo sapiens".into());
         scaffold.row_values = vec![
             DepositorRowValue {
                 data_file: "human.raw".into(),
@@ -23446,7 +23514,62 @@ mod v18_generalization_tests {
         let issues = apply_depositor_row_values(&mut headers, &mut rows, &evidence);
         assert_eq!(rows[0][0], "Homo sapiens");
         assert_eq!(rows[1][0], "Danio rerio");
-        assert!(issues.iter().any(|i| i.code == "depositor_row_value_conflict" && i.row == 2));
+        assert!(issues
+            .iter()
+            .any(|i| i.code == "depositor_row_value_conflict" && i.row == 2));
+    }
+
+    #[test]
+    fn depositor_organism_claims_reject_undeclared_and_normalize_mixtures() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![
+            DepositorRowValue {
+                data_file: "human.raw".into(),
+                field: "organism".into(),
+                value: "human".into(),
+                source: "design.tsv:2".into(),
+            },
+            DepositorRowValue {
+                data_file: "mix.raw".into(),
+                field: "organism".into(),
+                value: "Homo sapiens + Mus musculus".into(),
+                source: "design.tsv:3".into(),
+            },
+            DepositorRowValue {
+                data_file: "unknown.raw".into(),
+                field: "organism".into(),
+                value: "Danio rerio".into(),
+                source: "design.tsv:4".into(),
+            },
+        ];
+        let mut evidence = evidence_with(scaffold);
+        evidence.evidence = vec![
+            EvidenceItem {
+                id: "E-HUMAN".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[0].name".into(),
+                text: "Homo sapiens (human)".into(),
+            },
+            EvidenceItem {
+                id: "E-MOUSE".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[1].name".into(),
+                text: "Mus musculus (mouse)".into(),
+            },
+        ];
+        let mut headers = vec![
+            "characteristics[organism]".to_string(),
+            "comment[data file]".to_string(),
+        ];
+        let mut rows = vec![
+            vec!["not available".into(), "human.raw".into()],
+            vec!["not available".into(), "mix.raw".into()],
+            vec!["not available".into(), "unknown.raw".into()],
+        ];
+        apply_depositor_row_values(&mut headers, &mut rows, &evidence);
+        assert_eq!(rows[0][0], "Homo sapiens");
+        assert_eq!(rows[1][0], "not applicable");
+        assert_eq!(rows[2][0], "not available");
     }
 
     #[test]

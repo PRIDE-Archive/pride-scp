@@ -319,6 +319,30 @@ class DepositorRowMetadataTest(unittest.TestCase):
         self.assertEqual(len(conflicts), 1)
         self.assertIn("a.raw", conflicts[0])
 
+    def test_wide_result_table_maps_declared_fasta_species_to_experiment_files(self):
+        header = [
+            "Gene names",
+            "Fasta headers",
+            "Peptides wt_young_A",
+        ]
+        rows = [
+            [
+                f"gene_{i}",
+                f"sp|P{i}|X_CAEEL protein OS=Caenorhabditis elegans OX=6239",
+                "1",
+            ]
+            for i in range(20)
+        ]
+        per_file, table_species = ROWS.result_table_species(
+            [header, *rows],
+            {"a.raw": "a.raw"},
+            {"a": "a.raw"},
+            ["Homo sapiens", "Caenorhabditis elegans"],
+            {"wt_young_a": ["a.raw"]},
+        )
+        self.assertEqual(table_species, "Caenorhabditis elegans")
+        self.assertEqual(per_file["a.raw"][0], "Caenorhabditis elegans")
+
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "design.tsv"
             path.write_text(

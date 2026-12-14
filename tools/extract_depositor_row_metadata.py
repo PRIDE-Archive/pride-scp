@@ -192,6 +192,7 @@ csv.field_size_limit(1 << 24)
 # one rodent.
 RODENTS = ("Mus musculus", "Rattus norvegicus")
 GENE_HEADER = re.compile(r"(?i)^\s*(?:pg\.genes|genes|gene[ _.]?names?|gene[ _.]?symbols?)\s*$")
+FASTA_HEADER = re.compile(r"(?i)^\s*fasta headers?\s*$")
 HUMAN_SYMBOL = re.compile(r"^[A-Z][A-Z0-9]*[A-Z][A-Z0-9-]*$")
 RODENT_SYMBOL = re.compile(r"^[A-Z][a-z][a-z0-9-]*$")
 MIN_SPECIES_SYMBOLS = 50
@@ -229,6 +230,33 @@ def gene_symbol_species(symbols: list[str], organisms: list[str]) -> str | None:
     return None
 
 
+def fasta_header_species(headers: list[str], organisms: list[str]) -> str | None:
+    """Return one declared species named by the observed FASTA headers.
+
+    Search result tables often contain a species-specific FASTA header even
+    when their gene symbols do not follow human/rodent naming conventions.
+    Require a strong single-species majority so contaminant or mixed databases
+    remain unresolved.
+    """
+    declared = {o.lower(): o for o in organisms}
+    counts: dict[str, int] = {}
+    total = 0
+    for header in headers:
+        lower = header.lower()
+        found = {name for name in declared if re.search(rf"\bos={re.escape(name)}(?:\s|$)", lower)}
+        if len(found) != 1:
+            continue
+        total += 1
+        name = next(iter(found))
+        counts[name] = counts.get(name, 0) + 1
+    if not counts or total < 20:
+        return None
+    name, count = max(counts.items(), key=lambda item: item[1])
+    if count < 0.9 * total or sum(value > 0 for value in counts.values()) != 1:
+        return None
+    return declared[name]
+
+
 def positive(cell: str) -> bool:
     try:
         value = float(cell)
@@ -243,7 +271,8 @@ RUN_INDEX_HEADER = re.compile(r"^\[\d+\]\s+\S")
 
 
 def result_table_species(
-    rows: list[list[str]], known: dict[str, str], stems: dict[str, str], organisms: list[str]
+    rows: list[list[str]], known: dict[str, str], stems: dict[str, str], organisms: list[str],
+    experiment_files: dict[str, list[str]] | None = None,
 ) -> tuple[dict[str, tuple[str, int]], str | None]:
     """(data file -> (species, number of symbols), table species) from a
     search result table with a gene symbol column. Wide tables (Spectronaut,
@@ -260,18 +289,34 @@ def result_table_species(
         if gene_col is None:
             continue
         runs: dict[int, str] = {}
+        fasta_col = next((i for i, c in enumerate(header) if FASTA_HEADER.match(c)), None)
         for i, c in enumerate(header):
             match = RUN_IN_HEADER.search(c)
             data_file = resolve(match.group(1), known, stems) if match else None
+            if not data_file and experiment_files:
+                labels = {
+                    file_name
+                    for label, files in experiment_files.items()
+                    if re.search(rf"(?i)(?<![a-z0-9]){re.escape(label)}(?![a-z0-9])", c)
+                    for file_name in files
+                }
+                if len(labels) == 1:
+                    data_file = next(iter(labels))
             if data_file and i != gene_col:
                 runs[i] = data_file
         symbols: dict[str, list[str]] = {}
+        fasta_symbols: dict[str, list[str]] = {}
         body = rows[header_row + 1:]
         columns = [i for i, c in enumerate(header) if i != gene_col and (i in runs or RUN_INDEX_HEADER.match(c))]
         column_species = set()
         for i in columns:
             values = [row[gene_col] for row in body if max(i, gene_col) < len(row) and row[gene_col].strip() and positive(row[i])]
             species = gene_symbol_species(values, organisms)
+            if not species and fasta_col is not None:
+                species = fasta_header_species(
+                    [row[fasta_col] for row in body if max(i, fasta_col) < len(row) and positive(row[i])],
+                    organisms,
+                )
             if species:
                 column_species.add(species)
         table_species = next(iter(column_species)) if len(column_species) == 1 else None
@@ -282,6 +327,8 @@ def result_table_species(
                 for i, data_file in runs.items():
                     if i < len(row) and positive(row[i]):
                         symbols.setdefault(data_file, []).append(row[gene_col])
+                        if fasta_col is not None and fasta_col < len(row):
+                            fasta_symbols.setdefault(data_file, []).append(row[fasta_col])
         else:
             found = file_column(rows, known, stems)
             if found is None or found[0] != header_row:
@@ -294,6 +341,8 @@ def result_table_species(
         out = {}
         for data_file, values in symbols.items():
             species = gene_symbol_species(values, organisms)
+            if not species:
+                species = fasta_header_species(fasta_symbols.get(data_file, []), organisms)
             if species:
                 out[data_file] = (species, len(values))
         return out, table_species
@@ -798,8 +847,40 @@ def extract(
     stems = stem_index(known)
     loaded = [(source, sheet, rows) for source in sources for sheet, rows in tables_for(source)]
     cell_line_accessions = cellosaurus_names([rows for _, _, rows in loaded])
+    experiment_files: dict[str, set[str]] = {}
+    for _, sheet, rows in loaded:
+        if not re.search(r"(?i)raw files?", sheet):
+            continue
+        header_row = next(
+            (
+                i
+                for i, row in enumerate(rows[:20])
+                if any(re.fullmatch(r"(?i)\s*name\s*", c) for c in row)
+                and any(re.fullmatch(r"(?i)\s*experiment\s*", c) for c in row)
+            ),
+            None,
+        )
+        if header_row is None:
+            continue
+        header = rows[header_row]
+        name_col = next(i for i, c in enumerate(header) if re.fullmatch(r"(?i)\s*name\s*", c))
+        experiment_col = next(
+            i for i, c in enumerate(header) if re.fullmatch(r"(?i)\s*experiment\s*", c)
+        )
+        for row in rows[header_row + 1 :]:
+            if max(name_col, experiment_col) >= len(row):
+                continue
+            label = row[experiment_col].strip()
+            data_file = resolve(row[name_col].strip(), known, stems)
+            if label and data_file:
+                experiment_files.setdefault(label.lower(), set()).add(data_file)
+    experiment_files = {
+        label: sorted(files) for label, files in experiment_files.items() if files
+    }
     for source, sheet, rows in loaded:
-        per_run, table_species = result_table_species(rows, known, stems, organisms or [])
+        per_run, table_species = result_table_species(
+            rows, known, stems, organisms or [], experiment_files
+        )
         for data_file, (species, count) in per_run.items():
             values.setdefault((data_file, "organism"), {}).setdefault(
                 species,
