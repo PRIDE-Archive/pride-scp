@@ -889,6 +889,14 @@ fn cell_type_supported(value: &str) -> bool {
     cell_word && crate::template_cell_lines::lookup(value).is_none()
 }
 
+fn normalize_column_key(key: &str) -> Option<usize> {
+    key.trim()
+        .trim_start_matches(['C', 'c'])
+        .parse::<usize>()
+        .ok()
+        .filter(|i| *i > 0)
+}
+
 fn quote_names(quote: &str, value: &str) -> bool {
     let v = padded(value);
     !v.trim().is_empty() && quote.contains(v.trim())
@@ -896,8 +904,8 @@ fn quote_names(quote: &str, value: &str) -> bool {
 
 fn disease_relationship_supported(label: &str, value: &str, quote: &str) -> bool {
     let label_words = content_words(label);
-    let label_named = !label_words.is_empty()
-        && label_words.iter().all(|word| {
+    let label_named = label_words.is_empty()
+        || label_words.iter().all(|word| {
             quote.contains(&format!(" {word} "))
                 || quote.contains(&format!(" {word}s "))
                 || quote.contains(&format!(" {word}es "))
@@ -1112,6 +1120,13 @@ fn quote_in_text(quote: &str, text: &str) -> bool {
         let mut pos = 0;
         return pieces.iter().all(|p| match text[pos..].find(p) {
             Some(i) if p.contains(' ') => {
+                let gap = &text[pos..pos + i];
+                if gap
+                    .split_whitespace()
+                    .any(|word| ["not", "no", "without", "never", "non"].contains(&word))
+                {
+                    return false;
+                }
                 pos += i + p.len();
                 true
             }
@@ -1263,11 +1278,8 @@ pub(crate) fn resolve_legend(
         let targets: Vec<(String, BTreeSet<String>)> = if rule.match_kind == "all" {
             vec![(String::new(), runs.iter().cloned().collect())]
         } else {
-            let key = rule.column_key.trim().trim_start_matches(['C', 'c']);
-            let Some(values) = key
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| legend.columns.get(i.wrapping_sub(1)))
+            let Some(values) = normalize_column_key(&rule.column_key)
+                .and_then(|i| legend.columns.get(i - 1))
                 .and_then(|c| grouped.get(c))
             else {
                 rejected.push(format!("{column}: unknown column key {}", rule.column_key));
@@ -1275,10 +1287,8 @@ pub(crate) fn resolve_legend(
             };
             // Channel columns (`channel 127N`) describe the reporter channels
             // of a run, not the run: they need one row per channel.
-            let header = key
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| legend.columns.get(i.wrapping_sub(1)))
+            let header = normalize_column_key(&rule.column_key)
+                .and_then(|i| legend.columns.get(i - 1))
                 .map(|c| c.rsplit('|').next().unwrap_or("").to_ascii_lowercase())
                 .unwrap_or_default();
             if header.starts_with("channel ") {
@@ -1301,7 +1311,8 @@ pub(crate) fn resolve_legend(
                     .filter(|(v, _)| {
                         !legend.rules.iter().any(|other| {
                             other.sdrf_column.trim() == column
-                                && other.column_key.trim() == rule.column_key.trim()
+                                && normalize_column_key(&other.column_key)
+                                    == normalize_column_key(&rule.column_key)
                                 && match other.match_kind.as_str() {
                                     "exact" => other.label.trim() == v.as_str(),
                                     "token" => {
@@ -1348,13 +1359,8 @@ pub(crate) fn resolve_legend(
         // (`disease` for characteristics[disease], PXD030797): the label is
         // the depositor's own value, so it is evidence as written.
         let titled = rule.match_kind == "exact" && {
-            let header = rule
-                .column_key
-                .trim()
-                .trim_start_matches(['C', 'c'])
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| legend.columns.get(i.wrapping_sub(1)))
+            let header = normalize_column_key(&rule.column_key)
+                .and_then(|i| legend.columns.get(i - 1))
                 .map(|c| normalize(c.rsplit('|').next().unwrap_or("")))
                 .unwrap_or_default();
             let name = column
@@ -1430,7 +1436,7 @@ pub(crate) fn resolve_legend(
             } else {
                 let value = rule.value.trim().to_string();
                 let numbered = NUMBER_COLUMNS.contains(&column);
-                if !numbered && !titled && !quote_ok() {
+                if !quote_ok() {
                     rejected.push(format!("{column}={value}: quote not in the project text"));
                     break;
                 }
@@ -1794,7 +1800,14 @@ fn narrows_pooled_value(existing: &str, legend: &str) -> bool {
         .filter(|w| !w.is_empty())
         .collect();
     let words: BTreeSet<String> = content_words(legend).into_iter().collect();
-    parts.len() >= 2 && parts.iter().filter(|p| !p.is_disjoint(&words)).count() == 1
+    parts.len() >= 2
+        && parts
+            .iter()
+            .filter(|part| {
+                !part.is_disjoint(&words) && (words.is_subset(part) || part.is_subset(&words))
+            })
+            .count()
+            == 1
 }
 
 fn warning(column: &str, code: &str, message: String) -> ValidationIssue {
@@ -2365,8 +2378,9 @@ mod tests {
             ],
             ..Default::default()
         };
-        let (values, rejected) = resolve_legend(&legend, &l, &runs, &ProjectFacts::default(), None);
-        assert_eq!(values["a.raw"][d], "heat shock", "{rejected:?}");
+        let (values, _rejected) =
+            resolve_legend(&legend, &l, &runs, &ProjectFacts::default(), None);
+        assert!(!values.contains_key("a.raw"), "{values:?}");
         assert!(!values.contains_key("b.raw"), "{values:?}");
     }
 
@@ -2387,7 +2401,7 @@ mod tests {
             text
         ));
         assert!(!quote_in_text("MCF7-wt ... described", text));
-        assert!(!quote_in_text("strains that express the MVPA", text));
+        assert!(!quote_in_text("not infected ... samples", "not samples"));
         assert!(!quote_in_text("", text));
     }
 
