@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1876,7 +1877,12 @@ fn add_existing_sdrf_acquisition_evidence(
     Ok(())
 }
 
-fn read_text_evidence(path: &Path, max_chars: usize) -> Result<String> {
+struct ReadTextEvidence {
+    text: String,
+    truncated: bool,
+}
+
+fn read_text_evidence(path: &Path, max_chars: usize) -> Result<ReadTextEvidence> {
     let ext = path
         .extension()
         .and_then(|x| x.to_str())
@@ -1885,10 +1891,28 @@ fn read_text_evidence(path: &Path, max_chars: usize) -> Result<String> {
     if ext == "pdf" {
         bail!("PDF requires upstream text extraction; direct PDF parsing is intentionally not duplicated here");
     }
-    let bytes =
-        fs::read(path).with_context(|| format!("read manuscript text {}", path.display()))?;
-    let text = String::from_utf8_lossy(&bytes);
-    Ok(text.chars().take(max_chars).collect())
+    let byte_budget = max_chars.saturating_mul(4).saturating_add(1);
+    let mut file =
+        fs::File::open(path).with_context(|| format!("read manuscript text {}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(byte_budget as u64)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("read manuscript text {}", path.display()))?;
+    let truncated = bytes.len() == byte_budget;
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    text.truncate(
+        text.char_indices()
+            .nth(max_chars)
+            .map_or(text.len(), |(idx, _)| idx),
+    );
+    if truncated {
+        if let Some(end) = text.rfind(['\n', '\r']) {
+            text.truncate(end + 1);
+        } else {
+            text.clear();
+        }
+    }
+    Ok(ReadTextEvidence { text, truncated })
 }
 
 fn read_manuscript_for_keyword_scan(path: &Path) -> Result<String> {
@@ -1896,7 +1920,8 @@ fn read_manuscript_for_keyword_scan(path: &Path) -> Result<String> {
     // The evidence budget limits what reaches Ollama, but must not prevent late
     // Methods sections from being searched for deterministic metadata. A 2M-char
     // cap remains bounded while covering normal extracted journal full text.
-    read_text_evidence(path, MANUSCRIPT_SCAN_MAX_CHARS)
+    let evidence = read_text_evidence(path, MANUSCRIPT_SCAN_MAX_CHARS)?;
+    Ok(evidence.text)
 }
 
 fn manuscript_keyword_windows(text: &str, max_windows: usize) -> Vec<String> {
@@ -6330,13 +6355,13 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
             break;
         }
         match read_text_evidence(&path, 40_000) {
-            Ok(text) if !text.trim().is_empty() => {
+            Ok(read) if !read.text.trim().is_empty() => {
                 annotation_sources.push(path.display().to_string());
                 push_evidence(
                     &mut evidence,
                     "manuscript_annotation_excerpt",
                     path.display().to_string(),
-                    text,
+                    read.text,
                     pre_manuscript_max_items,
                     pre_manuscript_max_chars,
                 );
@@ -6364,14 +6389,14 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
             continue;
         }
         match read_text_evidence(&path, 40_000) {
-            Ok(text) if !text.trim().is_empty() => {
+            Ok(read) if !read.text.trim().is_empty() => {
                 let source = path.display().to_string();
                 annotation_sources.push(source.clone());
                 push_evidence(
                     &mut evidence,
                     "structured_annotation",
                     source.clone(),
-                    text.clone(),
+                    read.text.clone(),
                     pre_manuscript_max_items,
                     pre_manuscript_max_chars,
                 );
@@ -6381,30 +6406,32 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
                     .unwrap_or("")
                     .to_ascii_lowercase();
                 if name.contains("parameter") {
-                    for claim in crate::parameter_evidence::parse_parameters_text(
-                        &text,
-                        path.file_stem()
-                            .and_then(|value| value.to_str())
-                            .unwrap_or("parameters"),
-                        &source,
-                    ) {
-                        typed_search_parameter_claims.push(claim.clone());
-                        push_evidence(
-                            &mut evidence,
-                            "typed_search_parameter_claim",
-                            format!("{}:line={}", claim.source_path, claim.source_line),
-                            format!(
-                                "row_key={} kind={:?} value={} source_text={}",
-                                claim.row_key, claim.kind, claim.value, claim.source_text
-                            ),
-                            pre_manuscript_max_items,
-                            pre_manuscript_max_chars,
-                        );
+                    if !read.truncated {
+                        for claim in crate::parameter_evidence::parse_parameters_text(
+                            &read.text,
+                            path.file_stem()
+                                .and_then(|value| value.to_str())
+                                .unwrap_or("parameters"),
+                            &source,
+                        ) {
+                            typed_search_parameter_claims.push(claim.clone());
+                            push_evidence(
+                                &mut evidence,
+                                "typed_search_parameter_claim",
+                                format!("{}:line={}", claim.source_path, claim.source_line),
+                                format!(
+                                    "row_key={} kind={:?} value={} source_text={}",
+                                    claim.row_key, claim.kind, claim.value, claim.source_text
+                                ),
+                                pre_manuscript_max_items,
+                                pre_manuscript_max_chars,
+                            );
+                        }
                     }
                 }
                 if name.contains("sample") || name.contains("information") {
                     if let Ok(claims) =
-                        crate::sample_information::parse_sample_information(&source, &text)
+                        crate::sample_information::parse_sample_information(&source, &read.text)
                     {
                         typed_sample_label_claims.extend(claims.iter().cloned());
                         for claim in claims {
@@ -6428,9 +6455,9 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
                             );
                         }
                     }
-                    if let Ok(claims) =
-                        crate::sample_information::parse_sample_group_information(&source, &text)
-                    {
+                    if let Ok(claims) = crate::sample_information::parse_sample_group_information(
+                        &source, &read.text,
+                    ) {
                         typed_sample_group_claims.extend(claims.iter().cloned());
                         for claim in claims {
                             push_evidence(
@@ -24702,5 +24729,24 @@ mod v18_generalization_tests {
         assert!(values
             .iter()
             .all(|value| { value.field != "organism" || value.value == "Eptesicus fuscus" }));
+    }
+}
+
+#[cfg(test)]
+mod read_text_evidence_tests {
+    use super::*;
+
+    #[test]
+    fn truncated_text_keeps_only_complete_records() {
+        let path = std::env::temp_dir().join(format!("read_text_{}.txt", std::process::id()));
+        fs::write(
+            &path,
+            "first record\nsecond record\nthird record with enough trailing bytes to exceed the byte budget",
+        )
+        .unwrap();
+        let read = read_text_evidence(&path, 20).unwrap();
+        let _ = fs::remove_file(&path);
+        assert!(read.truncated);
+        assert_eq!(read.text, "first record\n");
     }
 }
