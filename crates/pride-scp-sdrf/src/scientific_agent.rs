@@ -992,6 +992,8 @@ struct ScientificTask {
     #[serde(default)]
     search_blocked: bool,
     #[serde(default)]
+    search_followup_available: bool,
+    #[serde(default)]
     evidence_actions_since_edit: usize,
     #[serde(default)]
     material_edits: usize,
@@ -1269,6 +1271,10 @@ fn scientific_agent_schema(
         "COMPARE_CONFLICTING_EVIDENCE",
         "MATERIALIZE_DEPOSITOR_SOURCES",
         "MATERIALIZE_SEARCH_SOURCES",
+        "SEARCH_SEARCH_PARAMETERS",
+        "SEARCH_SAMPLE_INFORMATION",
+        "SEARCH_RAW_HEADERS",
+        "SEARCH_ARCHIVE_LISTINGS",
     ];
     if allow_prideqc {
         search_action_names.push("RUN_PRIDEQC_TMT_REPORTER_EVIDENCE");
@@ -1592,6 +1598,7 @@ fn build_scientific_tasks(
             evidence_reads: Vec::new(),
             decision_required: false,
             search_blocked: false,
+            search_followup_available: false,
             evidence_actions_since_edit: 0,
             material_edits: 0,
             consecutive_no_progress_edits: 0,
@@ -1642,6 +1649,7 @@ fn build_scientific_tasks(
                     evidence_reads: Vec::new(),
                     decision_required: false,
                     search_blocked: false,
+                    search_followup_available: false,
                     evidence_actions_since_edit: 0,
                     material_edits: 0,
                     consecutive_no_progress_edits: 0,
@@ -1765,6 +1773,7 @@ fn load_readiness_tasks(
             evidence_reads: Vec::new(),
             decision_required: false,
             search_blocked: false,
+            search_followup_available: false,
             evidence_actions_since_edit: 0,
             material_edits: 0,
             consecutive_no_progress_edits: 0,
@@ -1859,6 +1868,7 @@ fn automatic_readiness_tasks(
                 evidence_reads: Vec::new(),
                 decision_required: false,
                 search_blocked: false,
+                search_followup_available: false,
                 evidence_actions_since_edit: 0,
                 material_edits: 0,
                 consecutive_no_progress_edits: 0,
@@ -7074,7 +7084,7 @@ fn active_task_command_permissions(state: &ScientificWorkspaceState) -> (bool, b
         && task.evidence_actions_since_edit >= SCIENTIFIC_AGENT_STUDY_STRUCTURE_EVIDENCE_CHECKPOINT;
     (
         !task.decision_required,
-        !task.search_blocked && !structure_checkpoint,
+        !task.search_blocked && !structure_checkpoint || task.search_followup_available,
     )
 }
 
@@ -11979,6 +11989,10 @@ fn search_actions_for_command(
         "COMPARE_CONFLICTING_EVIDENCE",
         "MATERIALIZE_DEPOSITOR_SOURCES",
         "MATERIALIZE_SEARCH_SOURCES",
+        "SEARCH_SEARCH_PARAMETERS",
+        "SEARCH_SAMPLE_INFORMATION",
+        "SEARCH_RAW_HEADERS",
+        "SEARCH_ARCHIVE_LISTINGS",
     ]
     .into_iter()
     .collect::<BTreeSet<_>>();
@@ -12441,6 +12455,10 @@ async fn run_one_scientific_agent(
                         trace.states.push(state.clone());
                         continue;
                     }
+                    if let Some(task) = state.tasks.iter_mut().find(|task| task.id == *task_id) {
+                        task.search_followup_available = false;
+                    }
+                    let evidence_count_before = evidence.evidence.len();
                     let round_results = execute_scientific_agent_actions(
                         &mut evidence,
                         &executable,
@@ -12451,7 +12469,12 @@ async fn run_one_scientific_agent(
                     let produced_new_evidence = round_results.iter().any(|result| {
                         result.outcome == "matched" && !result.matched_evidence_refs.is_empty()
                     });
+                    let materialized_sources = evidence.evidence.len() > evidence_count_before;
                     trace.tool_actions_completed += executed_actions;
+                    if let Some(task) = state.tasks.iter_mut().find(|task| task.id == *task_id) {
+                        task.search_followup_available =
+                            !produced_new_evidence || materialized_sources;
+                    }
                     set_task_decision_required(&mut state, task_id, !produced_new_evidence);
                     set_task_search_blocked(&mut state, task_id, !produced_new_evidence);
                     if executed_actions > 0
@@ -20584,5 +20607,44 @@ mod tests {
             compiled.rows.len(),
             errors
         );
+    }
+
+    #[test]
+    fn focused_search_actions_are_executable_and_followup_permission_is_bounded() {
+        let evidence = evidence_with(Vec::new(), Vec::new());
+        let actions = [
+            "SEARCH_SEARCH_PARAMETERS",
+            "SEARCH_SAMPLE_INFORMATION",
+            "SEARCH_RAW_HEADERS",
+            "SEARCH_ARCHIVE_LISTINGS",
+        ]
+        .into_iter()
+        .map(|action| AgentEvidenceAction {
+            action: action.into(),
+            reason: "focused evidence search".into(),
+            target_concepts: Vec::new(),
+            queries: vec![EvidenceQuery {
+                match_kind: "phrase".into(),
+                value: "focused query".into(),
+                terms: Vec::new(),
+                document_hint: String::new(),
+            }],
+            evidence_refs: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+        assert_eq!(search_actions_for_command(&evidence, &actions).len(), 4);
+
+        let mut state = ScientificWorkspaceState::default();
+        state.tasks.push(ScientificTask {
+            id: "task:test".into(),
+            decision_required: true,
+            search_blocked: true,
+            search_followup_available: true,
+            ..Default::default()
+        });
+        state.active_task_id = "task:test".into();
+        assert_eq!(active_task_command_permissions(&state), (false, true));
+        state.tasks[0].search_followup_available = false;
+        assert_eq!(active_task_command_permissions(&state), (false, false));
     }
 }
