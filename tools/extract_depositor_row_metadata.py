@@ -73,7 +73,56 @@ FIELD_HEADERS = {
         r"(?i)^\s*(?:offline[ _-]?)?fraction(?:[ _-]?(?:number|no\.?|id|identifier))?\s*$"
     ),
     "technical_replicate": re.compile(r"(?i)^\s*tech(?:nical)?[ _-]?rep(?:licate)?\s*$"),
+    "cleavage_agent": re.compile(
+        r"(?i)^\s*(?:cleavage[ _-]?agent(?:[ _-]?details)?|enzyme|protease|digestion(?:[ _-]?enzyme)?)\s*$"
+    ),
 }
+# Cleavage agent names of depositor tables -> PSI-MS terms. A name not listed
+# (two enzymes, a typo, a lysis reagent) gives no value (fail closed).
+CLEAVAGE_TERMS = {
+    "trypsin": "NT=Trypsin;AC=MS:1001251",
+    "trypsin/p": "NT=Trypsin/P;AC=MS:1001313",
+    "lys-c": "NT=Lys-C;AC=MS:1001309",
+    "lysc": "NT=Lys-C;AC=MS:1001309",
+    "lys-c/p": "NT=Lys-C/P;AC=MS:1001310",
+    "lys-n": "NT=Lys-N;AC=MS:1003093",
+    "lysn": "NT=Lys-N;AC=MS:1003093",
+    "arg-c": "NT=Arg-C;AC=MS:1001303",
+    "argc": "NT=Arg-C;AC=MS:1001303",
+    "asp-n": "NT=Asp-N;AC=MS:1001304",
+    "aspn": "NT=Asp-N;AC=MS:1001304",
+    "glu-c": "NT=glutamyl endopeptidase;AC=MS:1001917",
+    "gluc": "NT=glutamyl endopeptidase;AC=MS:1001917",
+    "chymotrypsin": "NT=Chymotrypsin;AC=MS:1001306",
+    "pepsin": "NT=PepsinA;AC=MS:1001311",
+    "pepsina": "NT=PepsinA;AC=MS:1001311",
+    "alphalp": "NT=AlphaLP;AC=MS:1003434",
+    "alpha-lytic protease": "NT=AlphaLP;AC=MS:1003434",
+    "alpha lytic protease": "NT=AlphaLP;AC=MS:1003434",
+    "α-lytic protease": "NT=AlphaLP;AC=MS:1003434",
+    "alpha-lytic endopeptidase": "NT=AlphaLP;AC=MS:1003434",
+    "thermolysin": "NT=Thermolysin;AC=MS:1003979",
+    "unspecific cleavage": "NT=unspecific cleavage;AC=MS:1001956",
+}
+
+CLEAVAGE_BY_ACCESSION = {term.split("AC=")[1]: term for term in CLEAVAGE_TERMS.values()}
+
+
+def cleavage_term(value: str) -> str | None:
+    """PSI-MS term for a depositor cleavage agent cell: an `NT=...;AC=MS:...`
+    term as given, else a listed enzyme name (`Asp-N`, `Alpha lytic
+    protease`, `NT=Trypsin`)."""
+    v = value.strip()
+    nt = re.search(r"(?i)\bNT=([^;]+)", v)
+    name = (nt.group(1) if nt else v.split(";")[0]).strip().lower()
+    by_name = CLEAVAGE_TERMS.get(re.sub(r"\s+", " ", name))
+    ac = re.search(r"(?i)\bAC=(MS:\d+)", v)
+    if ac is None:
+        return by_name
+    # The accession must be the one of the name: spreadsheet fill series
+    # count it up row by row (`NT=Trypsin;AC=MS:1001252`, ...1253).
+    term = CLEAVAGE_BY_ACCESSION.get(ac.group(1).upper())
+    return term if term is not None and (by_name is None or by_name == term) else None
 # SDRF-style headers (`characteristics[organism]`, `comment[data file]`) name
 # the field inside the brackets.
 SDRF_HEADER = re.compile(r"(?i)^\s*(?:characteristics|comment|factor ?value)\s*\[(.*)\]\s*$")
@@ -765,6 +814,10 @@ def extract(
                 value = cell(col)
                 if value.lower() in BLANK:
                     continue
+                if field == "cleavage_agent":
+                    value = cleavage_term(value)
+                    if value is None:
+                        continue
                 values.setdefault((data_file, field), {}).setdefault(value, prov)
                 accession_value = cell_line_accessions.get(value.lower()) if field == "cell_line" else None
                 if accession_value:
@@ -784,6 +837,18 @@ def extract(
         value, prov = next(iter(by_value.items()))
         out.append({"accession": accession, "data_file": data_file, "field": field, "value": value, **prov,
                     "range_end": "", "archive_file": ""})
+    # A cleavage agent column is used only when it names two or more agents
+    # for the files of the project (the runs of one project were digested
+    # differently, so no single project value fits). Measured on the 1174
+    # curated projects of sdrf-annotated-datasets that deposit an SDRF-like
+    # table: 10 tables name two or more agents; they agree with the curated
+    # agent on 2461/2555 files. In the 5 projects with disagreements the
+    # curated SDRF gives trypsin for every file, while the protocol names the
+    # depositor's second agent and the file names mark it (`_Chym_`, `_chy_`,
+    # `_L_`/`_T_`). One-agent columns agree on only 0.87 of files (Lys-C of a
+    # Lys-C/trypsin digest, Trypsin/P against Trypsin) and are not used.
+    if len({r["value"] for r in out if r["field"] == "cleavage_agent"}) < 2:
+        out = [r for r in out if r["field"] != "cleavage_agent"]
     return out + ranges, conflicts
 
 

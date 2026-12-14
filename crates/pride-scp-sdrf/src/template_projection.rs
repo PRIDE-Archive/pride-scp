@@ -2278,6 +2278,18 @@ pub(crate) fn project_to_templates(
                         set(c.accession.clone(), cell_line_source.clone());
                     }
                 }
+                // A depositor table that names the cleavage agent of this data
+                // file (`Alpha lytic protease` for 8 of 40 PXD044747 runs whose
+                // protocol names Asp-N and alpha-lytic protease) overrides a
+                // project-wide value. See `cleavage_agent` in
+                // tools/extract_depositor_row_metadata.py for its measurement.
+                "comment[cleavage agent details]"
+                    if table_value(&data_file, "cleavage_agent")
+                        .is_some_and(|(v, _)| !v.eq_ignore_ascii_case(existing.trim())) =>
+                {
+                    let (v, source) = table_value(&data_file, "cleavage_agent").expect("guarded");
+                    set(v.clone(), format!("depositor table {source}"));
+                }
                 "comment[cleavage agent details]" if is_missing(&existing) => {
                     if let Some((v, source)) = table_value(&data_file, "search_cleavage_agent") {
                         set(v.clone(), format!("search engine settings in {source}"));

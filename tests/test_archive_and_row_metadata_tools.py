@@ -249,6 +249,26 @@ def xlsx_bytes(rows: list[list[str]], merges: list[str]) -> bytes:
 
 
 class DepositorRowMetadataTest(unittest.TestCase):
+    def test_sdrf_cleavage_agent_column_gives_psi_ms_terms(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "srdf.tsv"
+            path.write_text(
+                "comment[data file]\tcomment[cleavage agent details]\n"
+                "a\tAsp-N\nb\tAlpha lytic protease\nc\tNT=Trypsin;AC=MS:1001251\nd\tTrypsin + magic\n"
+            )
+            known = {f"{x}.raw": f"{x}.raw" for x in "abcd"}
+            out, conflicts = ROWS.extract("PXD000001", [path], known)
+        self.assertEqual(conflicts, [])
+        got = {r["data_file"]: r["value"] for r in out if r["field"] == "cleavage_agent"}
+        self.assertEqual(
+            got,
+            {
+                "a.raw": "NT=Asp-N;AC=MS:1001304",
+                "b.raw": "NT=AlphaLP;AC=MS:1003434",
+                "c.raw": "NT=Trypsin;AC=MS:1001251",
+            },
+        )
+
     def test_xlsx_merged_organism_cells_fill_rows(self):
         data = xlsx_bytes(
             [["File Name", "Organism"], ["a.raw", "Ecoli"], ["b.raw", ""], ["c.raw", "Bsubtilis"]],

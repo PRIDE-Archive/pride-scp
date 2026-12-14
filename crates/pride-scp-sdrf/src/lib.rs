@@ -2612,6 +2612,8 @@ const DEPOSITOR_ROW_FIELDS: &[&str] = &[
     "maxquant_no_fraction",
     "technical_replicate",
     "search_cleavage_agent",
+    // Depositor table cleavage agent column (PSI-MS term per data file).
+    "cleavage_agent",
     "search_modifications",
 ];
 
