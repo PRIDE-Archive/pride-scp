@@ -1667,7 +1667,10 @@ fn generic_run_label(facts: &ProjectFacts, files: &[String]) -> Option<(&'static
             ("tmt", r"\btmt(?:pro)?\b|\btmt(?:pro)?\d|tandem mass tag"),
             ("itraq", r"itraq"),
             ("dimethyl", r"\bdimethyl"),
-            ("other", r"silac|\bicat\b|neucode|\b15n\b|metabolic(?:ally)? label"),
+            (
+                "other",
+                r"silac|\bicat\b|neucode|\b15n\b|metabolic(?:ally)? label",
+            ),
         ]
         .iter()
         .any(|(name, re)| *name != own && named(re))
@@ -3446,11 +3449,20 @@ mod tests {
             .into_iter()
             .collect::<Vec<_>>()
         };
-        assert_eq!(chem("peptides were labelled with TMT10plex reagents"), ["tmt"]);
-        assert_eq!(chem("TMTpro on lysine residues and peptide N termini (+304.2071 Da)"), ["tmt"]);
+        assert_eq!(
+            chem("peptides were labelled with TMT10plex reagents"),
+            ["tmt"]
+        );
+        assert_eq!(
+            chem("TMTpro on lysine residues and peptide N termini (+304.2071 Da)"),
+            ["tmt"]
+        );
         assert_eq!(chem("8-plex iTRAQ reagents were used"), ["itraq"]);
         assert_eq!(chem("peptides were dimethyl-labeled"), ["dimethyl"]);
-        assert_eq!(chem("For the triple SILAC, Light, Medium and Heavy cells were mixed"), ["silac"]);
+        assert_eq!(
+            chem("For the triple SILAC, Light, Medium and Heavy cells were mixed"),
+            ["silac"]
+        );
         assert!(chem("a tool for normalization of TMT and label-free data").is_empty());
         assert!(chem("MS2 at 15000 with TurboTMT set as off").is_empty());
         let headers = vec!["comment[label]".to_string()];

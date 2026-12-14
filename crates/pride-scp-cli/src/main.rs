@@ -8,10 +8,10 @@ use pride_scp_index::{
 };
 use pride_scp_sdrf::{
     audit_sdrf_sources, discover_sdrf_designs, rerun_sdrf_late_passes, resolve_sdrf_sources,
-    run_design_legends, run_scientific_sdrf_agent, SdrfDesignLegendOptions,
+    run_design_legends, run_scientific_sdrf_agent,
     template_detection::{detect_templates, detection_file_strings, TemplateDetectionInput},
-    SdrfAuditOptions, SdrfDesignDiscoveryOptions, SdrfResolveOptions, SdrfScientificAgentOptions,
-    DEFAULT_OLLAMA_URL as DEFAULT_SDRF_OLLAMA_URL,
+    SdrfAuditOptions, SdrfDesignDiscoveryOptions, SdrfDesignLegendOptions, SdrfResolveOptions,
+    SdrfScientificAgentOptions, DEFAULT_OLLAMA_URL as DEFAULT_SDRF_OLLAMA_URL,
 };
 use std::path::PathBuf;
 use std::time::Instant;

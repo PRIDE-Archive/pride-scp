@@ -261,7 +261,11 @@ fn number_tokens(label: &str) -> BTreeSet<String> {
             cur.push(ch);
         } else if !cur.is_empty() {
             let trimmed = cur.trim_start_matches('0');
-            out.insert(if trimmed.is_empty() { "0".into() } else { trimmed.to_string() });
+            out.insert(if trimmed.is_empty() {
+                "0".into()
+            } else {
+                trimmed.to_string()
+            });
             cur.clear();
         }
     }
@@ -276,8 +280,8 @@ fn positive_integer(value: &str) -> Option<String> {
 }
 
 const STOP_WORDS: &[&str] = &[
-    "the", "and", "with", "from", "for", "of", "in", "on", "to", "by", "a", "an", "at", "or",
-    "no", "not", "cells", "cell", "sample", "samples",
+    "the", "and", "with", "from", "for", "of", "in", "on", "to", "by", "a", "an", "at", "or", "no",
+    "not", "cells", "cell", "sample", "samples",
 ];
 
 fn content_words(value: &str) -> Vec<String> {
@@ -319,7 +323,10 @@ pub(crate) fn legend_text(
         .filter(|(_, e)| e.source_kind == "manuscript_text")
         .map(|(i, e)| {
             let hay = padded(&e.text);
-            let hits = words.iter().filter(|w| hay.contains(&format!(" {w} "))).count();
+            let hits = words
+                .iter()
+                .filter(|w| hay.contains(&format!(" {w} ")))
+                .count();
             (hits, i, e)
         })
         .collect();
@@ -344,7 +351,12 @@ pub(crate) fn legend_text(
     text
 }
 
-pub(crate) fn legend_prompt(accession: &str, columns: &[String], labels: &[RunLabel], text: &str) -> String {
+pub(crate) fn legend_prompt(
+    accession: &str,
+    columns: &[String],
+    labels: &[RunLabel],
+    text: &str,
+) -> String {
     let grouped = label_columns(labels);
     let mut table = String::new();
     for (i, column) in columns.iter().enumerate() {
@@ -360,14 +372,28 @@ pub(crate) fn legend_prompt(accession: &str, columns: &[String], labels: &[RunLa
                 parts.next().unwrap_or(""),
                 parts.next().unwrap_or(""),
             );
-            format!("column '{header}' of {file}{}", if sheet.is_empty() { String::new() } else { format!(" (sheet {sheet})") })
+            format!(
+                "column '{header}' of {file}{}",
+                if sheet.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (sheet {sheet})")
+                }
+            )
         };
-        table.push_str(&format!("C{} = {shown}; {} distinct labels:\n", i + 1, values.len()));
+        table.push_str(&format!(
+            "C{} = {shown}; {} distinct labels:\n",
+            i + 1,
+            values.len()
+        ));
         for (value, files) in values.iter().take(MAX_VALUES_SHOWN) {
             table.push_str(&format!("  {value:?} ({} runs)\n", files.len()));
         }
         if values.len() > MAX_VALUES_SHOWN {
-            table.push_str(&format!("  ... {} more labels of the same form\n", values.len() - MAX_VALUES_SHOWN));
+            table.push_str(&format!(
+                "  ... {} more labels of the same form\n",
+                values.len() - MAX_VALUES_SHOWN
+            ));
         }
     }
     format!(
@@ -478,10 +504,18 @@ pub(crate) async fn call_design_legend(
             "format": legend_schema(),
             "options": {"temperature": 0.0, "num_ctx": 32768}
         });
-        let body: Value = client.post(ollama_url).json(&payload).send().await?.json().await?;
+        let body: Value = client
+            .post(ollama_url)
+            .json(&payload)
+            .send()
+            .await?
+            .json()
+            .await?;
         let raw = body.get("response").and_then(Value::as_str).unwrap_or("");
         let parsed: Value = serde_json::from_str(raw)?;
-        Ok(serde_json::from_value(parsed.get("rules").cloned().unwrap_or(Value::Null))?)
+        Ok(serde_json::from_value(
+            parsed.get("rules").cloned().unwrap_or(Value::Null),
+        )?)
     }
     .await;
     match result {
@@ -516,7 +550,10 @@ pub struct SdrfDesignLegendOptions {
 /// accession with run labels. Returns (accessions with labels, with rules).
 pub async fn run_design_legends(opts: &SdrfDesignLegendOptions) -> anyhow::Result<(usize, usize)> {
     std::fs::create_dir_all(&opts.output_dir)?;
-    let loaded = opts.ontology_labels.as_deref().and_then(OntologyTerms::load);
+    let loaded = opts
+        .ontology_labels
+        .as_deref()
+        .and_then(OntologyTerms::load);
     if opts.ontology_labels.is_some() && loaded.is_none() {
         anyhow::bail!("no ontology labels in {:?}", opts.ontology_labels);
     }
@@ -552,16 +589,26 @@ pub async fn run_design_legends(opts: &SdrfDesignLegendOptions) -> anyhow::Resul
             // legend still applies to their labels for measurement.
             ctx.run_labels = load_run_labels(&opts.annotations_dir, accession);
         }
-        let runs: Vec<String> = evidence.raw_files.iter().map(|f| f.file_name.clone()).collect();
+        let runs: Vec<String> = evidence
+            .raw_files
+            .iter()
+            .map(|f| f.file_name.clone())
+            .collect();
         let Some((_, prompt)) = legend_request(accession, &ctx, &evidence.evidence, &runs) else {
             continue;
         };
         labelled += 1;
-        std::fs::write(opts.output_dir.join(format!("{accession}.design_legend.prompt.txt")), &prompt)?;
+        std::fs::write(
+            opts.output_dir
+                .join(format!("{accession}.design_legend.prompt.txt")),
+            &prompt,
+        )?;
         if opts.dry_run {
             continue;
         }
-        let saved = opts.output_dir.join(format!("{accession}.design_legend.json"));
+        let saved = opts
+            .output_dir
+            .join(format!("{accession}.design_legend.json"));
         let legend = if opts.resolve_only {
             std::fs::read_to_string(&saved)
                 .ok()
@@ -581,13 +628,16 @@ pub async fn run_design_legends(opts: &SdrfDesignLegendOptions) -> anyhow::Resul
         if let Some(legend) = legend {
             with_rules += usize::from(!legend.rules.is_empty());
             std::fs::write(
-                opts.output_dir.join(format!("{accession}.design_legend.json")),
+                opts.output_dir
+                    .join(format!("{accession}.design_legend.json")),
                 serde_json::to_string_pretty(&legend)?,
             )?;
             // Per-run values after the gates, for measurement.
-            let (values, rejected) = resolve_legend(&legend, &ctx.run_labels, &runs, &ctx.facts, terms);
+            let (values, rejected) =
+                resolve_legend(&legend, &ctx.run_labels, &runs, &ctx.facts, terms);
             std::fs::write(
-                opts.output_dir.join(format!("{accession}.design_legend.values.json")),
+                opts.output_dir
+                    .join(format!("{accession}.design_legend.values.json")),
                 serde_json::to_string_pretty(&json!({"values": values, "rejected": rejected}))?,
             )?;
         }
@@ -630,32 +680,94 @@ const SAMPLE_COLUMNS: &[&str] = &[
 /// `Data independent acquisition`, PXD018832 `heavy isotope-labeled amino
 /// acids`, PXD006257 `Readyprep total protein extraction kit`).
 const METHOD_WORDS: &[&str] = &[
-    "dia", "dda", "acquisition", "silac", "tmt", "itraq", "tmtpro", "label", "labeled", "labelled",
-    "labeling", "labelling", "isotope", "heavy", "light", "digestion", "digested", "desalting",
-    "enrichment", "enriched", "extraction", "kit", "fractionation", "workflow", "injection",
-    "lc", "ms", "mass", "spectrometry", "instrument", "orbitrap", "column",
+    "dia",
+    "dda",
+    "acquisition",
+    "silac",
+    "tmt",
+    "itraq",
+    "tmtpro",
+    "label",
+    "labeled",
+    "labelled",
+    "labeling",
+    "labelling",
+    "isotope",
+    "heavy",
+    "light",
+    "digestion",
+    "digested",
+    "desalting",
+    "enrichment",
+    "enriched",
+    "extraction",
+    "kit",
+    "fractionation",
+    "workflow",
+    "injection",
+    "lc",
+    "ms",
+    "mass",
+    "spectrometry",
+    "instrument",
+    "orbitrap",
+    "column",
 ];
 
 fn is_method_value(value: &str) -> bool {
-    normalize(value).split(' ').any(|w| METHOD_WORDS.contains(&w))
+    normalize(value)
+        .split(' ')
+        .any(|w| METHOD_WORDS.contains(&w))
 }
 
 /// Word starts that a quote must contain to support numbers of a column.
 fn concept_words(column: &str) -> Option<&'static [&'static str]> {
     match column {
         "comment[fraction identifier]" => Some(&[
-            "fraction", "slice", "sliced", "band", "pool", "scx", "high ph", "gel", "concatenat",
+            "fraction",
+            "slice",
+            "sliced",
+            "band",
+            "pool",
+            "scx",
+            "high ph",
+            "gel",
+            "concatenat",
         ]),
         "comment[technical replicate]" => Some(&[
-            "technical", "injection", "injected", "re injected", "repeated", "duplicate", "triplicate",
+            "technical",
+            "injection",
+            "injected",
+            "re injected",
+            "repeated",
+            "duplicate",
+            "triplicate",
         ]),
         "characteristics[biological replicate]" => Some(&[
-            "biological", "independent", "replicate", "animal", "mice", "mouse", "donor", "patient",
-            "individual", "plant", "culture",
+            "biological",
+            "independent",
+            "replicate",
+            "animal",
+            "mice",
+            "mouse",
+            "donor",
+            "patient",
+            "individual",
+            "plant",
+            "culture",
         ]),
         "characteristics[individual]" => Some(&[
-            "individual", "patient", "donor", "subject", "animal", "mice", "mouse", "participant",
-            "volunteer", "case", "control",
+            "individual",
+            "patient",
+            "donor",
+            "subject",
+            "animal",
+            "mice",
+            "mouse",
+            "participant",
+            "volunteer",
+            "case",
+            "control",
         ]),
         _ => None,
     }
@@ -667,11 +779,23 @@ fn concept_words(column: &str) -> Option<&'static [&'static str]> {
 fn cell_type_supported(value: &str) -> bool {
     let v = normalize(value);
     let cell_word = v.split(' ').any(|w| {
-        ["cell", "cells", "huvec", "huvecs", "platelet", "platelets", "neuron", "neurons", "glia"]
-            .contains(&w)
-            || ["cyte", "cytes", "blast", "blasts", "phage", "phages", "phil", "phils"]
-                .iter()
-                .any(|suffix| w.len() > suffix.len() + 2 && w.ends_with(suffix))
+        [
+            "cell",
+            "cells",
+            "huvec",
+            "huvecs",
+            "platelet",
+            "platelets",
+            "neuron",
+            "neurons",
+            "glia",
+        ]
+        .contains(&w)
+            || [
+                "cyte", "cytes", "blast", "blasts", "phage", "phages", "phil", "phils",
+            ]
+            .iter()
+            .any(|suffix| w.len() > suffix.len() + 2 && w.ends_with(suffix))
     });
     cell_word && crate::template_cell_lines::lookup(value).is_none()
 }
@@ -684,7 +808,10 @@ fn quote_names(quote: &str, value: &str) -> bool {
 /// Every number of a value is a number of the label or the quote (`12
 /// hours` needs a 12 in `12hr` or in the quote).
 fn numbers_supported(value: &str, label: &str, quote: &str) -> bool {
-    let have: BTreeSet<String> = number_tokens(label).union(&number_tokens(quote)).cloned().collect();
+    let have: BTreeSet<String> = number_tokens(label)
+        .union(&number_tokens(quote))
+        .cloned()
+        .collect();
     number_tokens(value).is_subset(&have)
 }
 
@@ -692,11 +819,18 @@ fn special_value_supported(column: &str, value: &str, support: &str) -> bool {
     let v = normalize(value);
     let has = |w: &str| support.contains(&format!(" {w} "));
     match (column, v.as_str()) {
-        ("characteristics[disease]", "normal") => {
-            ["healthy", "control", "controls", "ctrl", "normal", "non diseased", "hc", "hs"]
-                .iter()
-                .any(|w| has(w))
-        }
+        ("characteristics[disease]", "normal") => [
+            "healthy",
+            "control",
+            "controls",
+            "ctrl",
+            "normal",
+            "non diseased",
+            "hc",
+            "hs",
+        ]
+        .iter()
+        .any(|w| has(w)),
         ("characteristics[genotype]", "wild type") => {
             ["wild type", "wildtype", "wt"].iter().any(|w| has(w))
         }
@@ -853,7 +987,10 @@ pub(crate) fn resolve_legend(
             }
         };
         if targets.is_empty() {
-            rejected.push(format!("{column}: rule matches no label ({:?} {:?})", rule.label, rule.token));
+            rejected.push(format!(
+                "{column}: rule matches no label ({:?} {:?})",
+                rule.label, rule.token
+            ));
             continue;
         }
         let quote_ok = || !quote.trim().is_empty() && text.contains(&quote);
@@ -863,14 +1000,18 @@ pub(crate) fn resolve_legend(
         // replicates' as technical replicates).
         if let Some(words) = concept_words(column) {
             if !quote_ok() || !words.iter().any(|w| quote.contains(&format!(" {w}"))) {
-                rejected.push(format!("{column}: the quote does not state the {column} numbering"));
+                rejected.push(format!(
+                    "{column}: the quote does not state the {column} numbering"
+                ));
                 continue;
             }
         }
         for (label, files) in targets {
             let value = if rule.match_kind == "position" {
                 if !PART_COLUMNS.contains(&column) {
-                    rejected.push(format!("{column}: position rules are for identifiers and numbers"));
+                    rejected.push(format!(
+                        "{column}: position rules are for identifiers and numbers"
+                    ));
                     break;
                 }
                 let parts = label_parts(&label);
@@ -878,7 +1019,9 @@ pub(crate) fn resolve_legend(
                     continue;
                 };
                 let numbers = number_tokens(part);
-                let single = (numbers.len() == 1).then(|| numbers.iter().next().cloned()).flatten();
+                let single = (numbers.len() == 1)
+                    .then(|| numbers.iter().next().cloned())
+                    .flatten();
                 match rule.value.trim() {
                     "{part}" => part.clone(),
                     "{number}" => match single {
@@ -889,10 +1032,18 @@ pub(crate) fn resolve_legend(
                     // for part `09`, `1` for part `BR1`) says the same as
                     // the placeholders, for the labels with that part only.
                     v if v == part.as_str() => part.clone(),
-                    v if positive_integer(v).is_some() && positive_integer(v) == single => single.unwrap(),
-                    v if positive_integer(v).is_some() || label_parts(&rule.label).iter().any(|p| p == v) => continue,
+                    v if positive_integer(v).is_some() && positive_integer(v) == single => {
+                        single.unwrap()
+                    }
+                    v if positive_integer(v).is_some()
+                        || label_parts(&rule.label).iter().any(|p| p == v) =>
+                    {
+                        continue
+                    }
                     _ => {
-                        rejected.push(format!("{column}: position value must be {{part}} or {{number}}"));
+                        rejected.push(format!(
+                            "{column}: position value must be {{part}} or {{number}}"
+                        ));
                         break;
                     }
                 }
@@ -911,7 +1062,8 @@ pub(crate) fn resolve_legend(
                     match positive_integer(&value) {
                         Some(n) if number_tokens(&label).contains(&n) => n,
                         _ => {
-                            rejected.push(format!("{column}={value}: not a number of label {label:?}"));
+                            rejected
+                                .push(format!("{column}={value}: not a number of label {label:?}"));
                             continue;
                         }
                     }
@@ -929,18 +1081,24 @@ pub(crate) fn resolve_legend(
                     match crate::template_cell_lines::lookup(&value) {
                         Some(line) if quote_names(&quote, &value) => line.name.clone(),
                         _ => {
-                            rejected.push(format!("{column}={value}: not a Cellosaurus cell line of the dictionary"));
+                            rejected.push(format!(
+                                "{column}={value}: not a Cellosaurus cell line of the dictionary"
+                            ));
                             continue;
                         }
                     }
                 } else if column == "characteristics[organism]" {
                     if !organisms.contains(&normalize(&value)) {
-                        rejected.push(format!("{column}={value}: not a PRIDE organism of the project"));
+                        rejected.push(format!(
+                            "{column}={value}: not a PRIDE organism of the project"
+                        ));
                         break;
                     }
                     value
                 } else if !numbers_supported(&value, &label, &quote) {
-                    rejected.push(format!("{column}={value}: a number of the value is not in the label or quote"));
+                    rejected.push(format!(
+                        "{column}={value}: a number of the value is not in the label or quote"
+                    ));
                     continue;
                 } else if SAMPLE_COLUMNS.contains(&column) && is_method_value(&value) {
                     rejected.push(format!("{column}={value}: a label, acquisition or preparation method, not the sample"));
@@ -967,7 +1125,9 @@ pub(crate) fn resolve_legend(
                 match terms.and_then(|t| t.term(column, &value)) {
                     Some(term) => term,
                     None => {
-                        rejected.push(format!("{column}={value}: not an ontology label of the column"));
+                        rejected.push(format!(
+                            "{column}={value}: not an ontology label of the column"
+                        ));
                         break;
                     }
                 }
@@ -1034,7 +1194,11 @@ fn apply_design_legend_with(
         .collect();
     let (values, rejected) = resolve_legend(legend, &ctx.run_labels, &runs, &ctx.facts, terms);
     for message in rejected.iter().take(40) {
-        issues.push(warning("design legend", "design_legend_rule_rejected", message.clone()));
+        issues.push(warning(
+            "design legend",
+            "design_legend_rule_rejected",
+            message.clone(),
+        ));
     }
     let columns: BTreeSet<&String> = values.values().flat_map(|m| m.keys()).collect();
     for column in columns {
@@ -1044,14 +1208,21 @@ fn apply_design_legend_with(
         };
         let covered = rows
             .iter()
-            .filter(|r| values.get(&r[data_col]).is_some_and(|m| m.contains_key(column)))
+            .filter(|r| {
+                values
+                    .get(&r[data_col])
+                    .is_some_and(|m| m.contains_key(column))
+            })
             .count();
         let full = covered == rows.len();
         if !full && !column.starts_with("characteristics[") {
             issues.push(warning(
                 column,
                 "design_legend_partial_column",
-                format!("{covered}/{} rows have a legend value; column not written", rows.len()),
+                format!(
+                    "{covered}/{} rows have a legend value; column not written",
+                    rows.len()
+                ),
             ));
             continue;
         }
@@ -1142,7 +1313,16 @@ mod tests {
             .collect()
     }
 
-    fn rule(key: &str, kind: &str, label: &str, token: &str, pos: usize, col: &str, value: &str, quote: &str) -> LegendRule {
+    fn rule(
+        key: &str,
+        kind: &str,
+        label: &str,
+        token: &str,
+        pos: usize,
+        col: &str,
+        value: &str,
+        quote: &str,
+    ) -> LegendRule {
         LegendRule {
             column_key: key.into(),
             match_kind: kind.into(),
@@ -1164,7 +1344,9 @@ mod tests {
             ("c.raw", &col, "CRC_09_1"),
             ("d.raw", &col, "CRC_09_2"),
         ]);
-        let runs: Vec<String> = ["a.raw", "b.raw", "c.raw", "d.raw"].map(String::from).to_vec();
+        let runs: Vec<String> = ["a.raw", "b.raw", "c.raw", "d.raw"]
+            .map(String::from)
+            .to_vec();
         let all = labels_with_file_names(&l, &runs);
         let columns: Vec<String> = label_columns(&all).into_iter().map(|(c, _)| c).collect();
         let key = format!("C{}", columns.iter().position(|c| *c == col).unwrap() + 1);
@@ -1186,14 +1368,24 @@ mod tests {
         let mut terms = OntologyTerms::default();
         terms.insert("characteristics[disease]", "normal");
         terms.insert("characteristics[disease]", "Colorectal Cancer");
-        let (values, rejected) = resolve_legend(&legend, &l, &runs, &ProjectFacts::default(), Some(&terms));
+        let (values, rejected) =
+            resolve_legend(&legend, &l, &runs, &ProjectFacts::default(), Some(&terms));
         assert_eq!(values["a.raw"]["characteristics[disease]"], "normal");
-        assert_eq!(values["c.raw"]["characteristics[disease]"], "colorectal cancer");
+        assert_eq!(
+            values["c.raw"]["characteristics[disease]"],
+            "colorectal cancer"
+        );
         assert_eq!(values["d.raw"]["characteristics[individual]"], "09");
         assert_eq!(values["b.raw"]["comment[technical replicate]"], "2");
-        assert!(values.values().all(|m| !m.contains_key("characteristics[treatment]")));
-        assert!(values.values().all(|m| !m.contains_key("characteristics[biological replicate]")));
-        assert!(values.values().all(|m| !m.contains_key("characteristics[phenotype]")));
+        assert!(values
+            .values()
+            .all(|m| !m.contains_key("characteristics[treatment]")));
+        assert!(values
+            .values()
+            .all(|m| !m.contains_key("characteristics[biological replicate]")));
+        assert!(values
+            .values()
+            .all(|m| !m.contains_key("characteristics[phenotype]")));
         assert_eq!(rejected.len(), 3, "{rejected:?}");
 
         let ctx = TemplateContext {
@@ -1201,26 +1393,51 @@ mod tests {
             design_legend: Some(legend),
             ..Default::default()
         };
-        let mut headers: Vec<String> = ["source name", "characteristics[organism]", "assay name", "comment[technical replicate]", "comment[data file]"]
-            .map(String::from)
-            .to_vec();
+        let mut headers: Vec<String> = [
+            "source name",
+            "characteristics[organism]",
+            "assay name",
+            "comment[technical replicate]",
+            "comment[data file]",
+        ]
+        .map(String::from)
+        .to_vec();
         let mut rows: Vec<Vec<String>> = runs
             .iter()
-            .map(|r| vec!["s".into(), "Homo sapiens".into(), "run".into(), "1".into(), r.clone()])
+            .map(|r| {
+                vec![
+                    "s".into(),
+                    "Homo sapiens".into(),
+                    "run".into(),
+                    "1".into(),
+                    r.clone(),
+                ]
+            })
             .collect();
         let mut issues = Vec::new();
         apply_design_legend_with(&mut headers, &mut rows, &ctx, &mut issues, Some(&terms));
         assert_eq!(headers[2], "characteristics[disease]");
         assert_eq!(headers[3], "characteristics[individual]");
-        let tr = headers.iter().position(|h| h == "comment[technical replicate]").unwrap();
-        assert_eq!(rows.iter().map(|r| r[tr].as_str()).collect::<Vec<_>>(), ["1", "2", "1", "2"]);
+        let tr = headers
+            .iter()
+            .position(|h| h == "comment[technical replicate]")
+            .unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r[tr].as_str()).collect::<Vec<_>>(),
+            ["1", "2", "1", "2"]
+        );
         assert_eq!(rows[2][2], "colorectal cancer");
     }
 
     #[test]
     fn ontology_terms_accept_labels_and_their_plurals_only() {
         let mut terms = OntologyTerms::default();
-        for label in ["hepatocyte", "bone marrow-derived macrophage", "B cell", "body"] {
+        for label in [
+            "hepatocyte",
+            "bone marrow-derived macrophage",
+            "B cell",
+            "body",
+        ] {
             terms.insert("characteristics[cell type]", label);
         }
         let ct = "characteristics[cell type]";
@@ -1247,7 +1464,16 @@ mod tests {
         let legend = DesignLegend {
             columns,
             text: " primary hepatocytes (Hep) were isolated ".into(),
-            rules: vec![rule(&key, "exact", "Hep", "", 0, ct, "hepatocytes", "primary hepatocytes (Hep)")],
+            rules: vec![rule(
+                &key,
+                "exact",
+                "Hep",
+                "",
+                0,
+                ct,
+                "hepatocytes",
+                "primary hepatocytes (Hep)",
+            )],
             ..Default::default()
         };
         let facts = ProjectFacts::default();
@@ -1255,13 +1481,20 @@ mod tests {
         assert_eq!(values["a.raw"][ct], "hepatocyte");
         let (values, rejected) = resolve_legend(&legend, &l, &runs, &facts, None);
         assert!(values.is_empty());
-        assert!(rejected[0].contains("not an ontology label"), "{rejected:?}");
+        assert!(
+            rejected[0].contains("not an ontology label"),
+            "{rejected:?}"
+        );
     }
 
     #[test]
     fn literal_position_values_apply_to_their_own_part() {
         let col = "d.txt||Sample".to_string();
-        let l = labels(&[("a.raw", &col, "WT_BR1"), ("b.raw", &col, "WT_BR2"), ("c.raw", &col, "KO_BR1")]);
+        let l = labels(&[
+            ("a.raw", &col, "WT_BR1"),
+            ("b.raw", &col, "WT_BR2"),
+            ("c.raw", &col, "KO_BR1"),
+        ]);
         let runs: Vec<String> = ["a.raw", "b.raw", "c.raw"].map(String::from).to_vec();
         let columns: Vec<String> = label_columns(&labels_with_file_names(&l, &runs))
             .into_iter()

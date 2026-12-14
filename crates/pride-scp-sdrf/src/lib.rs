@@ -30,6 +30,7 @@ pub mod templates;
 pub use design_discovery::{
     discover_sdrf_designs, SdrfDesignDiscoveryOptions, SdrfDesignDiscoverySummary,
 };
+pub use design_legend::{run_design_legends, SdrfDesignLegendOptions};
 pub use parameter_evidence::{
     parse_parameters_file, parse_parameters_text, SearchParameterEvidenceClaim,
     SearchParameterEvidenceKind,
@@ -39,7 +40,6 @@ pub use sample_information::{
     ClaimProvenance, SampleGroupClaim, SampleGroupInformationParser, SampleInformationParser,
     SampleLabelClaim,
 };
-pub use design_legend::{run_design_legends, SdrfDesignLegendOptions};
 pub use scientific_agent::{
     run_scientific_sdrf_agent, SdrfScientificAgentOptions, SdrfScientificAgentSummary,
     SCIENTIFIC_AGENT_HARNESS_VERSION,
@@ -11832,22 +11832,22 @@ fn row_scoped_acquisition_from_evidence(
     // `parallel accumulation serial fragmentation` spells PASEF out.
     let pasef = |s: &str| s.contains("pasef") || s.contains("parallel accumulation");
     let dia_pasef = sentences.iter().any(|s| {
-        s.contains("dia-pasef")
-            || s.contains("diapasef")
-            || (s.contains("independent") && pasef(s))
+        s.contains("dia-pasef") || s.contains("diapasef") || (s.contains("independent") && pasef(s))
     });
     let dda_pasef = sentences.iter().any(|s| {
         s.contains("dda-pasef")
             || s.contains("ddapasef")
             || (s.contains("dependent") && pasef(s) && !s.contains("independent"))
     });
-    let dda_without_pasef = sentences.iter().any(|s| {
-        (s.contains("data-dependent") || s.contains("data dependent")) && !pasef(s)
-    });
+    let dda_without_pasef = sentences
+        .iter()
+        .any(|s| (s.contains("data-dependent") || s.contains("data dependent")) && !pasef(s));
     let dia_without_pasef = sentences.iter().any(|s| {
         (s.contains("independent")
             || s.contains("swath")
-            || Regex::new(r"\bdia\b").expect("static DIA word regex").is_match(s))
+            || Regex::new(r"\bdia\b")
+                .expect("static DIA word regex")
+                .is_match(s))
             && !pasef(s)
     });
     let bruker_file = file.ends_with(".d") || file.ends_with(".d.zip") || file.ends_with(".tdf");
@@ -18732,11 +18732,19 @@ mod tests {
             source_label: label.into(),
             text: text.into(),
         };
-        let shotgun = item("E0001", "project:experimentTypes[0].name", "Shotgun proteomics");
+        let shotgun = item(
+            "E0001",
+            "project:experimentTypes[0].name",
+            "Shotgun proteomics",
+        );
         let design = StudyDesignScaffold::default();
         let plain = vec![
             shotgun.clone(),
-            item("E0002", "project:sampleProcessingProtocol", "Proteins were digested with trypsin."),
+            item(
+                "E0002",
+                "project:sampleProcessingProtocol",
+                "Proteins were digested with trypsin.",
+            ),
         ];
         assert_eq!(
             infer_deterministic_metadata_scaffold(&plain, &design)
@@ -23240,7 +23248,12 @@ mod v18_generalization_tests {
         .collect();
         let mut evidence = evidence_with(scaffold);
         evidence.evidence = vec![
-            item("E1", "pride_project", "project:organismParts[0].name", "Kidney"),
+            item(
+                "E1",
+                "pride_project",
+                "project:organismParts[0].name",
+                "Kidney",
+            ),
             item(
                 "E2",
                 "pride_project",
