@@ -80,6 +80,10 @@ pub(crate) struct DesignLegend {
     pub rules: Vec<LegendRule>,
     #[serde(default)]
     pub error: String,
+    /// The model output was cut off (context full); `rules` holds the
+    /// complete rules before the cut.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 pub(crate) const LEGEND_COLUMNS: &[&str] = &[
@@ -498,6 +502,7 @@ pub(crate) async fn call_design_legend(
 ) -> Option<DesignLegend> {
     let (mut legend, prompt) = legend_request(accession, ctx, evidence, runs)?;
     legend.model = model.to_string();
+    let mut truncated = false;
     let result: anyhow::Result<Vec<LegendRule>> = async {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(timeout_seconds))
@@ -518,17 +523,46 @@ pub(crate) async fn call_design_legend(
             .json()
             .await?;
         let raw = body.get("response").and_then(Value::as_str).unwrap_or("");
-        let parsed: Value = serde_json::from_str(raw)?;
+        let parsed: Value = match serde_json::from_str(raw) {
+            Ok(v) => v,
+            Err(err) if err.is_eof() => {
+                let salvaged = complete_rules_prefix(raw).ok_or(err)?;
+                truncated = true;
+                salvaged
+            }
+            Err(err) => return Err(err.into()),
+        };
         Ok(serde_json::from_value(
             parsed.get("rules").cloned().unwrap_or(Value::Null),
         )?)
     }
     .await;
     match result {
-        Ok(rules) => legend.rules = rules,
+        Ok(rules) => {
+            if truncated {
+                log::warn!(
+                    "{accession}: design legend output cut off; {} complete rules kept",
+                    rules.len()
+                );
+            }
+            legend.rules = rules;
+            legend.truncated = truncated;
+        }
         Err(err) => legend.error = format!("{err:#}"),
     }
     Some(legend)
+}
+
+/// The longest prefix of a cut-off `{"rules": [...` response that ends
+/// after a complete rule, closed. PXD019639 and PXD028371 filled the
+/// context (2700+ output lines); the rules before the cut are still gated
+/// one by one.
+fn complete_rules_prefix(raw: &str) -> Option<Value> {
+    raw.rmatch_indices('}').take(200).find_map(|(i, _)| {
+        let v: Value = serde_json::from_str(&format!("{}]}}", &raw[..=i])).ok()?;
+        v.get("rules")?.as_array()?;
+        Some(v)
+    })
 }
 
 /// Options of `pride-scp sdrf-design-legend` (the legend step on its own,
@@ -1133,6 +1167,7 @@ pub(crate) fn resolve_legend(
         .collect();
     let text_verbatim = collapse_whitespace(&legend.text);
     let mut proposals: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    let mut proposed: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for rule in &legend.rules {
         let column = rule.sdrf_column.trim();
         if !LEGEND_COLUMNS.contains(&column) {
@@ -1178,6 +1213,25 @@ pub(crate) fn resolve_legend(
                 "token" => values
                     .iter()
                     .filter(|(v, _)| contains_token(v, &rule.token))
+                    // A more specific rule for the same label column claims
+                    // the label: an exact rule for it, or a longer token
+                    // that contains this one (`Non infected` over
+                    // `Infected`, PXD057585).
+                    .filter(|(v, _)| {
+                        !legend.rules.iter().any(|other| {
+                            other.sdrf_column.trim() == column
+                                && other.column_key.trim() == rule.column_key.trim()
+                                && match other.match_kind.as_str() {
+                                    "exact" => other.label.trim() == v.as_str(),
+                                    "token" => {
+                                        normalize(&other.token) != normalize(&rule.token)
+                                            && contains_token(&other.token, &rule.token)
+                                            && contains_token(v, &other.token)
+                                    }
+                                    _ => false,
+                                }
+                        })
+                    })
                     .map(|(v, f)| (v.clone(), f.clone()))
                     .collect(),
                 "position" => values.iter().map(|(v, f)| (v.clone(), f.clone())).collect(),
@@ -1190,6 +1244,23 @@ pub(crate) fn resolve_legend(
                 rule.label, rule.token
             ));
             continue;
+        }
+        // Every value a rule proposes for a run, before the gates: when two
+        // rules give one run different values and a gate drops one, the
+        // other is still contested (PXD032369 token `WT` for MCF7-wt also
+        // matches `SUM.wt`, whose own rule fails the cell line dictionary).
+        // Number columns are left out: their gate keeps a number only for
+        // labels that carry it, so a token rule `AMT -> 1` over `AMT-1`
+        // ... `AMT-12` (PXD017108) is not a conflict.
+        if rule.match_kind != "position" && !NUMBER_COLUMNS.contains(&column) {
+            for (_, files) in &targets {
+                for file in files {
+                    proposed
+                        .entry((file.clone(), column.to_string()))
+                        .or_default()
+                        .insert(normalize(&rule.value));
+                }
+            }
         }
         let quote_ok = || !verbatim.is_empty() && text_verbatim.contains(&verbatim);
         // Replicate, fraction and individual numbers: the quote must be
@@ -1411,6 +1482,15 @@ pub(crate) fn resolve_legend(
     let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for ((file, column), values) in proposals {
         if over_count.contains(&column) {
+            continue;
+        }
+        if proposed
+            .get(&(file.clone(), column.clone()))
+            .is_some_and(|raw| raw.len() > 1)
+        {
+            rejected.push(format!(
+                "{column}: {file} is matched by rules with different values; no value"
+            ));
             continue;
         }
         if values.len() == 1 {
@@ -1985,6 +2065,91 @@ mod tests {
         assert_eq!(values["a.raw"]["characteristics[age]"], "57Y");
         assert!(!values.contains_key("b.raw"), "{values:?}");
         assert_eq!(rejected.len(), 2, "{rejected:?}");
+    }
+
+    #[test]
+    fn runs_matched_by_rules_with_different_values_get_none() {
+        let col = "d.txt||Sample".to_string();
+        let l = labels(&[("a.raw", &col, "MCF.WT_1"), ("b.raw", &col, "SUM.wt_1")]);
+        let runs: Vec<String> = ["a.raw", "b.raw"].map(String::from).to_vec();
+        let columns: Vec<String> = label_columns(&labels_with_file_names(&l, &runs))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        let key = format!("C{}", columns.iter().position(|c| *c == col).unwrap() + 1);
+        let cl = "characteristics[cell line]";
+        let legend = DesignLegend {
+            columns,
+            text: " MCF-7 and SUM44PE-wt cells were cultured ".into(),
+            rules: vec![
+                rule(
+                    &key,
+                    "token",
+                    "",
+                    "WT",
+                    0,
+                    cl,
+                    "MCF-7",
+                    "MCF-7 and SUM44PE-wt cells",
+                ),
+                // Fails the dictionary, but still contests b.raw.
+                rule(
+                    &key,
+                    "token",
+                    "",
+                    "SUM",
+                    0,
+                    cl,
+                    "SUM44PE-wt",
+                    "MCF-7 and SUM44PE-wt cells",
+                ),
+            ],
+            ..Default::default()
+        };
+        let (values, rejected) = resolve_legend(&legend, &l, &runs, &ProjectFacts::default(), None);
+        assert_eq!(values["a.raw"][cl], "MCF-7");
+        assert!(!values.contains_key("b.raw"), "{values:?}");
+        assert!(
+            rejected.iter().any(|r| r.contains("different values")),
+            "{rejected:?}"
+        );
+    }
+
+    #[test]
+    fn cut_off_output_keeps_complete_rules() {
+        let raw = "{\"rules\": [\n {\"value\": \"a}\", \"quote\": \"x\"},\n {\"value\": \"b\"},\n {\"value\": \"c";
+        let v = complete_rules_prefix(raw).unwrap();
+        assert_eq!(v["rules"].as_array().unwrap().len(), 2);
+        assert!(complete_rules_prefix("{\"rules\": [{\"value\": \"c").is_none());
+    }
+
+    #[test]
+    fn longer_tokens_claim_their_labels() {
+        let col = "d.txt||Sample".to_string();
+        let l = labels(&[
+            ("a.raw", &col, "Infected 1"),
+            ("b.raw", &col, "Non infected 1"),
+        ]);
+        let runs: Vec<String> = ["a.raw", "b.raw"].map(String::from).to_vec();
+        let columns: Vec<String> = label_columns(&labels_with_file_names(&l, &runs))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        let key = format!("C{}", columns.iter().position(|c| *c == col).unwrap() + 1);
+        let t = "characteristics[treatment]";
+        let q = "infected and non infected mice";
+        let legend = DesignLegend {
+            columns,
+            text: format!(" {q} "),
+            rules: vec![
+                rule(&key, "token", "", "Infected", 0, t, "infected", q),
+                rule(&key, "token", "", "Non infected", 0, t, "non infected", q),
+            ],
+            ..Default::default()
+        };
+        let (values, rejected) = resolve_legend(&legend, &l, &runs, &ProjectFacts::default(), None);
+        assert_eq!(values["a.raw"][t], "infected", "{rejected:?}");
+        assert_eq!(values["b.raw"][t], "non infected", "{rejected:?}");
     }
 
     #[test]

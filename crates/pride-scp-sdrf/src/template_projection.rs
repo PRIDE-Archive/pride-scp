@@ -500,9 +500,19 @@ fn tolerance(text: &str, keyword: &str) -> Option<(String, String)> {
         r"(?i)(?:{keyword})[^.;]{{0,60}}?(\d+(?:\.\d+)?)\s*(ppm|mda|da|th)\b"
     ))
     .ok()?;
+    // "50-ppm precursor ion tolerance and 0.02 Da product ion tolerance"
+    // (PXD031982): the value comes first and the keyword names the
+    // tolerance. On the curated SDRFs this changes 342 (even) / 315 (odd)
+    // projects: correct values 22 -> 226 / 23 -> 206, wrong 55 -> 39 /
+    // 36 -> 50 (the new wrong ones are mostly text the curator overrode,
+    // "7 and 4.5 ppm MS/MS tolerances for first and main search").
+    let before = Regex::new(&format!(
+        r"(?i)(\d+(?:\.\d+)?)[\s-]*(ppm|mda|da|th)\s+(?:{keyword})(?:\s+ions?)?\s+(?:mass\s+)?(?:tolerance|accuracy)"
+    ))
+    .ok()?;
     let mut values = BTreeSet::new();
     let mut snippet = String::new();
-    for c in direct.captures_iter(text) {
+    for c in direct.captures_iter(text).chain(before.captures_iter(text)) {
         if setting.is_match(&c[0]) {
             continue;
         }
@@ -3054,7 +3064,11 @@ mod tests {
     fn isolation_windows_are_not_tolerances() {
         // PXD031982: the only "ms2 ... Da" value is the isolation window.
         let text = "MS2 scans were performed in the Orbitrap with HCD fragmentation (isolation window 0.5 Da; 50,000 resolution). Searches were performed using a 50-ppm precursor ion tolerance and 0.02 Da product ion tolerance.";
-        assert!(tolerance(text, "fragment|ms/ms|ms2|product ion").is_none());
+        assert_eq!(
+            tolerance(text, "fragment|ms/ms|ms2|product ion").unwrap().0,
+            "0.02 Da"
+        );
+        assert_eq!(tolerance(text, "precursor").unwrap().0, "50 ppm");
         let text = "MS/MS tolerance was set to 0.02 Da.";
         assert_eq!(
             tolerance(text, "fragment|ms/ms|ms2|product ion").unwrap().0,
