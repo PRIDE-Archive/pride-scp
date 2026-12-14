@@ -1747,7 +1747,7 @@ fn generic_run_label(facts: &ProjectFacts, files: &[String]) -> Option<(&'static
 /// (`isotope labelled DSS`, `BS3-d4`) do not label the samples. In file names,
 /// an isotope symbol alone (`13C_G1`) is a sample name more often than a
 /// label.
-fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
+pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     const ISOTOPES: &str = r"\b18o\b|\b15n\b|\b13c\b";
     // `dimethyl` starts a word: `carbamidimethylation` (a fixed
     // modification typo) and `polydimethylcyclosiloxane` (a lock mass) name

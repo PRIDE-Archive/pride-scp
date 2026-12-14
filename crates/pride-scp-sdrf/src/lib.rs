@@ -3637,6 +3637,35 @@ fn study_voice_label_free_dia_refs(evidence: &[EvidenceItem]) -> Vec<String> {
     refs.into_iter().take(8).collect()
 }
 
+/// The project record (title, description, protocols, quantification
+/// methods) names a labelling reagent.
+fn project_record_names_label_reagent(evidence: &[EvidenceItem]) -> bool {
+    let mut facts = template_projection::ProjectFacts::default();
+    for item in evidence.iter().filter(|i| i.source_kind == "pride_project") {
+        let path = item
+            .source_label
+            .split_once(':')
+            .map_or(item.source_label.as_str(), |(_, p)| p);
+        let field = if path.starts_with("title") {
+            &mut facts.title
+        } else if path.starts_with("projectDescription") {
+            &mut facts.description
+        } else if path.starts_with("sampleProcessingProtocol") {
+            &mut facts.sample_protocol
+        } else if path.starts_with("dataProcessingProtocol") {
+            &mut facts.data_protocol
+        } else {
+            if path.starts_with("quantificationMethods") && path.ends_with(".name") {
+                facts.quantification_methods.push(item.text.clone());
+            }
+            continue;
+        };
+        field.push(' ');
+        field.push_str(&item.text);
+    }
+    !template_projection::no_label_reagent(&facts, &[])
+}
+
 fn refs_for_predicate<F>(evidence: &[EvidenceItem], field: &str, predicate: F) -> Vec<String>
 where
     F: Fn(&str) -> bool,
@@ -5593,7 +5622,16 @@ fn infer_deterministic_metadata_scaffold(
     } else {
         label_free_refs
     };
-    if !label_refs.is_empty() && design.relation_mode_hint != "multiplexed_cells_per_data_file" {
+    // A label free scaffold needs a project record without labelling reagent
+    // words (`template_projection::no_label_reagent`). Without that veto,
+    // `shotgun proteomics` (a PRIDE experiment type) marks curated label
+    // free rows in 0.509 (even) of the curated rows, and `label-free` (often
+    // in a reference list or a comparison) in 0.879/0.887. With the veto:
+    // 0.966/0.936 and 0.980/0.988.
+    if !label_refs.is_empty()
+        && design.relation_mode_hint != "multiplexed_cells_per_data_file"
+        && !project_record_names_label_reagent(evidence)
+    {
         metadata_scaffold_insert(
             &mut out,
             "label",
@@ -18603,6 +18641,41 @@ mod tests {
                 .map(String::as_str),
             Some("manual picking")
         );
+    }
+
+    #[test]
+    fn label_free_scaffold_needs_a_record_without_label_reagents() {
+        let item = |id: &str, label: &str, text: &str| EvidenceItem {
+            id: id.into(),
+            source_kind: "pride_project".into(),
+            source_label: label.into(),
+            text: text.into(),
+        };
+        let shotgun = item("E0001", "project:experimentTypes[0].name", "Shotgun proteomics");
+        let design = StudyDesignScaffold::default();
+        let plain = vec![
+            shotgun.clone(),
+            item("E0002", "project:sampleProcessingProtocol", "Proteins were digested with trypsin."),
+        ];
+        assert_eq!(
+            infer_deterministic_metadata_scaffold(&plain, &design)
+                .values
+                .get("label")
+                .map(String::as_str),
+            Some("NT=label free sample;AC=MS:1002038")
+        );
+        let labelled = vec![
+            shotgun,
+            item(
+                "E0002",
+                "project:sampleProcessingProtocol",
+                "Each tube was labeled with tandem mass tag isobaric mass tagging reagents.",
+            ),
+        ];
+        assert!(infer_deterministic_metadata_scaffold(&labelled, &design)
+            .values
+            .get("label")
+            .is_none());
     }
 
     #[test]
