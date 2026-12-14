@@ -359,6 +359,38 @@ class DepositorRowMetadataTest(unittest.TestCase):
         # One sex for every file is the project value: not exported.
         self.assertNotIn(("QE1_MS-451_S1.raw", "sex"), got)
 
+    def test_wide_result_table_maps_unique_abbreviated_run_tokens(self):
+        header = ["Gene names", "[1] CONT1.PG.Quantity", "[2] CP1.PG.Quantity"]
+        rows = [["GAPDH", "1", "1"] for _ in range(60)]
+        known = {
+            "sample_cont1.raw": "sample_CONT1.raw",
+            "sample_cont2.raw": "sample_CONT2.raw",
+            "sample_cp1.raw": "sample_CP1.raw",
+        }
+        per_file, _ = ROWS.result_table_species(
+            [header, *rows], known, ROWS.stem_index(known), ["Homo sapiens", "Mus musculus"]
+        )
+        self.assertEqual(set(per_file), {"sample_CONT1.raw", "sample_CP1.raw"})
+
+    def test_wide_result_table_rejects_ambiguous_abbreviated_token(self):
+        header = ["Gene names", "[1] CONT1.PG.Quantity"]
+        rows = [["GAPDH", "1"] for _ in range(60)]
+        known = {"a_cont1.raw": "a_CONT1.raw", "b_cont1.raw": "b_CONT1.raw"}
+        per_file, _ = ROWS.result_table_species(
+            [header, *rows], known, ROWS.stem_index(known), ["Homo sapiens", "Mus musculus"]
+        )
+        self.assertEqual(per_file, {})
+
+    def test_wide_result_table_uses_unique_experiment_label_evidence(self):
+        header = ["Gene names", "[1] CONTROL_A.PG.Quantity"]
+        rows = [["GAPDH", "1"] for _ in range(60)]
+        known = {"run_a.raw": "run_A.raw"}
+        per_file, _ = ROWS.result_table_species(
+            [header, *rows], known, ROWS.stem_index(known), ["Homo sapiens", "Mus musculus"],
+            {"control_a": ["run_A.raw"]},
+        )
+        self.assertEqual(per_file["run_A.raw"][0], "Homo sapiens")
+
     def test_structured_project_tables_preserve_compound_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "design.tsv"

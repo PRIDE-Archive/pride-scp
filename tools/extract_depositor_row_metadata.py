@@ -293,15 +293,8 @@ def result_table_species(
         for i, c in enumerate(header):
             match = RUN_IN_HEADER.search(c)
             data_file = resolve(match.group(1), known, stems) if match else None
-            if not data_file and experiment_files:
-                labels = {
-                    file_name
-                    for label, files in experiment_files.items()
-                    if re.search(rf"(?i)(?<![a-z0-9]){re.escape(label)}(?![a-z0-9])", c)
-                    for file_name in files
-                }
-                if len(labels) == 1:
-                    data_file = next(iter(labels))
+            if not data_file:
+                data_file = resolve_run_label(c, known, stems, experiment_files)
             if data_file and i != gene_col:
                 runs[i] = data_file
         symbols: dict[str, list[str]] = {}
@@ -552,6 +545,40 @@ def resolve(name: str, known: dict[str, str], stems: dict[str, str]) -> str | No
     lower = name.strip().rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
     stem = ACQUISITION.sub("", lower)
     return known.get(lower) or stems.get(stem) or stems.get(LOOSE_PREFIX + loose_key(stem))
+
+
+def resolve_run_label(
+    header: str,
+    known: dict[str, str],
+    stems: dict[str, str],
+    experiment_files: dict[str, list[str]] | None = None,
+) -> str | None:
+    """Resolve a wide-result run label only when the evidence names one file.
+
+    Search tools sometimes put ``[3] CONT1`` or ``[3] CP1`` in a quantity
+    header instead of the raw filename.  A label is useful evidence when it
+    is an explicitly observed experiment label, or when it is a complete
+    token in exactly one inventory filename.  All candidates are collected
+    before accepting one, so repeated labels and ambiguous filename tokens
+    fail closed rather than assigning a result column to an arbitrary run.
+    """
+    candidates: set[str] = set()
+    for label, files in (experiment_files or {}).items():
+        if re.search(rf"(?i)(?<![a-z0-9]){re.escape(label)}(?![a-z0-9])", header):
+            candidates.update(files)
+
+    # Use the complete inventory, not a project- or accession-specific list.
+    # Punctuation is a delimiter here, while embedded substrings are not.
+    for data_file in known.values():
+        basename = Path(data_file).name
+        stem = ACQUISITION.sub("", basename)
+        for token in re.findall(r"[A-Za-z0-9]+", stem):
+            if len(token) < 3:
+                continue
+            if re.search(rf"(?i)(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", header):
+                candidates.add(data_file)
+
+    return next(iter(candidates)) if len(candidates) == 1 else None
 
 
 def add_value(
