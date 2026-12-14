@@ -7077,13 +7077,22 @@ fn registered_source_gap_guidance(evidence: &DatasetEvidence, action: &str) -> S
 const MATERIALIZE_DEPOSITOR_SOURCES_ACTION: &str = "MATERIALIZE_DEPOSITOR_SOURCES";
 const MATERIALIZE_SEARCH_SOURCES_ACTION: &str = "MATERIALIZE_SEARCH_SOURCES";
 
-fn materialization_roots(evidence: &DatasetEvidence) -> Result<(PathBuf, PathBuf)> {
+/// Snapshot and annotations roots for the fetchers. The configured
+/// annotations directory wins; the derivation from registered source paths
+/// is for callers without one (tests).
+fn materialization_roots(
+    evidence: &DatasetEvidence,
+    configured_annotations: Option<&Path>,
+) -> Result<(PathBuf, PathBuf)> {
     let project_path = PathBuf::from(&evidence.project_json_path);
     let snapshot = project_path
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| anyhow!("cannot derive snapshot root from project metadata path"))?
         .to_path_buf();
+    if let Some(dir) = configured_annotations {
+        return Ok((snapshot, dir.to_path_buf()));
+    }
     let annotations = evidence
         .annotation_sources
         .iter()
@@ -7105,8 +7114,12 @@ fn materialization_roots(evidence: &DatasetEvidence) -> Result<(PathBuf, PathBuf
     Ok((snapshot, annotations))
 }
 
-fn materialize_registered_sources(evidence: &mut DatasetEvidence, action: &str) -> Result<String> {
-    let (snapshot, annotations) = materialization_roots(evidence)?;
+fn materialize_registered_sources(
+    evidence: &mut DatasetEvidence,
+    action: &str,
+    configured_annotations: Option<&Path>,
+) -> Result<String> {
+    let (snapshot, annotations) = materialization_roots(evidence, configured_annotations)?;
     let script_name = match action {
         MATERIALIZE_DEPOSITOR_SOURCES_ACTION => "fetch_depositor_sources.py",
         MATERIALIZE_SEARCH_SOURCES_ACTION => "fetch_search_parameters.py",
@@ -7172,23 +7185,19 @@ fn materialize_registered_sources(evidence: &mut DatasetEvidence, action: &str) 
                 evidence.accession
             )
         })?;
-    if fetch_result.get("error").is_some()
-        || (fetch_result
-            .get("tables")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0)
-            == 0
-            && fetch_result
-                .get("row_values")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0)
-                == 0
-            && fetch_result
-                .get("run_labels")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0)
-                == 0)
-    {
+    // Counts that each fetcher reports for what it wrote: depositor tables,
+    // row values and run labels; search organism, fraction and enzyme values.
+    let produced: u64 = [
+        "tables",
+        "row_values",
+        "run_labels",
+        "fraction_values",
+        "cleavage_values",
+    ]
+    .iter()
+    .filter_map(|key| fetch_result.get(*key).and_then(|v| v.as_u64()))
+    .sum();
+    if fetch_result.get("error").is_some() || produced == 0 {
         bail!(
             "{} returned no usable materialization for accession {}",
             script.display(),
@@ -7533,6 +7542,7 @@ fn execute_evidence_actions(
     actions: &[EvidenceActionRequest],
     round: usize,
     attempted: &mut BTreeSet<String>,
+    annotations_dir: Option<&Path>,
 ) -> Vec<EvidenceActionResult> {
     let mut out = Vec::new();
     for request in actions.iter().take(6) {
@@ -7640,7 +7650,7 @@ fn execute_evidence_actions(
                 effective_action.as_str(),
                 MATERIALIZE_DEPOSITOR_SOURCES_ACTION | MATERIALIZE_SEARCH_SOURCES_ACTION
             ) {
-                match materialize_registered_sources(evidence, &effective_action) {
+                match materialize_registered_sources(evidence, &effective_action, annotations_dir) {
                     Ok(note) => {
                         let retrieval_action = "SEARCH_STRUCTURED_DESIGN";
                         let refs =
@@ -21391,6 +21401,29 @@ mod tests {
     }
 
     #[test]
+    fn materialization_uses_the_configured_annotations_dir() {
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: "/data/snap/projects/PXD000001.json".into(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            // No registered source to derive a root from.
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        let (snapshot, annotations) =
+            materialization_roots(&evidence, Some(Path::new("/work/annotations_v4"))).unwrap();
+        assert_eq!(snapshot, PathBuf::from("/data/snap"));
+        assert_eq!(annotations, PathBuf::from("/work/annotations_v4"));
+    }
+
+    #[test]
     fn exact_raw_action_does_not_invent_filename_linkage() {
         let mut evidence = DatasetEvidence {
             accession: "PXD000001".into(),
@@ -21427,7 +21460,7 @@ mod tests {
             }],
         }];
         let mut attempted = BTreeSet::new();
-        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].outcome, "no_match");
         assert!(results[0].matched_evidence_refs.is_empty());
@@ -21465,7 +21498,7 @@ mod tests {
             }],
         }];
         let mut attempted = BTreeSet::new();
-        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
         assert_eq!(results[0].outcome, "invalid_query");
     }
 
@@ -21502,7 +21535,7 @@ mod tests {
             }],
         }];
         let mut attempted = BTreeSet::new();
-        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
         assert_eq!(results[0].outcome, "matched");
         assert_eq!(results[0].matched_evidence_refs, vec!["E0001"]);
     }
@@ -21544,7 +21577,7 @@ mod tests {
             }],
         }];
         let mut attempted = BTreeSet::new();
-        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
         assert_eq!(results[0].outcome, "matched");
         assert_eq!(results[0].matched_evidence_refs.len(), 1);
         assert!(evidence.evidence.iter().any(|item| {
@@ -21605,7 +21638,7 @@ mod tests {
             },
         ];
         let mut attempted = BTreeSet::new();
-        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].outcome, "matched");
         assert_eq!(results[0].matched_evidence_refs, vec!["E0001"]);
@@ -21646,7 +21679,7 @@ mod tests {
             }],
         }];
         let mut attempted = BTreeSet::new();
-        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
         assert_eq!(results[0].outcome, "no_match");
         assert!(results[0].summary.contains("registered candidates"));
         assert!(results[0].summary.contains("fetch_depositor_sources.py"));
@@ -21685,8 +21718,8 @@ mod tests {
             }],
         }];
         let mut attempted = BTreeSet::new();
-        let first = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
-        let second = execute_evidence_actions(&mut evidence, &actions, 2, &mut attempted);
+        let first = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
+        let second = execute_evidence_actions(&mut evidence, &actions, 2, &mut attempted, None);
         assert_eq!(first[0].outcome, "no_match");
         assert_eq!(second[0].outcome, "duplicate_skipped");
     }
@@ -21723,7 +21756,7 @@ mod tests {
             }],
         }];
         let mut attempted = BTreeSet::new();
-        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
         assert_eq!(results[0].outcome, "tool_unavailable");
         assert!(results[0].matched_evidence_refs.is_empty());
         assert!(evidence.evidence.is_empty());
@@ -21897,7 +21930,7 @@ mod tests {
             }],
         }];
         let mut attempted = BTreeSet::new();
-        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].action, "SEARCH_EXACT_RAW_NAME");
         assert_eq!(

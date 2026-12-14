@@ -6957,6 +6957,7 @@ fn execute_scientific_agent_actions(
     actions: &[AgentEvidenceAction],
     turn: usize,
     attempted: &mut BTreeSet<String>,
+    annotations_dir: Option<&Path>,
 ) -> Vec<EvidenceActionResult> {
     let mut out = Vec::new();
     for action in actions {
@@ -6988,6 +6989,7 @@ fn execute_scientific_agent_actions(
             &[request],
             turn,
             attempted,
+            annotations_dir,
         ));
     }
     out
@@ -12352,6 +12354,7 @@ async fn run_one_scientific_agent(
                         &[read_action],
                         turn,
                         &mut attempted,
+                        Some(&opts.annotations_dir),
                     );
                     let executed_actions = evidence_action_count(&round_results);
                     trace.tool_actions_completed += executed_actions;
@@ -12468,6 +12471,7 @@ async fn run_one_scientific_agent(
                         &executable,
                         turn,
                         &mut attempted,
+                        Some(&opts.annotations_dir),
                     );
                     let executed_actions = evidence_action_count(&round_results);
                     let produced_new_evidence = round_results.iter().any(|result| {
