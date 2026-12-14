@@ -32,6 +32,7 @@ import re
 import struct
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -71,6 +72,8 @@ def fetch_http(url: str, start: int, length: int, timeout: float, retries: int) 
                 return data
         except Exception as exc:  # transient network failure
             err = exc
+            if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:
+                break
             if attempt + 1 < retries:
                 # PRIDE FTP answers 503 for minutes under load: back off longer.
                 time.sleep(min(5 * 2 ** attempt, 60))

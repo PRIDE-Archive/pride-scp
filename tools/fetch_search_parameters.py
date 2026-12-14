@@ -324,11 +324,11 @@ def enzyme_value(names: list[str], mode: str) -> str | None:
         return None
     terms = []
     for name in names:
-        normalized = re.sub(r"[_-]+", " ", name.strip().lower())
-        if normalized in {"no enzyme", "nonspecific", "non specific", "unspecific"}:
+        raw = name.strip().lower()
+        if raw in {"no enzyme", "no-enzyme", "no_enzyme", "nonspecific", "non-specific", "non_specific", "unspecific"}:
             term = UNSPECIFIC
         else:
-            term = MQ_ENZYMES.get(normalized)
+            term = MQ_ENZYMES.get(raw)
         if term is None:
             return None
         if term not in terms:
@@ -522,7 +522,8 @@ def parse_mzid(text: str) -> tuple[str | None, list[str]]:
                 term = MQ_ENZYMES[users[0].strip().lower()]
         if term not in terms:
             terms.append(term)
-    if re.search(r"<(?:\w+:)?NoEnzyme\b", protocol) or re.search(r'accession="MS:1001091"', protocol) or re.search(r'(?i)name="(?:no[ _-]?enzyme|nonspecific|non[ _-]?specific|unspecific)"', protocol):
+    no_enzyme = re.compile(r'(?is)<(?:\w+:)?EnzymeName\b.*?</(?:\w+:)?EnzymeName>')
+    if any(re.search(r'(?i)name="(?:no[ _-]?enzyme|nonspecific|non[ _-]?specific|unspecific)"', block.group(0)) for block in no_enzyme.finditer(protocol)):
         terms = [UNSPECIFIC]
     spectra = [
         DATA_EXT.sub("", re.split(r"[\\/]", loc)[-1]).lower()
@@ -560,7 +561,10 @@ def parse_pepxml(text: str) -> dict[str, str | None]:
         )
         enzyme = enzyme_value([name.group(1)], "") if name else None
         stem = DATA_EXT.sub("", re.split(r"[\\/]", base.group(1))[-1]).lower()
-        out[stem] = enzyme
+        if stem in out and out[stem] != enzyme:
+            out[stem] = None
+        else:
+            out[stem] = enzyme
     return out
 
 
@@ -1038,7 +1042,9 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 max_members = getattr(args, "max_members", 100)
                 groups = [m for m in members if PROTEIN_GROUPS.search(m[0])][:10]
                 members = [m for m in members if not PROTEIN_GROUPS.search(m[0])]
+                truncated_search_members = False
                 if len(members) > max_members:
+                    truncated_search_members = True
                     manifest.append({"url": url, "member": "", "file": "", "status": f"truncated:{len(members)}>{max_members}"})
                     members = members[:max_members]
                 members += groups
@@ -1103,12 +1109,14 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
     organisms = declared_organisms(project_path or files_path.parent / "projects" / f"{accession}.json")
     manifest_urls = {}
     manifest_members = {}
+    truncated_search_members = False
     manifest_path = acc_dir / "sources" / "search_manifest.tsv"
     if manifest_path.exists():
         with manifest_path.open(newline="", encoding="utf-8") as handle:
             manifest_rows = list(csv.DictReader(handle, delimiter="\t"))
         manifest_urls = {r.get("file", ""): r.get("url", "") for r in manifest_rows}
         manifest_members = {r.get("file", ""): r.get("member", "") or "" for r in manifest_rows}
+        truncated_search_members = any(r.get("status", "").startswith("truncated:") for r in manifest_rows)
 
     def add_enzymes(kind: int, per_file: dict[str, str | None], source: str) -> None:
         all_enzymes.update(per_file.values())
@@ -1297,11 +1305,16 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
                 counts = by_family.setdefault(family(data_file), {})
                 value = next(iter(found))
                 counts[value] = counts.get(value, 0) + 1
+        conflicted_families = {
+            family(data_file)
+            for data_file, found in organism_by_file.items()
+            if len(found) > 1
+        }
         if len({v for counts in by_family.values() for v in counts}) > 1:
             for names in by_stem.values():
                 for data_file in names:
                     counts = by_family.get(family(data_file), {})
-                    if data_file in organism_by_file or len(counts) != 1:
+                    if data_file in organism_by_file or family(data_file) in conflicted_families or len(counts) != 1:
                         continue
                     value, support = next(iter(counts.items()))
                     if support >= 10:
@@ -1353,7 +1366,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
     # value for the project 0.97/1.0.
     enzymes = {**enzymes_by_kind[3], **enzymes_by_kind[2], **enzymes_by_kind[1], **enzymes_by_kind[0]}
     named_enzymes = {value for value in all_enzymes if value}
-    if len(named_enzymes) == 1:
+    if len(named_enzymes) == 1 and not truncated_search_members:
         only = next(iter(named_enzymes))
         for names in by_stem.values():
             for data_file in names:

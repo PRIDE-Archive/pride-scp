@@ -27,6 +27,7 @@ def load(name: str):
 
 
 ARCHIVE = load("list_archive_members")
+RAR = load("list_rar_7z_members")
 ROWS = load("extract_depositor_row_metadata")
 RAW_HEADER = load("raw_header_instruments")
 SEARCH = load("fetch_search_parameters")
@@ -145,7 +146,16 @@ class ArchiveMemberListingTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{server.server_port}/a.zip"
 
-    def test_pride_urls_are_rewritten_to_plain_http(self):
+    def test_explicit_peak_archive_is_retained(self):
+        path = Path(tempfile.mkstemp()[1])
+        self.addCleanup(path.unlink)
+        path.write_text(json.dumps([
+            {"fileName": "peaks.rar", "fileCategory": {"value": "PEAK"}, "publicFileLocations": [{"value": "ftp://ftp.pride.ebi.ac.uk/x/peaks.rar"}]},
+            {"fileName": "run.raw", "fileCategory": {"value": "RAW"}},
+        ]))
+        self.assertEqual(RAR.archive_records(path), [])
+        self.assertEqual(len(RAR.archive_records(path, {"peaks.rar"})), 1)
+
         self.assertEqual(
             ARCHIVE.http_url("https://ftp.pride.ebi.ac.uk/pride/data/x.zip"),
             "http://ftp.pride.ebi.ac.uk/pride/data/x.zip",
@@ -193,6 +203,13 @@ class ArchiveMemberListingTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         with self.assertRaisesRegex(RuntimeError, "server did not honor range"):
             ARCHIVE.fetch_http(f"http://127.0.0.1:{server.server_port}/x", 0, 1, timeout=1, retries=1)
+
+    def test_http_404_does_not_backoff_or_retry(self):
+        error = ARCHIVE.urllib.error.HTTPError("http://example/x", 404, "missing", {}, None)
+        with patch.object(ARCHIVE.urllib.request, "urlopen", side_effect=error), patch.object(ARCHIVE.time, "sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "range read failed"):
+                ARCHIVE.fetch_http("http://example/x", 0, 1, timeout=1, retries=3)
+        sleep.assert_not_called()
 
     def test_declared_size_avoids_unbounded_head_request(self):
         self.assertEqual(ARCHIVE.remote_size("http://127.0.0.1:1/x", 123, timeout=1), 123)
@@ -653,6 +670,34 @@ class DepositorRowMetadataTest(unittest.TestCase):
         other = {"projectDescription": "Tissues from liver, kidney and heart cells."}
         self.assertEqual(DEPOSITOR.listed_cell_lines(other, dictionary), [])
 
+    def test_separator_alias_rejects_ambiguous_omitted_candidate(self):
+        known = {
+            "QE1_MS.451.raw": "QE1_MS.451.raw",
+            "QE1_MS-451.raw": "QE1_MS-451.raw",
+        }
+        stems = ROWS.stem_index(known)
+        self.assertIsNone(ROWS.resolve("QE1_MS_451", known, stems))
+
+    def test_range_values_are_normalized_and_project_filters_include_ranges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp) / "overview.tsv"
+            table.write_text(
+                "File raw\tRaw file name\tRaw file name replicates >3\tEnzyme\tSex\n"
+                "a.zip\ta.raw\tb.raw\tTrypsin\tmale\n"
+                "c.zip\tc.raw\td.raw\tLys-C\tfemale\n"
+            )
+            known = {name: name for name in ("a.zip", "c.zip")}
+            out, conflicts = ROWS.extract("PXD000001", [table], known)
+        self.assertEqual(conflicts, [])
+        self.assertEqual(
+            {(row["data_file"], row["field"], row["value"]) for row in out},
+            {
+                ("a.raw", "cleavage_agent", "NT=Trypsin;AC=MS:1001251"),
+                ("a.raw", "sex", "male"),
+                ("c.raw", "cleavage_agent", "NT=Lys-C;AC=MS:1001309"),
+                ("c.raw", "sex", "female"),
+            },
+        )
 
 MQPAR = """<?xml version="1.0"?>
 <MaxQuantParams>
@@ -930,7 +975,16 @@ class SearchParametersTest(unittest.TestCase):
             self.assertIn("<other/>", [p.read_text() for p in SEARCH.manifest_sources(sources)])
         self.assertEqual(result["row_values"], 1)
 
-    def test_cleavage_agent_from_maxquant(self):
+    def test_hyphenated_lys_c_is_recognized(self):
+        self.assertEqual(SEARCH.enzyme_value(["Lys-C"], ""), "NT=Lys-C;AC=MS:1001309")
+
+    def test_pepxml_conflicting_summaries_remain_unresolved(self):
+        text = (
+            '<msms_run_summary base_name="a.raw"><sample_enzyme name="Trypsin" /></msms_run_summary>'
+            '<msms_run_summary base_name="a.raw"><sample_enzyme name="Lys-C" /></msms_run_summary>'
+        )
+        self.assertEqual(SEARCH.parse_pepxml(text), {"a": None})
+
         trypsin = "NT=Trypsin;AC=MS:1001251"
         # Trypsin/P is a search setting: the sample enzyme is trypsin.
         self.assertEqual(SEARCH.enzyme_value(["Trypsin/P"], "0"), trypsin)
