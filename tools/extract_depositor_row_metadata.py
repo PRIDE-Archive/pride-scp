@@ -465,12 +465,28 @@ def stem_index(known: dict[str, str]) -> dict[str, str]:
     for bare, names in aliases.items():
         if bare not in counts and len(names) == 1:
             index[bare] = names[0]
+    # Separator-insensitive stems (`QE1_MS.451_Juan_TP_Sample_1` names
+    # `QE1_MS-451_Juan_TP_Sample_1.raw`, PXD056291), unique only.
+    loose: dict[str, list[str]] = {}
+    for stem, name in list(index.items()):
+        loose.setdefault(LOOSE_PREFIX + loose_key(stem), []).append(name)
+    for key, names in loose.items():
+        if len(set(names)) == 1:
+            index[key] = names[0]
     return index
+
+
+LOOSE_PREFIX = "\x00"
+
+
+def loose_key(stem: str) -> str:
+    return re.sub(r"[._\-\s]", "_", stem.lower())
 
 
 def resolve(name: str, known: dict[str, str], stems: dict[str, str]) -> str | None:
     lower = name.strip().rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
-    return known.get(lower) or stems.get(ACQUISITION.sub("", lower))
+    stem = ACQUISITION.sub("", lower)
+    return known.get(lower) or stems.get(stem) or stems.get(LOOSE_PREFIX + loose_key(stem))
 
 
 def sibling_technical_replicates(known: dict[str, str]) -> dict[str, str]:

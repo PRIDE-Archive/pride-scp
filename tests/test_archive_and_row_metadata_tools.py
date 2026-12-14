@@ -269,6 +269,23 @@ class DepositorRowMetadataTest(unittest.TestCase):
             },
         )
 
+    def test_separator_variants_and_multi_valued_organism_part_and_sex(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "design.tsv"
+            path.write_text(
+                "raw file\torganism part\tsex\ttissue\n"
+                "QE1_MS.451_S1\tplasma\tfemale\tplasma\n"
+                "QE1_MS.451_S2\tkidney cortex\tfemale\tkidney cortex\n"
+            )
+            known = {"qe1_ms-451_s1.raw": "QE1_MS-451_S1.raw", "qe1_ms-451_s2.raw": "QE1_MS-451_S2.raw"}
+            out, conflicts = ROWS.extract("PXD000001", [path], known)
+        self.assertEqual(conflicts, [])
+        got = {(r["data_file"], r["field"]): r["value"] for r in out}
+        self.assertEqual(got[("QE1_MS-451_S1.raw", "organism_part")], "plasma")
+        self.assertEqual(got[("QE1_MS-451_S2.raw", "organism_part")], "kidney cortex")
+        # One sex for every file is the project value: not exported.
+        self.assertNotIn(("QE1_MS-451_S1.raw", "sex"), got)
+
     def test_xlsx_merged_organism_cells_fill_rows(self):
         data = xlsx_bytes(
             [["File Name", "Organism"], ["a.raw", "Ecoli"], ["b.raw", ""], ["c.raw", "Bsubtilis"]],
