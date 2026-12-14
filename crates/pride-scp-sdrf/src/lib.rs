@@ -22361,6 +22361,7 @@ mod v18_generalization_tests {
         scaffold.row_values = vec![
             value("a.raw", "cell_line", "BC-1"),
             value("a.raw", "cellosaurus_accession", "CVCL_1079"),
+            value("b.raw", "cell_line", "BC-2"),
             value("a.raw", "fraction_identifier", "7"),
             value("a.raw", "search_cleavage_agent", "NT=Trypsin;AC=MS:1001251"),
             value("b.raw", "fraction_identifier", "first"),
