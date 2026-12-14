@@ -268,7 +268,8 @@ def sne_species_rows(head: bytes, organisms: list[str]) -> tuple[list[dict[str, 
     if len(found) != 1:
         return [], f"declared_organisms:{len(found)}"
     species = found.pop()
-    fasta = ";".join(f for f, o in databases if o == species)
+    species_key = species.lower()
+    fasta = ";".join(f for f, o in databases if o.lower() == species_key)
     return [{"data file": run, "organism": species, "search database": fasta} for run in runs], "ok"
 
 
@@ -529,6 +530,9 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 writer = csv.DictWriter(handle, fieldnames=list(rows[0]), delimiter="\t", lineterminator="\n")
                 writer.writeheader()
                 writer.writerows(rows)
+        elif body is not None and local.exists():
+            # A completed refresh with no usable rows supersedes old evidence.
+            local.unlink()
         manifest.append({"url": url, "file": local.name if rows else "", "bytes": len(body or b""), "status": f"sne_head:{status}"})
 
     abstracts = []
@@ -596,7 +600,11 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, max_bytes
                 if row.get("archive_file") and row.get("member_data_file"):
                     archives.setdefault(row["archive_file"].strip(), []).append(row["member_data_file"].strip())
     rows, conflicts = rows_tool.extract(accession, tables, known, organisms, declared, archives)
-    labels = run_labels_tool.run_labels(accession, tables, known)
+    labels = run_labels_tool.run_labels(
+        accession,
+        [table for table in tables if not table.name.lower().startswith("pridehead_")],
+        known,
+    )
     run_labels_tool.write(acc_dir / f"{accession}.run_labels.tsv", labels)
     out = acc_dir / f"{accession}.depositor.row_metadata.tsv"
     if rows:

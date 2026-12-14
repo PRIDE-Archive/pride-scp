@@ -249,10 +249,28 @@ def run_labels(accession: str, sources: list[Path], known: dict[str, str]) -> li
     dropped = set()
     for i, c in enumerate(order):
         for d in order[:i]:
-            if d not in dropped and all(columns[d].get(f) == v for f, v in columns[c].items()):
+            if d not in dropped and column_meaning(d) == column_meaning(c) and all(
+                columns[d].get(f) == v for f, v in columns[c].items()
+            ):
                 dropped.add(c)
                 break
     return [r for r in kept if f"{r['source_file']}|{r['source_sheet']}|{r['column']}" not in dropped]
+
+
+def column_meaning(column: str) -> str:
+    """Normalize only clear header aliases, never arbitrary equal maps."""
+    meaning = column.rsplit("|", 1)[-1].strip().lower()
+    meaning = re.sub(r"[^a-z0-9]+", "_", meaning).strip("_")
+    return {
+        "condition": "condition",
+        "treatment": "condition",
+        "group": "condition",
+        "experiment": "condition",
+        "sample": "sample",
+        "sample_name": "sample",
+        "biological_replicate": "biological_replicate",
+        "bioreplicate": "biological_replicate",
+    }.get(meaning, meaning)
 
 
 def write(path: Path, rows: list[dict[str, str]]) -> None:
@@ -276,6 +294,7 @@ def main() -> int:
     parser.add_argument("sources", nargs="+", type=Path)
     args = parser.parse_args()
     rows = run_labels(args.accession.upper(), args.sources, rows_tool.inventory(args.files_json))
+    args.output.parent.mkdir(parents=True, exist_ok=True)
     write(args.output, rows)
     print(f"{len(rows)} labels")
     return 0

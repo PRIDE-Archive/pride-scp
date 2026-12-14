@@ -12,7 +12,9 @@ validate_one() {  # validator_bin report_dir run acc
   if [ -z "$f" ]; then
     echo "ERROR: no SDRF produced" > "$2/$4.txt"
   else
-    "$1" validate-sdrf -s "$f" --use_ols_cache_only > "$2/$4.txt" 2>&1 || true
+    if ! "$1" validate-sdrf -s "$f" --use_ols_cache_only > "$2/$4.txt" 2>&1; then
+      printf '\nERROR: validate-sdrf failed\n' >> "$2/$4.txt"
+    fi
   fi
 }
 export -f validate_one
