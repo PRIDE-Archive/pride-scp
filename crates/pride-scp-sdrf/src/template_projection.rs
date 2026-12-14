@@ -3218,7 +3218,7 @@ fn drop_partial_unresolved_optional_columns(
         })
         .map(|c| c.name.clone())
         .collect();
-    drop_empty_columns(headers, rows, &dropped);
+    drop_named_columns(headers, rows, &dropped);
     dropped
 }
 
@@ -3245,6 +3245,7 @@ fn drop_unfilled_experiment_templates(
         })
         .collect();
     let mut remove = Vec::new();
+    let mut removed_required_columns = BTreeSet::new();
     for (j, name) in declarations {
         let Some(t) = reg.get(&name) else { continue };
         if t.layer.as_deref() != Some("experiment") {
@@ -3261,7 +3262,7 @@ fn drop_unfilled_experiment_templates(
                     .filter(|(_, h)| **h == c.name)
                     .map(|(k, _)| k)
                     .collect();
-                rows.iter().all(|r| cols.iter().all(|&k| is_missing(&r[k])))
+                !cols.is_empty() && rows.iter().any(|r| cols.iter().any(|&k| is_missing(&r[k])))
             })
             .map(|c| c.name.as_str())
             .collect();
@@ -3274,6 +3275,7 @@ fn drop_unfilled_experiment_templates(
                 ),
             ));
             remove.push(j);
+            removed_required_columns.extend(unfilled.iter().map(|column| (*column).to_string()));
         }
     }
     for j in remove.into_iter().rev() {
@@ -3282,8 +3284,53 @@ fn drop_unfilled_experiment_templates(
             r.remove(j);
         }
     }
+    if !removed_required_columns.is_empty() {
+        let remaining = rows
+            .first()
+            .map(|row| declared_templates(headers, row))
+            .unwrap_or_default();
+        let remaining_columns: BTreeSet<String> = reg
+            .columns_for(&remaining)
+            .into_iter()
+            .map(|column| column.name)
+            .collect();
+        let drop: Vec<String> = removed_required_columns
+            .into_iter()
+            .filter(|column| !remaining_columns.contains(column))
+            .collect();
+        if !drop.is_empty() {
+            drop_named_columns(headers, rows, &drop);
+            for column in drop {
+                issues.push(issue(
+                    &column,
+                    "template_experiment_column_dropped",
+                    format!("{column} omitted with its unsupported experiment template"),
+                ));
+            }
+        }
+    }
 }
 
+fn drop_named_columns(headers: &mut Vec<String>, rows: &mut [Vec<String>], columns: &[String]) {
+    let keep: Vec<bool> = headers
+        .iter()
+        .map(|header| !columns.contains(header))
+        .collect();
+    let mut index = 0;
+    headers.retain(|_| {
+        let keep_header = keep[index];
+        index += 1;
+        keep_header
+    });
+    for row in rows.iter_mut() {
+        let mut index = 0;
+        row.retain(|_| {
+            let keep_value = keep[index];
+            index += 1;
+            keep_value
+        });
+    }
+}
 /// A value that does not match a value pattern of its column (for example a
 /// sentence in `characteristics[individual]`, which takes an identifier) is
 /// not a value of that column. When the column accepts `not available`, the
@@ -4401,14 +4448,19 @@ mod tests {
         drop_unfilled_experiment_templates(&mut h, &mut rows, &mut issues);
         assert_eq!(declared_templates(&h, &rows[0]), vec!["human"]);
         assert_eq!(issues[0].code, "template_unfilled_declaration_removed");
-        // One row with a cell line: the template stays, and the validator
-        // reports the other rows.
+        // A partially populated required experiment column invalidates the
+        // experiment template, so both its declaration and exclusive column
+        // are removed rather than leaving validator-invalid not available.
         let (mut h, mut rows) = (headers(), vec![row("HeLa"), row("not available")]);
-        drop_unfilled_experiment_templates(&mut h, &mut rows, &mut issues);
-        assert_eq!(
-            declared_templates(&h, &rows[0]),
-            vec!["human", "cell-lines"]
-        );
+        let mut partial_issues = Vec::new();
+        drop_unfilled_experiment_templates(&mut h, &mut rows, &mut partial_issues);
+        assert_eq!(declared_templates(&h, &rows[0]), vec!["human"]);
+        assert!(!h
+            .iter()
+            .any(|header| header == "characteristics[cell line]"));
+        assert!(partial_issues
+            .iter()
+            .any(|issue| issue.code == "template_experiment_column_dropped"));
     }
 
     #[test]
@@ -4450,21 +4502,21 @@ mod tests {
     fn partial_unresolved_optional_column_is_dropped() {
         let reg = registry();
         let columns = reg.columns_for(&["ms-proteomics".into(), "human".into()]);
-        let cell_line = columns
+        let sample_type = columns
             .iter()
-            .find(|c| c.name == "characteristics[cell line]")
+            .find(|c| c.name == "characteristics[sample type]")
             .unwrap();
-        assert!(!cell_line.is_required() && cell_line.forbids_not_available());
+        assert!(!sample_type.is_required() && sample_type.forbids_not_available());
         let mut headers = vec![
             "source name".to_string(),
-            "characteristics[cell line]".to_string(),
+            "characteristics[sample type]".to_string(),
         ];
         let mut rows = vec![
-            vec!["s1".to_string(), "HeLa".to_string()],
+            vec!["s1".to_string(), "tissue".to_string()],
             vec!["s2".to_string(), "not available".to_string()],
         ];
         let dropped = drop_partial_unresolved_optional_columns(&mut headers, &mut rows, &columns);
-        assert_eq!(dropped, vec!["characteristics[cell line]"]);
+        assert_eq!(dropped, vec!["characteristics[sample type]"]);
         assert_eq!(headers, vec!["source name"]);
         assert_eq!(rows, vec![vec!["s1"], vec!["s2"]]);
     }

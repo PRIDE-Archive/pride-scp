@@ -1056,6 +1056,21 @@ fn part_concept_words(column: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+fn organism_key(value: &str) -> String {
+    let normalized = normalize(&crate::template_projection::organism_name(value));
+    let mut words: Vec<&str> = normalized.split_whitespace().collect();
+    // PRIDE sometimes appends a taxonomy strain identifier, for example
+    // `Schizosaccharomyces pombe 927`. It identifies the declared taxon, not
+    // a different organism, so compare the species name without that suffix.
+    if words
+        .last()
+        .is_some_and(|word| word.chars().all(|c| c.is_ascii_digit()))
+    {
+        words.pop();
+    }
+    words.join(" ")
+}
+
 /// Names that a quote may use for a PRIDE organism fact such as `Homo
 /// sapiens (human)|NEWT:9606`: the scientific name, its `H. sapiens` form,
 /// the PRIDE common name and the usual words for it.
@@ -1083,6 +1098,7 @@ fn organism_names(fact: &str) -> Vec<String> {
         "gallus gallus" => &["chicken"],
         "danio rerio" => &["zebrafish"],
         "saccharomyces cerevisiae" => &["yeast"],
+        "schizosaccharomyces pombe" => &["s pombe", "fission yeast"],
         "escherichia coli" => &["e coli"],
         _ => &[],
     };
@@ -1254,12 +1270,7 @@ pub(crate) fn resolve_legend(
     let organisms: BTreeMap<String, String> = facts
         .organisms
         .iter()
-        .map(|o| {
-            (
-                normalize(&crate::template_projection::organism_name(o)),
-                o.clone(),
-            )
-        })
+        .map(|o| (organism_key(o), o.clone()))
         .collect();
     let text_verbatim = collapse_whitespace(&legend.text);
     let mut proposals: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
@@ -1516,7 +1527,7 @@ pub(crate) fn resolve_legend(
                     ));
                     continue;
                 } else if column == "characteristics[organism]" {
-                    let Some(fact) = organisms.get(&normalize(&value)) else {
+                    let Some(fact) = organisms.get(&organism_key(&value)) else {
                         rejected.push(format!(
                             "{column}={value}: not a PRIDE organism of the project"
                         ));
