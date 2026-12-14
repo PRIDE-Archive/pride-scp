@@ -697,6 +697,13 @@ pub async fn run_design_legends(
             std::fs::write(&saved, serde_json::to_string_pretty(&legend)?)?;
             legend
         };
+        if legend.truncated {
+            log::warn!("{accession}: saved design legend is truncated; refusing projection");
+            summary
+                .failed
+                .push(format!("{accession}: saved legend is truncated"));
+            continue;
+        }
         if !legend.error.is_empty() {
             log::warn!("{accession}: design legend: {}", legend.error);
             summary
