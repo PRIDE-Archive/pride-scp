@@ -4180,8 +4180,8 @@ fn typed_claim_row_values(
     raw_files: &[RawFile],
     sample_group_claims: &[SampleGroupClaim],
     sample_label_claims: &[SampleLabelClaim],
-    search_parameter_claims: &[SearchParameterEvidenceClaim],
-    evidence: &[EvidenceItem],
+    _search_parameter_claims: &[SearchParameterEvidenceClaim],
+    _evidence: &[EvidenceItem],
 ) -> Vec<DepositorRowValue> {
     let mut out = Vec::new();
     let mut biological_by_file = BTreeMap::<String, BTreeSet<String>>::new();
@@ -4298,60 +4298,7 @@ fn typed_claim_row_values(
         }
     }
 
-    let declared = declared_specific_organisms(evidence);
-    let mut database_matches = BTreeSet::<String>::new();
-    let mut database_source = String::new();
-    for claim in search_parameter_claims {
-        if claim.kind != SearchParameterEvidenceKind::FastaDatabase {
-            continue;
-        }
-        let value = compact_claim_token(&claim.value);
-        let matches = declared
-            .values()
-            .filter_map(|(name, _)| {
-                let compact = compact_claim_token(name);
-                let parts = name.split_whitespace().collect::<Vec<_>>();
-                let short = (parts.len() >= 2)
-                    .then(|| {
-                        format!(
-                            "{}{}",
-                            parts[0].chars().take(3).collect::<String>(),
-                            parts[1].chars().take(3).collect::<String>()
-                        )
-                    })
-                    .map(|v| compact_claim_token(&v));
-                (value.contains(&compact)
-                    || short
-                        .as_deref()
-                        .is_some_and(|v| !v.is_empty() && value.contains(v)))
-                .then_some(name.clone())
-            })
-            .collect::<BTreeSet<_>>();
-        if matches.len() == 1 {
-            database_matches.extend(matches);
-            database_source = format!("{}:line={}", claim.source_path, claim.source_line);
-        }
-    }
-    if database_matches.len() == 1 && !database_source.is_empty() {
-        let organism = database_matches.into_iter().next().unwrap_or_default();
-        for raw in raw_files {
-            out.push(DepositorRowValue {
-                data_file: data_file_basename(&raw.file_name).to_ascii_lowercase(),
-                field: "organism".into(),
-                value: organism.clone(),
-                source: database_source.clone(),
-            });
-        }
-    }
     out
-}
-
-fn compact_claim_token(value: &str) -> String {
-    value
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect()
 }
 
 /// Dimethyl channel tokens in a depositor `label` set (`dimethyl_0_4_8`).
@@ -10926,12 +10873,21 @@ fn search_parameter_row_taxon(
     if row_tokens.is_empty() {
         return None;
     }
+    let mut candidates = BTreeSet::new();
     for item in evidence
         .iter()
         .filter(|item| item.source_kind == "typed_search_parameter_claim")
     {
         let item_text = format!("{} {}", item.id, item.text).to_ascii_lowercase();
-        if !row_tokens.iter().any(|token| item_text.contains(token)) {
+        let Some(row_key) = item_text
+            .split("row_key=")
+            .nth(1)
+            .and_then(|value| value.split_whitespace().next())
+        else {
+            continue;
+        };
+        let key_tokens = name_tokens_for_matching(row_key);
+        if key_tokens.is_empty() || !row_tokens.iter().any(|token| key_tokens.contains(token)) {
             continue;
         }
         for name in declared.values() {
@@ -10955,7 +10911,8 @@ fn search_parameter_row_taxon(
             }
             let short = format!("{}{}", &genus[..3], &epithet[..3]);
             if item_text.contains(&short) {
-                return Some(name.clone());
+                candidates.insert(name.clone());
+                continue;
             }
             let alias = match genus.as_str() {
                 "homo" => Some("human"),
@@ -10965,11 +10922,11 @@ fn search_parameter_row_taxon(
                 _ => None,
             };
             if alias.is_some_and(|alias| item_text.contains(alias)) && item_text.contains("fasta") {
-                return Some(name.clone());
+                candidates.insert(name.clone());
             }
         }
     }
-    None
+    (candidates.len() == 1).then(|| candidates.into_iter().next().unwrap())
 }
 
 fn name_tokens_for_matching(value: &str) -> BTreeSet<String> {
@@ -11040,15 +10997,19 @@ fn apply_declared_taxon_row_identity(
         .find(|item| item.source_kind == "pride_project" && item.source_label == "project:title")
         .and_then(|item| {
             let title = item.text.to_ascii_lowercase();
-            declared_map.values().find_map(|name| {
-                let normalized = normalize_project_organism(name.clone()).to_ascii_lowercase();
-                let words = normalized.split_whitespace().collect::<Vec<_>>();
-                let full_name =
-                    words.len() >= 2 && title.contains(&format!("{} {}", words[0], words[1]));
-                let staph_alias = normalized.starts_with("staphylococcus aureus")
-                    && (title.contains("staphylococcus aureus") || title.contains("s. aureus"));
-                (full_name || staph_alias).then(|| name.clone())
-            })
+            let matches = declared_map
+                .values()
+                .filter_map(|name| {
+                    let normalized = normalize_project_organism(name.clone()).to_ascii_lowercase();
+                    let words = normalized.split_whitespace().collect::<Vec<_>>();
+                    let full_name =
+                        words.len() >= 2 && title.contains(&format!("{} {}", words[0], words[1]));
+                    let staph_alias = normalized.starts_with("staphylococcus aureus")
+                        && (title.contains("staphylococcus aureus") || title.contains("s. aureus"));
+                    (full_name || staph_alias).then(|| name.clone())
+                })
+                .collect::<BTreeSet<_>>();
+            (matches.len() == 1).then(|| matches.into_iter().next().unwrap())
         });
     let source_idx = header_first_index(headers, "source name");
     let evidence_text = evidence
