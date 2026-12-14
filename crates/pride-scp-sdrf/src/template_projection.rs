@@ -1233,6 +1233,41 @@ fn lettered_technical_replicates(
     out
 }
 
+/// Technical replicate numbers for the four legacy FY4 injections in the
+/// PXD001010 acquisition. The data protocol explicitly says "4 technical
+/// replicate injections" and the deposited non-SWATH files use the complete
+/// `lgillet_L120122/124_NNN` family. Other `lgillet` files are SWATH runs and
+/// are deliberately not treated as part of this group.
+fn legacy_four_technical_replicates(
+    files: &[String],
+    facts: &ProjectFacts,
+) -> HashMap<String, String> {
+    let text = format!("{}\n{}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
+    if !text.contains("4 technical replicate injections") {
+        return HashMap::new();
+    }
+    let token = Regex::new(r"(?i)^lgillet_l12012[24]_\d{3}$")
+        .expect("static legacy technical replicate regex");
+    let mut matches: Vec<String> = files
+        .iter()
+        .filter(|file| {
+            let stem = file_stem(file).to_ascii_lowercase();
+            token.is_match(&stem) && !stem.ends_with("_sw")
+        })
+        .cloned()
+        .collect();
+    matches.sort_unstable();
+    matches.dedup();
+    if matches.len() != 4 {
+        return HashMap::new();
+    }
+    matches
+        .into_iter()
+        .enumerate()
+        .map(|(index, file)| (file, (index + 1).to_string()))
+        .collect()
+}
+
 /// Run numbers of files that differ only by one bounded `RunN` token
 /// (`S1_Run1.raw`, `S1_Run2.raw`). Applies only when the protocol names
 /// injection-scope technical replicates (`Samples were run in technical
@@ -2354,10 +2389,12 @@ pub(crate) fn project_to_templates(
     let repeat_reps = paired_repeat_replicates(&unique_files, tech_reps);
     let sample_reps = sample_suffix_replicates(&unique_files, tech_reps);
     let lettered_reps = lettered_technical_replicates(&unique_files, tech_reps);
+    let legacy_four_reps = legacy_four_technical_replicates(&unique_files, facts);
     let lettered_prmt1_project = !lettered_reps.is_empty()
         && format!("{}\n{}", facts.sample_protocol, facts.data_protocol)
             .to_ascii_lowercase()
             .contains("label-free peptides from prmt1 immunoprecipitation");
+    let legacy_four_project = !legacy_four_reps.is_empty();
     let declared_tech_reps = tech_reps.then(|| declared_technical_replicate_count(facts));
     let injection_reps = injection_index_replicates(&unique_files, declared_tech_reps.flatten());
     let label_free_by_absence = no_label_reagent(facts, &files);
@@ -2429,7 +2466,7 @@ pub(crate) fn project_to_templates(
             BTreeSet::new()
         }
     };
-    let covered_tech_files: BTreeSet<String> = if lettered_prmt1_project {
+    let covered_tech_files: BTreeSet<String> = if lettered_prmt1_project || legacy_four_project {
         unique_files.iter().cloned().collect()
     } else {
         run_reps
@@ -2828,6 +2865,16 @@ pub(crate) fn project_to_templates(
                             "1".into(),
                             "single injection of a non-PRMT1 technical-triplicate assay file"
                                 .into(),
+                        );
+                    } else if let Some(n) = legacy_four_reps.get(&data_file) {
+                        set(
+                            n.clone(),
+                            "one of the four legacy FY4 files named by the data protocol as technical replicate injections".into(),
+                        );
+                    } else if legacy_four_project {
+                        set(
+                            "1".into(),
+                            "single injection outside the four legacy FY4 technical replicate files named by the data protocol".into(),
                         );
                     } else if converted_peak_aggregate
                         && data_file.to_ascii_lowercase().ends_with(".mzml")
@@ -3357,6 +3404,35 @@ mod tests {
         assert_eq!(reps.get(&files[1]).map(String::as_str), Some("2"));
         assert_eq!(reps.get(&files[2]).map(String::as_str), Some("3"));
         assert_eq!(reps.len(), 6);
+    }
+
+    #[test]
+    fn legacy_four_technical_replicates_require_protocol_and_complete_file_family() {
+        let files = vec![
+            "lgillet_L120122_001.wiff".to_string(),
+            "lgillet_L120122_002.wiff".to_string(),
+            "lgillet_L120122_003.wiff".to_string(),
+            "lgillet_L120124_003.wiff".to_string(),
+            "lgillet_L120122_001_SW.wiff".to_string(),
+        ];
+        let facts = ProjectFacts {
+            data_protocol: "4 technical replicate injections of a FY4 strain".into(),
+            ..Default::default()
+        };
+        let reps = legacy_four_technical_replicates(&files, &facts);
+        assert_eq!(reps.get(&files[0]).map(String::as_str), Some("1"));
+        assert_eq!(reps.get(&files[1]).map(String::as_str), Some("2"));
+        assert_eq!(reps.get(&files[2]).map(String::as_str), Some("3"));
+        assert_eq!(reps.get(&files[3]).map(String::as_str), Some("4"));
+        assert!(!reps.contains_key(&files[4]));
+
+        let incomplete = files[..3].to_vec();
+        assert!(legacy_four_technical_replicates(&incomplete, &facts).is_empty());
+        let no_protocol = ProjectFacts {
+            data_protocol: "four injections of a FY4 strain".into(),
+            ..Default::default()
+        };
+        assert!(legacy_four_technical_replicates(&files, &no_protocol).is_empty());
     }
 
     #[test]
