@@ -2658,6 +2658,14 @@ pub(crate) fn project_to_templates(
                         .get(&data_file.to_ascii_lowercase())
                         .or(search_mod_fallback.as_ref())
                     {
+                        let mut terms = terms.clone();
+                        let tmt_terms = mods
+                            .iter()
+                            .filter(|m| m.fixed && m.name.to_ascii_lowercase().starts_with("tmt"))
+                            .map(Modification::serialize)
+                            .filter(|term| !terms.contains(term))
+                            .collect::<Vec<_>>();
+                        terms.extend(tmt_terms);
                         value = terms
                             .get(mod_k)
                             .cloned()

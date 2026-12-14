@@ -891,7 +891,12 @@ def extract(
         members = [resolve(member, known, stems) for member in (archives or {}).get(archive or "", [])]
         # A truncated pridehead_ report may classify only the first runs. Do
         # not spread that partial observation to the remaining archive members.
-        if archive and members and (not per_run or all(member in per_run for member in members if member)):
+        if (
+            archive
+            and members
+            and not source.name.startswith("pridehead_")
+            and (not per_run or all(member in per_run for member in members if member))
+        ):
             for data_file in members:
                 if data_file and data_file not in per_run:
                     values.setdefault((data_file, "organism"), {}).setdefault(

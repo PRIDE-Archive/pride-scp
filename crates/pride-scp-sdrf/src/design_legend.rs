@@ -1436,13 +1436,15 @@ pub(crate) fn resolve_legend(
             } else {
                 let value = rule.value.trim().to_string();
                 let numbered = NUMBER_COLUMNS.contains(&column);
-                if !quote_ok() {
+                let title_literal = titled && normalize(&value) == normalize(&label);
+                if !quote_ok() && !title_literal {
                     rejected.push(format!("{column}={value}: quote not in the project text"));
                     break;
                 }
                 // The words of a written value come from the project text: a
                 // label abbreviation ('CRC') is not a value until the text
-                // says what it stands for.
+                // says what it stands for. A literal value in a titled
+                // depositor column is supported by that title alone.
                 let support = if titled {
                     format!("{quote}{} ", padded(&label))
                 } else {
@@ -2378,9 +2380,8 @@ mod tests {
             ],
             ..Default::default()
         };
-        let (values, _rejected) =
-            resolve_legend(&legend, &l, &runs, &ProjectFacts::default(), None);
-        assert!(!values.contains_key("a.raw"), "{values:?}");
+        let (values, rejected) = resolve_legend(&legend, &l, &runs, &ProjectFacts::default(), None);
+        assert_eq!(values["a.raw"][d], "heat shock", "{rejected:?}");
         assert!(!values.contains_key("b.raw"), "{values:?}");
     }
 

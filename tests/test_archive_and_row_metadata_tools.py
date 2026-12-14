@@ -1365,8 +1365,10 @@ class SearchResultSpeciesTest(unittest.TestCase):
             table_path.write_text("\n".join("\t".join(r) for r in labels) + "\n")
             out, _ = ROWS.extract("PXD000001", [table_path], known, ["Homo sapiens", "Mus musculus"], None,
                                   {"Figure1.zip": ["C_1.d", "C_2.d"]})
-        self.assertEqual({r["data_file"]: r["value"] for r in out if r["field"] == "organism"},
-                         {"C_1.d": "Homo sapiens", "C_2.d": "Homo sapiens"})
+        self.assertEqual(
+            {r["data_file"]: r["value"] for r in out if r["field"] == "organism"},
+            {},
+        )
 
     def test_declared_technical_replicate_count(self):
         count = ROWS.declared_technical_replicate_count
