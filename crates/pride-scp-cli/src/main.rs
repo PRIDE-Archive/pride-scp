@@ -255,6 +255,9 @@ enum Command {
         /// Re-apply the gates to the legends already in --output (no model call).
         #[arg(long)]
         resolve_only: bool,
+        /// Ontology label TSV from tools/export_ontology_labels.py.
+        #[arg(long)]
+        ontology_labels: Option<PathBuf>,
     },
     /// Run a persistent scientific-agent harness that reconstructs study design before SDRF rows are compiled.
     SdrfAgent {
@@ -608,6 +611,7 @@ async fn main() -> Result<()> {
             timeout,
             dry_run,
             resolve_only,
+            ontology_labels,
         } => {
             if let Some(path) = accessions_file {
                 accessions.extend(
@@ -628,6 +632,7 @@ async fn main() -> Result<()> {
                 timeout_seconds: timeout,
                 dry_run,
                 resolve_only,
+                ontology_labels,
             })
             .await?;
             println!("{{\"labelled\": {labelled}, \"with_rules\": {with_rules}}}");

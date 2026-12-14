@@ -14,6 +14,10 @@
 //!   the usual healthy/control and WT wording);
 //! - replicate and fraction numbers must be number tokens of the label;
 //! - an organism must be one that PRIDE declares for the project;
+//! - cell type, organism part and disease values must be labels of the
+//!   ontologies the validator checks for that column (a plural becomes the
+//!   singular label: `hepatocytes` -> `hepatocyte`); without the label file
+//!   (`tools/export_ontology_labels.py`) these columns get no value;
 //! - two rules that give one file different values give it no value;
 //! - a column is written only when every run gets a value, except
 //!   characteristics columns, where runs without a value keep
@@ -503,12 +507,20 @@ pub struct SdrfDesignLegendOptions {
     pub dry_run: bool,
     /// Re-apply the gates to the legends already in the output directory.
     pub resolve_only: bool,
+    /// Ontology label TSV (`tools/export_ontology_labels.py`); default
+    /// `PRIDE_SCP_ONTOLOGY_LABELS` or `~/.cache/pride-scp/ontology_labels.tsv`.
+    pub ontology_labels: Option<std::path::PathBuf>,
 }
 
 /// Write `<output>/<PXD>.design_legend.json` (and the prompt) for each
 /// accession with run labels. Returns (accessions with labels, with rules).
 pub async fn run_design_legends(opts: &SdrfDesignLegendOptions) -> anyhow::Result<(usize, usize)> {
     std::fs::create_dir_all(&opts.output_dir)?;
+    let loaded = opts.ontology_labels.as_deref().and_then(OntologyTerms::load);
+    if opts.ontology_labels.is_some() && loaded.is_none() {
+        anyhow::bail!("no ontology labels in {:?}", opts.ontology_labels);
+    }
+    let terms = loaded.as_ref().or_else(|| ontology_terms());
     let (mut labelled, mut with_rules) = (0, 0);
     for accession in &opts.accessions {
         let annotate = crate::SdrfAnnotateOptions {
@@ -573,7 +585,7 @@ pub async fn run_design_legends(opts: &SdrfDesignLegendOptions) -> anyhow::Resul
                 serde_json::to_string_pretty(&legend)?,
             )?;
             // Per-run values after the gates, for measurement.
-            let (values, rejected) = resolve_legend(&legend, &ctx.run_labels, &runs, &ctx.facts);
+            let (values, rejected) = resolve_legend(&legend, &ctx.run_labels, &runs, &ctx.facts, terms);
             std::fs::write(
                 opts.output_dir.join(format!("{accession}.design_legend.values.json")),
                 serde_json::to_string_pretty(&json!({"values": values, "rejected": rejected}))?,
@@ -692,6 +704,85 @@ fn special_value_supported(column: &str, value: &str, support: &str) -> bool {
     }
 }
 
+/// Lower-case ontology labels per SDRF column, for the columns whose
+/// validator checks terms against ontologies. Read from a TSV of `column`
+/// and `label` lines that `tools/export_ontology_labels.py` writes from the
+/// validator's own ontology cache.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct OntologyTerms(BTreeMap<String, std::collections::HashSet<String>>);
+
+/// Columns whose values must be ontology labels.
+const ONTOLOGY_COLUMNS: &[&str] = &[
+    "characteristics[cell type]",
+    "characteristics[organism part]",
+    "characteristics[disease]",
+];
+
+impl OntologyTerms {
+    pub(crate) fn load(path: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let mut terms = Self::default();
+        for line in text.lines() {
+            if let Some((column, label)) = line.split_once('\t') {
+                terms.insert(column, label);
+            }
+        }
+        (!terms.0.is_empty()).then_some(terms)
+    }
+
+    pub(crate) fn insert(&mut self, column: &str, label: &str) {
+        self.0
+            .entry(column.to_string())
+            .or_default()
+            .insert(label.trim().to_lowercase());
+    }
+
+    /// The value as an ontology label of the column: the value itself, or
+    /// its last word made singular when that is the label.
+    pub(crate) fn term(&self, column: &str, value: &str) -> Option<String> {
+        let labels = self.0.get(column)?;
+        let lower = value.trim().to_lowercase();
+        if labels.contains(&lower) {
+            return Some(value.trim().to_string());
+        }
+        for (plural, singular) in [("ies", "y"), ("es", ""), ("s", "")] {
+            if let Some(stem) = lower.strip_suffix(plural) {
+                if labels.contains(&format!("{stem}{singular}")) {
+                    let v = value.trim();
+                    let kept = v
+                        .get(..v.len().saturating_sub(plural.len()))
+                        .filter(|s| s.to_lowercase() == stem)
+                        .unwrap_or(stem);
+                    return Some(format!("{kept}{singular}"));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The label file of `PRIDE_SCP_ONTOLOGY_LABELS`, else
+/// `~/.cache/pride-scp/ontology_labels.tsv`.
+pub(crate) fn ontology_terms() -> Option<&'static OntologyTerms> {
+    static TERMS: std::sync::OnceLock<Option<OntologyTerms>> = std::sync::OnceLock::new();
+    TERMS
+        .get_or_init(|| {
+            let path = std::env::var_os("PRIDE_SCP_ONTOLOGY_LABELS")
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|h| {
+                        std::path::PathBuf::from(h).join(".cache/pride-scp/ontology_labels.tsv")
+                    })
+                })?;
+            let terms = OntologyTerms::load(&path);
+            if terms.is_none() {
+                log::warn!("design legend: no ontology labels at {}", path.display());
+            }
+            terms
+        })
+        .as_ref()
+}
+
 /// Per run, per SDRF column: the value of the rules that pass the gates, and
 /// the gate rejections.
 pub(crate) fn resolve_legend(
@@ -699,6 +790,7 @@ pub(crate) fn resolve_legend(
     labels: &[RunLabel],
     runs: &[String],
     facts: &ProjectFacts,
+    terms: Option<&OntologyTerms>,
 ) -> (BTreeMap<String, BTreeMap<String, String>>, Vec<String>) {
     let mut rejected = Vec::new();
     let text = padded(&legend.text);
@@ -860,6 +952,20 @@ pub(crate) fn resolve_legend(
                     break;
                 }
             };
+            // The validator checks these columns against ontologies: a value
+            // that is no label of them is not written (PXD014798
+            // `cell-free conditioned media`, PXD007073 `normal meninges`).
+            let value = if ONTOLOGY_COLUMNS.contains(&column) {
+                match terms.and_then(|t| t.term(column, &value)) {
+                    Some(term) => term,
+                    None => {
+                        rejected.push(format!("{column}={value}: not an ontology label of the column"));
+                        break;
+                    }
+                }
+            } else {
+                value
+            };
             if NUMBER_COLUMNS.contains(&column) && positive_integer(&value).is_none() {
                 continue;
             }
@@ -896,6 +1002,16 @@ pub(crate) fn apply_design_legend(
     ctx: &TemplateContext,
     issues: &mut Vec<ValidationIssue>,
 ) {
+    apply_design_legend_with(headers, rows, ctx, issues, ontology_terms());
+}
+
+fn apply_design_legend_with(
+    headers: &mut Vec<String>,
+    rows: &mut [Vec<String>],
+    ctx: &TemplateContext,
+    issues: &mut Vec<ValidationIssue>,
+    terms: Option<&OntologyTerms>,
+) {
     let Some(legend) = ctx.design_legend.as_ref() else {
         return;
     };
@@ -908,7 +1024,7 @@ pub(crate) fn apply_design_legend(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let (values, rejected) = resolve_legend(legend, &ctx.run_labels, &runs, &ctx.facts);
+    let (values, rejected) = resolve_legend(legend, &ctx.run_labels, &runs, &ctx.facts, terms);
     for message in rejected.iter().take(40) {
         issues.push(warning("design legend", "design_legend_rule_rejected", message.clone()));
     }
@@ -1059,7 +1175,10 @@ mod tests {
             ],
             ..Default::default()
         };
-        let (values, rejected) = resolve_legend(&legend, &l, &runs, &ProjectFacts::default());
+        let mut terms = OntologyTerms::default();
+        terms.insert("characteristics[disease]", "normal");
+        terms.insert("characteristics[disease]", "Colorectal Cancer");
+        let (values, rejected) = resolve_legend(&legend, &l, &runs, &ProjectFacts::default(), Some(&terms));
         assert_eq!(values["a.raw"]["characteristics[disease]"], "normal");
         assert_eq!(values["c.raw"]["characteristics[disease]"], "colorectal cancer");
         assert_eq!(values["d.raw"]["characteristics[individual]"], "09");
@@ -1082,12 +1201,53 @@ mod tests {
             .map(|r| vec!["s".into(), "Homo sapiens".into(), "run".into(), "1".into(), r.clone()])
             .collect();
         let mut issues = Vec::new();
-        apply_design_legend(&mut headers, &mut rows, &ctx, &mut issues);
+        apply_design_legend_with(&mut headers, &mut rows, &ctx, &mut issues, Some(&terms));
         assert_eq!(headers[2], "characteristics[disease]");
         assert_eq!(headers[3], "characteristics[individual]");
         let tr = headers.iter().position(|h| h == "comment[technical replicate]").unwrap();
         assert_eq!(rows.iter().map(|r| r[tr].as_str()).collect::<Vec<_>>(), ["1", "2", "1", "2"]);
         assert_eq!(rows[2][2], "colorectal cancer");
+    }
+
+    #[test]
+    fn ontology_terms_accept_labels_and_their_plurals_only() {
+        let mut terms = OntologyTerms::default();
+        for label in ["hepatocyte", "bone marrow-derived macrophage", "B cell", "body"] {
+            terms.insert("characteristics[cell type]", label);
+        }
+        let ct = "characteristics[cell type]";
+        assert_eq!(terms.term(ct, "Hepatocytes").as_deref(), Some("Hepatocyte"));
+        assert_eq!(
+            terms.term(ct, "Bone Marrow-Derived Macrophages").as_deref(),
+            Some("Bone Marrow-Derived Macrophage")
+        );
+        assert_eq!(terms.term(ct, "b cell").as_deref(), Some("b cell"));
+        assert_eq!(terms.term(ct, "bodies").as_deref(), Some("body"));
+        assert_eq!(terms.term(ct, "B lymphocyte"), None);
+        assert_eq!(terms.term(ct, "cell-free conditioned media"), None);
+        assert_eq!(terms.term("characteristics[disease]", "hepatocyte"), None);
+
+        // Without labels the ontology columns get no value.
+        let col = "t.txt||Cells".to_string();
+        let l = labels(&[("a.raw", &col, "Hep"), ("b.raw", &col, "Ctrl")]);
+        let runs: Vec<String> = ["a.raw", "b.raw"].map(String::from).to_vec();
+        let columns: Vec<String> = label_columns(&labels_with_file_names(&l, &runs))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        let key = format!("C{}", columns.iter().position(|c| *c == col).unwrap() + 1);
+        let legend = DesignLegend {
+            columns,
+            text: " primary hepatocytes (Hep) were isolated ".into(),
+            rules: vec![rule(&key, "exact", "Hep", "", 0, ct, "hepatocytes", "primary hepatocytes (Hep)")],
+            ..Default::default()
+        };
+        let facts = ProjectFacts::default();
+        let (values, _) = resolve_legend(&legend, &l, &runs, &facts, Some(&terms));
+        assert_eq!(values["a.raw"][ct], "hepatocyte");
+        let (values, rejected) = resolve_legend(&legend, &l, &runs, &facts, None);
+        assert!(values.is_empty());
+        assert!(rejected[0].contains("not an ontology label"), "{rejected:?}");
     }
 
     #[test]
