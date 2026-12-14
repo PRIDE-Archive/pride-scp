@@ -8,7 +8,7 @@ use pride_scp_index::{
 };
 use pride_scp_sdrf::{
     audit_sdrf_sources, discover_sdrf_designs, rerun_sdrf_late_passes, resolve_sdrf_sources,
-    run_scientific_sdrf_agent,
+    run_design_legends, run_scientific_sdrf_agent, SdrfDesignLegendOptions,
     template_detection::{detect_templates, detection_file_strings, TemplateDetectionInput},
     SdrfAuditOptions, SdrfDesignDiscoveryOptions, SdrfResolveOptions, SdrfScientificAgentOptions,
     DEFAULT_OLLAMA_URL as DEFAULT_SDRF_OLLAMA_URL,
@@ -226,6 +226,32 @@ enum Command {
         timeout: u64,
         #[arg(long)]
         force: bool,
+    },
+    /// Design legend step on its own: ask the model what the depositor's run
+    /// labels (`<PXD>.run_labels.tsv`) mean and write
+    /// `<output>/<PXD>.design_legend.json` plus the gated per-run values.
+    SdrfDesignLegend {
+        #[arg(long = "accession")]
+        accessions: Vec<String>,
+        #[arg(long)]
+        accessions_file: Option<PathBuf>,
+        #[arg(long, default_value = "data/snapshot")]
+        snapshot: PathBuf,
+        #[arg(long)]
+        annotations_dir: PathBuf,
+        #[arg(long)]
+        publication_manifest: Option<PathBuf>,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, default_value = DEFAULT_SDRF_OLLAMA_URL)]
+        ollama_url: String,
+        #[arg(long, default_value = "qwen3.6:27b-t0")]
+        model: String,
+        #[arg(long, default_value_t = 900)]
+        timeout: u64,
+        /// Write the prompts only.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Run a persistent scientific-agent harness that reconstructs study design before SDRF rows are compiled.
     SdrfAgent {
@@ -566,6 +592,40 @@ async fn main() -> Result<()> {
             })
             .await?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        Command::SdrfDesignLegend {
+            mut accessions,
+            accessions_file,
+            snapshot,
+            annotations_dir,
+            publication_manifest,
+            output,
+            ollama_url,
+            model,
+            timeout,
+            dry_run,
+        } => {
+            if let Some(path) = accessions_file {
+                accessions.extend(
+                    std::fs::read_to_string(path)?
+                        .lines()
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty() && !l.starts_with('#')),
+                );
+            }
+            let (labelled, with_rules) = run_design_legends(&SdrfDesignLegendOptions {
+                snapshot_dir: snapshot,
+                annotations_dir,
+                publication_manifest,
+                accessions,
+                output_dir: output,
+                ollama_url,
+                model,
+                timeout_seconds: timeout,
+                dry_run,
+            })
+            .await?;
+            println!("{{\"labelled\": {labelled}, \"with_rules\": {with_rules}}}");
         }
         Command::SdrfAgent {
             accessions,

@@ -286,6 +286,56 @@ class DepositorRowMetadataTest(unittest.TestCase):
         # One sex for every file is the project value: not exported.
         self.assertNotIn(("QE1_MS-451_S1.raw", "sex"), got)
 
+    def test_run_labels_blocks_results_and_duplicates(self):
+        labels_tool = load("run_labels")
+        with tempfile.TemporaryDirectory() as tmp:
+            # Two tables side by side (PXD056291), a search summary with the
+            # same experiment labels and statistics, and a result table.
+            sheet = Path(tmp) / "design.tsv"
+            sheet.write_text(
+                "raw file\tCondition\tBiological Replicate\t\traw file\tCondition\n"
+                "TP_1\tSaline_NSCs\t1\t\tPP_1\tSaline_NSCs\n"
+                "TP_2\tPoly I:C_NSCs\t2\t\tPP_2\tPoly I:C_NSCs\n"
+                "TP_3\tSaline_NSCs\t3\t\tPP_3\tSaline_NSCs\n"
+            )
+            summary = Path(tmp) / "summary.txt"
+            summary.write_text(
+                "Raw file\tExperiment\tMS\tPeaks [%]\n"
+                "TP_1\tSaline_NSCs\t4720\t11\nTP_2\tPoly I:C_NSCs\t4865\t12\nTP_3\tSaline_NSCs\t4891\t13\n"
+            )
+            evidence = Path(tmp) / "evidence.txt"
+            evidence.write_text(
+                "Raw file\tSequence\tExperiment\n"
+                + "".join(f"TP_{i}\tPEPTIDE{j}\tE{i}\n" for i in (1, 2, 3) for j in range(4))
+            )
+            known = {f"{p}_{i}.raw": f"{p}_{i}.raw" for p in ("tp", "pp") for i in (1, 2, 3)}
+            known = {k: v.upper().replace(".RAW", ".raw") for k, v in known.items()}
+            rows = labels_tool.run_labels("PXD000001", [sheet, summary, evidence], known)
+        got = {(r["data_file"], r["column"]): r["value"] for r in rows}
+        self.assertEqual(got[("PP_2.raw", "Condition")], "Poly I:C_NSCs")
+        self.assertEqual(got[("TP_3.raw", "Biological Replicate")], "3")
+        # The summary repeats the design labels (dropped as a duplicate) and
+        # its number columns are statistics; the result table's Sequence
+        # column varies within a run.
+        columns = {r["column"] for r in rows}
+        self.assertNotIn("MS", columns)
+        self.assertNotIn("Peaks [%]", columns)
+        self.assertNotIn("Sequence", columns)
+        self.assertEqual({r["source_file"] for r in rows if r["value"] == "Saline_NSCs"}, {"design.tsv"})
+        self.assertEqual(got[("TP_2.raw", "Experiment")], "E2")
+
+    def test_run_labels_wrapped_and_companion_runs(self):
+        labels_tool = load("run_labels")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "meta.tsv"
+            path.write_text("sample_id\tsample\nrun_1\tWT\nrun_2\tKO\nrun_3\tWT\nsc_1.wiff\tWT\n")
+            known = {f"run_{i}.d.zip": f"run_{i}.d.zip" for i in (1, 2, 3)}
+            known.update({f"run_{i}.d": f"run_{i}.d" for i in (1, 2, 3)})  # archive members
+            known["sc_1.wiff.scan"] = "sc_1.wiff.scan"
+            rows = labels_tool.run_labels("PXD000001", [path], known)
+        got = {r["data_file"]: r["value"] for r in rows}
+        self.assertEqual(got, {"run_1.d.zip": "WT", "run_2.d.zip": "KO", "run_3.d.zip": "WT", "sc_1.wiff.scan": "WT"})
+
     def test_xlsx_merged_organism_cells_fill_rows(self):
         data = xlsx_bytes(
             [["File Name", "Organism"], ["a.raw", "Ecoli"], ["b.raw", ""], ["c.raw", "Bsubtilis"]],

@@ -12039,6 +12039,29 @@ async fn run_one_scientific_agent(
     accession: &str,
 ) -> Result<ScientificAgentResultRow> {
     let (mut evidence, explicit_mappings) = load_agent_inputs(opts, accession)?;
+    // Design legend: what the depositor's run labels mean (one model call;
+    // stored in the evidence so replays apply it without the model). Opt-in
+    // (`PRIDE_SCP_DESIGN_LEGEND=1`) until it is measured on curated SDRFs.
+    if evidence.template_context.uses_template_columns()
+        && evidence.template_context.design_legend.is_none()
+        && std::env::var("PRIDE_SCP_DESIGN_LEGEND").is_ok_and(|v| v == "1")
+    {
+        let runs: Vec<String> = evidence
+            .raw_files
+            .iter()
+            .map(|f| f.file_name.clone())
+            .collect();
+        evidence.template_context.design_legend = crate::design_legend::call_design_legend(
+            &opts.ollama_url,
+            &opts.model,
+            opts.timeout_seconds,
+            accession,
+            &evidence.template_context,
+            &evidence.evidence,
+            &runs,
+        )
+        .await;
+    }
     let trusted_partial_sdrf =
         trusted_partial_sdrf_candidate(opts.resolved_sdrf_dir.as_deref(), accession, &evidence);
     let (workspace_dir, draft_path, review_path, audit_path, evidence_path) =
@@ -20473,6 +20496,13 @@ mod tests {
             }
             _ => evidence,
         };
+        let mut evidence = evidence;
+        if let Ok(dir) = std::env::var("REPLAY_LEGEND_DIR") {
+            let path = Path::new(&dir).join(format!("{}.design_legend.json", evidence.accession));
+            if let Ok(text) = fs::read_to_string(path) {
+                evidence.template_context.design_legend = serde_json::from_str(&text).ok();
+            }
+        }
         let state: ScientificWorkspaceState =
             serde_json::from_str(&fs::read_to_string(st).unwrap()).unwrap();
         let mappings = match std::env::var("REPLAY_MAPPINGS") {

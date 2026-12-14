@@ -53,6 +53,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import extract_depositor_row_metadata as rows_tool  # noqa: E402
+import run_labels as run_labels_tool  # noqa: E402
 
 TABLE_SUFFIXES = {".xlsx", ".csv", ".tsv", ".txt"}
 EUROPE_PMC = "https://www.ebi.ac.uk/europepmc/webservices/rest"
@@ -595,6 +596,8 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, max_bytes
                 if row.get("archive_file") and row.get("member_data_file"):
                     archives.setdefault(row["archive_file"].strip(), []).append(row["member_data_file"].strip())
     rows, conflicts = rows_tool.extract(accession, tables, known, organisms, declared, archives)
+    labels = run_labels_tool.run_labels(accession, tables, known)
+    run_labels_tool.write(acc_dir / f"{accession}.run_labels.tsv", labels)
     out = acc_dir / f"{accession}.depositor.row_metadata.tsv"
     if rows:
         with out.open("w", newline="", encoding="utf-8") as handle:
@@ -608,6 +611,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, max_bytes
         "tables": len(tables),
         "row_values": len(rows),
         "conflicts": len(conflicts),
+        "run_labels": len(labels),
     }
 
 

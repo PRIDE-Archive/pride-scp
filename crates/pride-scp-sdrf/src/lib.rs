@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod design_discovery;
+mod design_legend;
 mod late_library_acquisition;
 mod parameter_evidence;
 mod sample_information;
@@ -38,6 +39,7 @@ pub use sample_information::{
     ClaimProvenance, SampleGroupClaim, SampleGroupInformationParser, SampleInformationParser,
     SampleLabelClaim,
 };
+pub use design_legend::{run_design_legends, SdrfDesignLegendOptions};
 pub use scientific_agent::{
     run_scientific_sdrf_agent, SdrfScientificAgentOptions, SdrfScientificAgentSummary,
     SCIENTIFIC_AGENT_HARNESS_VERSION,
@@ -807,6 +809,7 @@ fn build_template_context(
             templates: explicit,
             detection: Value::Null,
             facts,
+            ..Default::default()
         };
     }
     let file_names = template_detection::detection_file_strings(files);
@@ -820,6 +823,7 @@ fn build_template_context(
         templates: detection.templates.clone(),
         detection: serde_json::to_value(&detection).unwrap_or(Value::Null),
         facts,
+        ..Default::default()
     }
 }
 
@@ -6628,13 +6632,17 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         &evidence,
     ));
     metadata_scaffold.archive_members = archive_members;
-    let template_context = build_template_context(
+    let mut template_context = build_template_context(
         &opts.template_mode,
         &project,
         &files,
         &annotation_text(&opts.annotations_dir, accession, ".abstract.evidence.txt")?,
         &annotation_text(&opts.annotations_dir, accession, ".referenced_protocol.txt")?,
     );
+    if template_context.uses_template_columns() {
+        template_context.run_labels =
+            design_legend::load_run_labels(&opts.annotations_dir, accession);
+    }
 
     Ok(DatasetEvidence {
         accession: accession.to_string(),

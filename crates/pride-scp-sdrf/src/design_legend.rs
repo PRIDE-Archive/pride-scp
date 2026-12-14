@@ -1,0 +1,929 @@
+//! Design legend: what the depositor's run labels mean.
+//!
+//! A curator annotates per-file biology from a table that lists the data files
+//! ("Ctrl_08_1", "Poly I:C_NSCs", "Ai_BRep1_0.25h", written by
+//! `tools/run_labels.py` as `<PXD>.run_labels.tsv`) and the text that
+//! explains the labels (protocols, publication). The model does the reading:
+//! it returns rules that map a label, a label token or a label part to an SDRF
+//! column value, each with a verbatim quote. Rust applies the rules under
+//! fail-closed gates:
+//!
+//! - the quote must occur in the project text given to the model;
+//! - every content word of a written value must occur in the quote, so a
+//!   label abbreviation is not a value (`normal` and `wild type` also accept
+//!   the usual healthy/control and WT wording);
+//! - replicate and fraction numbers must be number tokens of the label;
+//! - an organism must be one that PRIDE declares for the project;
+//! - two rules that give one file different values give it no value;
+//! - a column is written only when every run gets a value, except
+//!   characteristics columns, where runs without a value keep
+//!   `not available`;
+//! - a non-placeholder value from another source is kept (a template
+//!   default replicate `1` on every row counts as a placeholder).
+//!
+//! The legend (rules plus the exact text the model saw) is stored in the
+//! evidence, so replays apply it without a model call.
+
+use crate::template_projection::{ProjectFacts, TemplateContext};
+use crate::{EvidenceItem, ValidationIssue};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// One label of one run: `column` is `source_file|sheet|header`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub(crate) struct RunLabel {
+    pub data_file: String,
+    pub column: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub(crate) struct LegendRule {
+    /// `C1`.. (a label column of the prompt) or `ALL`.
+    #[serde(default)]
+    pub column_key: String,
+    /// `exact`, `token`, `position` or `all`.
+    #[serde(default, rename = "match")]
+    pub match_kind: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub position: usize,
+    #[serde(default)]
+    pub sdrf_column: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub quote: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub(crate) struct DesignLegend {
+    #[serde(default)]
+    pub model: String,
+    /// Label columns in prompt order (`C1` is the first).
+    #[serde(default)]
+    pub columns: Vec<String>,
+    /// The text the model saw; quotes are checked against it.
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub rules: Vec<LegendRule>,
+    #[serde(default)]
+    pub error: String,
+}
+
+pub(crate) const LEGEND_COLUMNS: &[&str] = &[
+    "characteristics[organism]",
+    "characteristics[organism part]",
+    "characteristics[cell type]",
+    "characteristics[cell line]",
+    "characteristics[strain]",
+    "characteristics[disease]",
+    "characteristics[phenotype]",
+    "characteristics[genotype]",
+    "characteristics[treatment]",
+    "characteristics[compound]",
+    "characteristics[dose]",
+    "characteristics[time]",
+    "characteristics[bait]",
+    "characteristics[individual]",
+    "characteristics[sex]",
+    "characteristics[age]",
+    "characteristics[developmental stage]",
+    "characteristics[biological replicate]",
+    "comment[technical replicate]",
+    "comment[fraction identifier]",
+];
+const NUMBER_COLUMNS: &[&str] = &[
+    "characteristics[biological replicate]",
+    "comment[technical replicate]",
+    "comment[fraction identifier]",
+];
+/// Columns whose value may be copied from a label part (`position` rules).
+const PART_COLUMNS: &[&str] = &[
+    "characteristics[individual]",
+    "characteristics[biological replicate]",
+    "comment[technical replicate]",
+    "comment[fraction identifier]",
+    "characteristics[time]",
+    "characteristics[dose]",
+    "characteristics[age]",
+];
+const MAX_VALUES_SHOWN: usize = 60;
+const MAX_FILE_NAMES: usize = 150;
+const MAX_MANUSCRIPT_CHARS: usize = 16000;
+pub(crate) const FILE_NAME_COLUMN: &str = "|file name|";
+
+/// `<annotations>/<PXD>/<PXD>.run_labels.tsv`.
+pub(crate) fn load_run_labels(annotations_dir: &Path, accession: &str) -> Vec<RunLabel> {
+    let path = annotations_dir
+        .join(accession)
+        .join(format!("{accession}.run_labels.tsv"));
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut lines = text.lines();
+    let Some(header) = lines.next() else {
+        return Vec::new();
+    };
+    let cols: Vec<&str> = header.split('\t').collect();
+    let at = |name: &str| cols.iter().position(|c| *c == name);
+    let (Some(f), Some(c), Some(v), Some(s), sheet) = (
+        at("data_file"),
+        at("column"),
+        at("value"),
+        at("source_file"),
+        at("source_sheet"),
+    ) else {
+        return Vec::new();
+    };
+    lines
+        .filter_map(|line| {
+            let cells: Vec<&str> = line.split('\t').collect();
+            let get = |i: usize| cells.get(i).copied().unwrap_or("").trim().to_string();
+            let (data_file, value) = (get(f), get(v));
+            if data_file.is_empty() || value.is_empty() {
+                return None;
+            }
+            let sheet = sheet.map(get).unwrap_or_default();
+            Some(RunLabel {
+                data_file,
+                column: format!("{}|{}|{}", get(s), sheet, get(c)),
+                value,
+            })
+        })
+        .collect()
+}
+
+/// Label columns of the prompt: key -> (column, value -> files).
+pub(crate) fn label_columns(
+    labels: &[RunLabel],
+) -> Vec<(String, BTreeMap<String, BTreeSet<String>>)> {
+    let mut by_column: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
+    for l in labels {
+        by_column
+            .entry(l.column.clone())
+            .or_default()
+            .entry(l.value.clone())
+            .or_default()
+            .insert(l.data_file.clone());
+    }
+    by_column.into_iter().collect()
+}
+
+/// Run labels plus the file names (as one label column) when the project has
+/// at most `MAX_FILE_NAMES` runs.
+pub(crate) fn labels_with_file_names(labels: &[RunLabel], runs: &[String]) -> Vec<RunLabel> {
+    let mut out = labels.to_vec();
+    if runs.len() <= MAX_FILE_NAMES {
+        for run in runs {
+            out.push(RunLabel {
+                data_file: run.clone(),
+                column: FILE_NAME_COLUMN.into(),
+                value: run.clone(),
+            });
+        }
+    }
+    out
+}
+
+fn normalize(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut space = true;
+    for ch in s.chars().flat_map(char::to_lowercase) {
+        if ch.is_alphanumeric() {
+            out.push(ch);
+            space = false;
+        } else if !space {
+            out.push(' ');
+            space = true;
+        }
+    }
+    out.trim_end().to_string()
+}
+
+fn padded(s: &str) -> String {
+    format!(" {} ", normalize(s))
+}
+
+/// Label parts for `position` rules: split at `_`, else at `-`, else at spaces.
+pub(crate) fn label_parts(label: &str) -> Vec<String> {
+    for sep in ['_', '-', ' '] {
+        let parts: Vec<String> = label
+            .split(sep)
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        if parts.len() > 1 {
+            return parts;
+        }
+    }
+    vec![label.trim().to_string()]
+}
+
+fn number_tokens(label: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut cur = String::new();
+    for ch in label.chars().chain(std::iter::once(' ')) {
+        if ch.is_ascii_digit() {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            let trimmed = cur.trim_start_matches('0');
+            out.insert(if trimmed.is_empty() { "0".into() } else { trimmed.to_string() });
+            cur.clear();
+        }
+    }
+    out
+}
+
+fn positive_integer(value: &str) -> Option<String> {
+    let v = value.trim();
+    (!v.is_empty() && v.chars().all(|c| c.is_ascii_digit()))
+        .then(|| v.trim_start_matches('0').to_string())
+        .filter(|v| !v.is_empty())
+}
+
+const STOP_WORDS: &[&str] = &[
+    "the", "and", "with", "from", "for", "of", "in", "on", "to", "by", "a", "an", "at", "or",
+    "no", "not", "cells", "cell", "sample", "samples",
+];
+
+fn content_words(value: &str) -> Vec<String> {
+    normalize(value)
+        .split(' ')
+        .filter(|w| w.len() >= 3 && !STOP_WORDS.contains(w))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Prompt text: project record, abstracts, then publication excerpts that
+/// share the most words with the labels.
+pub(crate) fn legend_text(
+    facts: &ProjectFacts,
+    evidence: &[EvidenceItem],
+    labels: &[RunLabel],
+) -> String {
+    let mut text = String::new();
+    for (name, value) in [
+        ("Title", &facts.title),
+        ("Description", &facts.description),
+        ("Sample processing protocol", &facts.sample_protocol),
+        ("Data processing protocol", &facts.data_protocol),
+        ("Publication abstracts", &facts.abstracts),
+    ] {
+        if !value.trim().is_empty() {
+            text.push_str(&format!("[{name}]\n{}\n\n", value.trim()));
+        }
+    }
+    let words: BTreeSet<String> = labels
+        .iter()
+        .filter(|l| l.column != FILE_NAME_COLUMN)
+        .flat_map(|l| content_words(&l.value))
+        .filter(|w| w.chars().any(|c| c.is_alphabetic()))
+        .collect();
+    let mut items: Vec<(usize, usize, &EvidenceItem)> = evidence
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.source_kind == "manuscript_text")
+        .map(|(i, e)| {
+            let hay = padded(&e.text);
+            let hits = words.iter().filter(|w| hay.contains(&format!(" {w} "))).count();
+            (hits, i, e)
+        })
+        .collect();
+    items.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut used = 0;
+    let mut chosen: Vec<(usize, &EvidenceItem)> = Vec::new();
+    for (_, i, e) in items {
+        if used + e.text.len() > MAX_MANUSCRIPT_CHARS {
+            continue;
+        }
+        used += e.text.len();
+        chosen.push((i, e));
+    }
+    chosen.sort_by_key(|(i, _)| *i);
+    if !chosen.is_empty() {
+        text.push_str("[Publication excerpts]\n");
+        for (_, e) in chosen {
+            text.push_str(e.text.trim());
+            text.push_str("\n\n");
+        }
+    }
+    text
+}
+
+pub(crate) fn legend_prompt(accession: &str, columns: &[String], labels: &[RunLabel], text: &str) -> String {
+    let grouped = label_columns(labels);
+    let mut table = String::new();
+    for (i, column) in columns.iter().enumerate() {
+        let Some((_, values)) = grouped.iter().find(|(c, _)| c == column) else {
+            continue;
+        };
+        let shown = if column == FILE_NAME_COLUMN {
+            "data file names".to_string()
+        } else {
+            let mut parts = column.splitn(3, '|');
+            let (file, sheet, header) = (
+                parts.next().unwrap_or(""),
+                parts.next().unwrap_or(""),
+                parts.next().unwrap_or(""),
+            );
+            format!("column '{header}' of {file}{}", if sheet.is_empty() { String::new() } else { format!(" (sheet {sheet})") })
+        };
+        table.push_str(&format!("C{} = {shown}; {} distinct labels:\n", i + 1, values.len()));
+        for (value, files) in values.iter().take(MAX_VALUES_SHOWN) {
+            table.push_str(&format!("  {value:?} ({} runs)\n", files.len()));
+        }
+        if values.len() > MAX_VALUES_SHOWN {
+            table.push_str(&format!("  ... {} more labels of the same form\n", values.len() - MAX_VALUES_SHOWN));
+        }
+    }
+    format!(
+        "You are a proteomics data curator writing the SDRF of PRIDE project {accession}.\n\
+The depositor labelled the data files (runs) in the tables below. Work out what each label means from the \
+project text, then write rules that give the SDRF value of each run.\n\n\
+RUN LABELS:\n{table}\n\
+PROJECT TEXT:\n{text}\n\
+RULES (return JSON):\n\
+- match='exact': label = one full label of column_key. match='token': token = a word or phrase that occurs in labels \
+of column_key as a whole token (e.g. 'Ctrl', 'Poly I:C', 'KO'); it applies to every label that contains it. \
+match='position': position = 0-based part index after splitting the label at '_' (else '-', else spaces); value = \
+'{{part}}' (the part itself) or '{{number}}' (the digits of the part); only for individual, replicate, fraction, time, \
+dose and age. match='all' with column_key='ALL': a value that the text states for every run of the project.\n\
+- quote: copy the shortest exact passage of the PROJECT TEXT that states the meaning of the label. \
+Values must use words of the quote (write 'colorectal cancer', not the label abbreviation 'CRC'). Use 'normal' for healthy/control subjects in disease, 'wild type' for WT.\n\
+- Replicates: characteristics[biological replicate] numbers different biological samples of the same condition; \
+comment[technical replicate] numbers repeated injections/analyses of the same sample; comment[fraction identifier] \
+numbers fractions of one sample.\n\
+- Write a rule only when the text or the label states the meaning. Do not guess. It is fine to return no rules.\n\
+- sdrf_column must be one of: {cols}.\n",
+        cols = LEGEND_COLUMNS.join(", "),
+    )
+}
+
+pub(crate) fn legend_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "rules": {
+                "type": "array",
+                "maxItems": 300,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "column_key": {"type": "string", "maxLength": 8},
+                        "match": {"type": "string", "enum": ["exact", "token", "position", "all"]},
+                        "label": {"type": "string", "maxLength": 300},
+                        "token": {"type": "string", "maxLength": 120},
+                        "position": {"type": "integer", "minimum": 0, "maximum": 20},
+                        "sdrf_column": {"type": "string", "enum": LEGEND_COLUMNS},
+                        "value": {"type": "string", "minLength": 1, "maxLength": 200},
+                        "quote": {"type": "string", "maxLength": 600}
+                    },
+                    "required": ["column_key", "match", "label", "token", "position", "sdrf_column", "value", "quote"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["rules"],
+        "additionalProperties": false
+    })
+}
+
+/// Build the legend request for a project: label columns, prompt text.
+/// None when the project has no run labels and no file names to show.
+pub(crate) fn legend_request(
+    accession: &str,
+    ctx: &TemplateContext,
+    evidence: &[EvidenceItem],
+    runs: &[String],
+) -> Option<(DesignLegend, String)> {
+    if ctx.run_labels.is_empty() && (runs.is_empty() || runs.len() > MAX_FILE_NAMES) {
+        return None;
+    }
+    let labels = labels_with_file_names(&ctx.run_labels, runs);
+    let columns: Vec<String> = label_columns(&labels).into_iter().map(|(c, _)| c).collect();
+    let text = legend_text(&ctx.facts, evidence, &labels);
+    let prompt = legend_prompt(accession, &columns, &labels, &text);
+    Some((
+        DesignLegend {
+            columns,
+            text,
+            ..Default::default()
+        },
+        prompt,
+    ))
+}
+
+/// Ask the model for the legend. Errors are kept in the legend (no rules).
+pub(crate) async fn call_design_legend(
+    ollama_url: &str,
+    model: &str,
+    timeout_seconds: u64,
+    accession: &str,
+    ctx: &TemplateContext,
+    evidence: &[EvidenceItem],
+    runs: &[String],
+) -> Option<DesignLegend> {
+    let (mut legend, prompt) = legend_request(accession, ctx, evidence, runs)?;
+    legend.model = model.to_string();
+    let result: anyhow::Result<Vec<LegendRule>> = async {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(timeout_seconds))
+            .build()?;
+        let payload = json!({
+            "model": model,
+            "prompt": prompt,
+            "stream": false,
+            "think": false,
+            "format": legend_schema(),
+            "options": {"temperature": 0.0, "num_ctx": 32768}
+        });
+        let body: Value = client.post(ollama_url).json(&payload).send().await?.json().await?;
+        let raw = body.get("response").and_then(Value::as_str).unwrap_or("");
+        let parsed: Value = serde_json::from_str(raw)?;
+        Ok(serde_json::from_value(parsed.get("rules").cloned().unwrap_or(Value::Null))?)
+    }
+    .await;
+    match result {
+        Ok(rules) => legend.rules = rules,
+        Err(err) => legend.error = format!("{err:#}"),
+    }
+    Some(legend)
+}
+
+/// Options of `pride-scp sdrf-design-legend` (the legend step on its own,
+/// for measuring it against curated SDRFs).
+#[derive(Debug, Clone)]
+pub struct SdrfDesignLegendOptions {
+    pub snapshot_dir: std::path::PathBuf,
+    pub annotations_dir: std::path::PathBuf,
+    pub publication_manifest: Option<std::path::PathBuf>,
+    pub accessions: Vec<String>,
+    pub output_dir: std::path::PathBuf,
+    pub ollama_url: String,
+    pub model: String,
+    pub timeout_seconds: u64,
+    /// Write the prompts only (no model call).
+    pub dry_run: bool,
+}
+
+/// Write `<output>/<PXD>.design_legend.json` (and the prompt) for each
+/// accession with run labels. Returns (accessions with labels, with rules).
+pub async fn run_design_legends(opts: &SdrfDesignLegendOptions) -> anyhow::Result<(usize, usize)> {
+    std::fs::create_dir_all(&opts.output_dir)?;
+    let (mut labelled, mut with_rules) = (0, 0);
+    for accession in &opts.accessions {
+        let annotate = crate::SdrfAnnotateOptions {
+            snapshot_dir: opts.snapshot_dir.clone(),
+            annotations_dir: opts.annotations_dir.clone(),
+            publication_manifest: opts.publication_manifest.clone(),
+            manuscript_text_paths: Vec::new(),
+            output_dir: opts.output_dir.clone(),
+            resolved_sdrf_dir: None,
+            prideqc_raw_evidence: None,
+            prideqc_enabled: false,
+            prideqc_work_dir: None,
+            prideqc_install_if_missing: false,
+            prideqc_max_files: 128,
+            max_evidence_items: 128,
+            max_evidence_chars: 60000,
+            template_mode: "auto".into(),
+        };
+        let evidence = match crate::build_evidence(&annotate, accession) {
+            Ok(e) => e,
+            Err(err) => {
+                log::warn!("{accession}: evidence: {err:#}");
+                continue;
+            }
+        };
+        let mut ctx = evidence.template_context.clone();
+        if !ctx.uses_template_columns() {
+            // Projects detected as single-cell keep the legacy columns; the
+            // legend still applies to their labels for measurement.
+            ctx.run_labels = load_run_labels(&opts.annotations_dir, accession);
+        }
+        let runs: Vec<String> = evidence.raw_files.iter().map(|f| f.file_name.clone()).collect();
+        let Some((_, prompt)) = legend_request(accession, &ctx, &evidence.evidence, &runs) else {
+            continue;
+        };
+        labelled += 1;
+        std::fs::write(opts.output_dir.join(format!("{accession}.design_legend.prompt.txt")), &prompt)?;
+        if opts.dry_run {
+            continue;
+        }
+        let legend = call_design_legend(
+            &opts.ollama_url,
+            &opts.model,
+            opts.timeout_seconds,
+            accession,
+            &ctx,
+            &evidence.evidence,
+            &runs,
+        )
+        .await;
+        if let Some(legend) = legend {
+            with_rules += usize::from(!legend.rules.is_empty());
+            std::fs::write(
+                opts.output_dir.join(format!("{accession}.design_legend.json")),
+                serde_json::to_string_pretty(&legend)?,
+            )?;
+            // Per-run values after the gates, for measurement.
+            let (values, rejected) = resolve_legend(&legend, &ctx.run_labels, &runs, &ctx.facts);
+            std::fs::write(
+                opts.output_dir.join(format!("{accession}.design_legend.values.json")),
+                serde_json::to_string_pretty(&json!({"values": values, "rejected": rejected}))?,
+            )?;
+        }
+    }
+    Ok((labelled, with_rules))
+}
+
+fn special_value_supported(column: &str, value: &str, support: &str) -> bool {
+    let v = normalize(value);
+    let has = |w: &str| support.contains(&format!(" {w} "));
+    match (column, v.as_str()) {
+        ("characteristics[disease]", "normal") => {
+            ["healthy", "control", "controls", "ctrl", "normal", "non diseased", "hc", "hs"]
+                .iter()
+                .any(|w| has(w))
+        }
+        ("characteristics[genotype]", "wild type") => {
+            ["wild type", "wildtype", "wt"].iter().any(|w| has(w))
+        }
+        _ => false,
+    }
+}
+
+/// Per run, per SDRF column: the value of the rules that pass the gates, and
+/// the gate rejections.
+pub(crate) fn resolve_legend(
+    legend: &DesignLegend,
+    labels: &[RunLabel],
+    runs: &[String],
+    facts: &ProjectFacts,
+) -> (BTreeMap<String, BTreeMap<String, String>>, Vec<String>) {
+    let mut rejected = Vec::new();
+    let text = padded(&legend.text);
+    let labels = labels_with_file_names(labels, runs);
+    // Column key -> label value -> files.
+    let grouped: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> =
+        label_columns(&labels).into_iter().collect();
+    let organisms: BTreeSet<String> = facts
+        .organisms
+        .iter()
+        .map(|o| normalize(&crate::template_projection::organism_name(o)))
+        .collect();
+    let mut proposals: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for rule in &legend.rules {
+        let column = rule.sdrf_column.trim();
+        if !LEGEND_COLUMNS.contains(&column) {
+            rejected.push(format!("{column}: not a legend column"));
+            continue;
+        }
+        let quote = padded(&rule.quote);
+        // (label, files) the rule applies to.
+        let targets: Vec<(String, BTreeSet<String>)> = if rule.match_kind == "all" {
+            vec![(String::new(), runs.iter().cloned().collect())]
+        } else {
+            let key = rule.column_key.trim().trim_start_matches(['C', 'c']);
+            let Some(values) = key
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| legend.columns.get(i.wrapping_sub(1)))
+                .and_then(|c| grouped.get(c))
+            else {
+                rejected.push(format!("{column}: unknown column key {}", rule.column_key));
+                continue;
+            };
+            match rule.match_kind.as_str() {
+                "exact" => values
+                    .iter()
+                    .filter(|(v, _)| *v == rule.label.trim())
+                    .map(|(v, f)| (v.clone(), f.clone()))
+                    .collect(),
+                "token" => {
+                    let token = padded(&rule.token);
+                    if token.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        values
+                            .iter()
+                            .filter(|(v, _)| padded(v).contains(&token))
+                            .map(|(v, f)| (v.clone(), f.clone()))
+                            .collect()
+                    }
+                }
+                "position" => values.iter().map(|(v, f)| (v.clone(), f.clone())).collect(),
+                _ => Vec::new(),
+            }
+        };
+        if targets.is_empty() {
+            rejected.push(format!("{column}: rule matches no label ({:?} {:?})", rule.label, rule.token));
+            continue;
+        }
+        let quote_ok = || !quote.trim().is_empty() && text.contains(&quote);
+        for (label, files) in targets {
+            let value = if rule.match_kind == "position" {
+                if !PART_COLUMNS.contains(&column) {
+                    rejected.push(format!("{column}: position rules are for identifiers and numbers"));
+                    break;
+                }
+                let parts = label_parts(&label);
+                let Some(part) = parts.get(rule.position) else {
+                    continue;
+                };
+                match rule.value.trim() {
+                    "{part}" => part.clone(),
+                    "{number}" => match number_tokens(part).into_iter().next() {
+                        Some(n) if number_tokens(part).len() == 1 => n,
+                        _ => continue,
+                    },
+                    _ => {
+                        rejected.push(format!("{column}: position value must be {{part}} or {{number}}"));
+                        break;
+                    }
+                }
+            } else {
+                let value = rule.value.trim().to_string();
+                let numbered = NUMBER_COLUMNS.contains(&column);
+                if !numbered && !quote_ok() {
+                    rejected.push(format!("{column}={value}: quote not in the project text"));
+                    break;
+                }
+                // The words of a written value come from the project text: a
+                // label abbreviation ('CRC') is not a value until the text
+                // says what it stands for.
+                let support = quote.clone();
+                if numbered {
+                    match positive_integer(&value) {
+                        Some(n) if number_tokens(&label).contains(&n) => n,
+                        _ => {
+                            rejected.push(format!("{column}={value}: not a number of label {label:?}"));
+                            continue;
+                        }
+                    }
+                } else if column == "characteristics[organism]" {
+                    if !organisms.contains(&normalize(&value)) {
+                        rejected.push(format!("{column}={value}: not a PRIDE organism of the project"));
+                        break;
+                    }
+                    value
+                } else if special_value_supported(column, &value, &support)
+                    || (!content_words(&value).is_empty()
+                        && content_words(&value)
+                            .iter()
+                            .all(|w| support.contains(&format!(" {w} "))))
+                    || (content_words(&value).is_empty()
+                        && support.contains(&padded(&value))
+                        && !normalize(&value).is_empty())
+                {
+                    value
+                } else {
+                    rejected.push(format!("{column}={value}: words not in the quote or label"));
+                    break;
+                }
+            };
+            if NUMBER_COLUMNS.contains(&column) && positive_integer(&value).is_none() {
+                continue;
+            }
+            for file in files {
+                proposals
+                    .entry((file, column.to_string()))
+                    .or_default()
+                    .insert(value.clone());
+            }
+        }
+    }
+    let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for ((file, column), values) in proposals {
+        if values.len() == 1 {
+            out.entry(file)
+                .or_default()
+                .insert(column, values.into_iter().next().unwrap());
+        } else {
+            rejected.push(format!("{column}: {file} gets {values:?}; no value"));
+        }
+    }
+    (out, rejected)
+}
+
+fn is_placeholder(value: &str) -> bool {
+    let v = value.trim().to_ascii_lowercase();
+    v.is_empty() || v == "not available" || v == "not applicable"
+}
+
+/// Write the legend values into the projected table.
+pub(crate) fn apply_design_legend(
+    headers: &mut Vec<String>,
+    rows: &mut [Vec<String>],
+    ctx: &TemplateContext,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let Some(legend) = ctx.design_legend.as_ref() else {
+        return;
+    };
+    let Some(data_col) = headers.iter().position(|h| h == "comment[data file]") else {
+        return;
+    };
+    let runs: Vec<String> = rows
+        .iter()
+        .map(|r| r[data_col].clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let (values, rejected) = resolve_legend(legend, &ctx.run_labels, &runs, &ctx.facts);
+    for message in rejected.iter().take(40) {
+        issues.push(warning("design legend", "design_legend_rule_rejected", message.clone()));
+    }
+    let columns: BTreeSet<&String> = values.values().flat_map(|m| m.keys()).collect();
+    for column in columns {
+        // Inserted columns shift the data file column.
+        let Some(data_col) = headers.iter().position(|h| h == "comment[data file]") else {
+            return;
+        };
+        let covered = rows
+            .iter()
+            .filter(|r| values.get(&r[data_col]).is_some_and(|m| m.contains_key(column)))
+            .count();
+        let full = covered == rows.len();
+        if !full && !column.starts_with("characteristics[") {
+            issues.push(warning(
+                column,
+                "design_legend_partial_column",
+                format!("{covered}/{} rows have a legend value; column not written", rows.len()),
+            ));
+            continue;
+        }
+        if NUMBER_COLUMNS.contains(&column.as_str()) {
+            // Replicate and fraction numbers that do not tell rows apart
+            // (one value for all) add nothing.
+            let distinct: BTreeSet<&String> = rows
+                .iter()
+                .filter_map(|r| values.get(&r[data_col]).and_then(|m| m.get(column)))
+                .collect();
+            if distinct.len() < 2 {
+                continue;
+            }
+        }
+        let j = match headers.iter().position(|h| h == column) {
+            Some(j) => j,
+            None => {
+                let prefix = if column.starts_with("characteristics[") {
+                    "characteristics["
+                } else {
+                    "comment["
+                };
+                let at = headers
+                    .iter()
+                    .rposition(|h| h.starts_with(prefix))
+                    .map(|j| j + 1)
+                    .unwrap_or(headers.len());
+                headers.insert(at, column.clone());
+                for r in rows.iter_mut() {
+                    r.insert(at, "not available".into());
+                }
+                at
+            }
+        };
+        let data_col = headers
+            .iter()
+            .position(|h| h == "comment[data file]")
+            .unwrap_or(data_col);
+        let existing: BTreeSet<String> = rows.iter().map(|r| r[j].trim().to_string()).collect();
+        let default_number = NUMBER_COLUMNS.contains(&column.as_str())
+            && existing.len() == 1
+            && existing.contains("1");
+        let mut written = 0;
+        let mut kept = 0;
+        for r in rows.iter_mut() {
+            let Some(v) = values.get(&r[data_col]).and_then(|m| m.get(column)) else {
+                continue;
+            };
+            if is_placeholder(&r[j]) || default_number {
+                r[j] = v.clone();
+                written += 1;
+            } else if r[j].trim() != v {
+                kept += 1;
+            }
+        }
+        issues.push(warning(
+            column,
+            "design_legend_values",
+            format!(
+                "{written} rows from the depositor's run labels and the design legend ({covered}/{} rows covered; {kept} other-source values kept)",
+                rows.len()
+            ),
+        ));
+    }
+}
+
+fn warning(column: &str, code: &str, message: String) -> ValidationIssue {
+    ValidationIssue {
+        level: "warning".into(),
+        code: code.into(),
+        row: 0,
+        column: column.into(),
+        message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels(rows: &[(&str, &str, &str)]) -> Vec<RunLabel> {
+        rows.iter()
+            .map(|(f, c, v)| RunLabel {
+                data_file: f.to_string(),
+                column: c.to_string(),
+                value: v.to_string(),
+            })
+            .collect()
+    }
+
+    fn rule(key: &str, kind: &str, label: &str, token: &str, pos: usize, col: &str, value: &str, quote: &str) -> LegendRule {
+        LegendRule {
+            column_key: key.into(),
+            match_kind: kind.into(),
+            label: label.into(),
+            token: token.into(),
+            position: pos,
+            sdrf_column: col.into(),
+            value: value.into(),
+            quote: quote.into(),
+        }
+    }
+
+    #[test]
+    fn legend_gates() {
+        let col = "design.txt||Experiment".to_string();
+        let l = labels(&[
+            ("a.raw", &col, "Ctrl_08_1"),
+            ("b.raw", &col, "Ctrl_08_2"),
+            ("c.raw", &col, "CRC_09_1"),
+            ("d.raw", &col, "CRC_09_2"),
+        ]);
+        let runs: Vec<String> = ["a.raw", "b.raw", "c.raw", "d.raw"].map(String::from).to_vec();
+        let all = labels_with_file_names(&l, &runs);
+        let columns: Vec<String> = label_columns(&all).into_iter().map(|(c, _)| c).collect();
+        let key = format!("C{}", columns.iter().position(|c| *c == col).unwrap() + 1);
+        let legend = DesignLegend {
+            columns,
+            text: " platelets from six colorectal cancer (CRC) patients and six healthy subjects (Ctrl) ".into(),
+            rules: vec![
+                rule(&key, "token", "", "Ctrl", 0, "characteristics[disease]", "normal", "six healthy subjects (Ctrl)"),
+                rule(&key, "token", "", "CRC", 0, "characteristics[disease]", "colorectal cancer", "colorectal cancer (CRC) patients"),
+                rule(&key, "position", "", "", 1, "characteristics[individual]", "{part}", ""),
+                rule(&key, "position", "", "", 2, "comment[technical replicate]", "{number}", ""),
+                // Invented quote, invented words, wrong number: rejected.
+                rule(&key, "token", "", "CRC", 0, "characteristics[treatment]", "aspirin", "patients took aspirin"),
+                rule(&key, "exact", "CRC_09_1", "", 0, "characteristics[biological replicate]", "3", "CRC_09_1"),
+                rule(&key, "token", "", "CRC", 0, "characteristics[phenotype]", "metastatic", "colorectal cancer (CRC) patients"),
+            ],
+            ..Default::default()
+        };
+        let (values, rejected) = resolve_legend(&legend, &l, &runs, &ProjectFacts::default());
+        assert_eq!(values["a.raw"]["characteristics[disease]"], "normal");
+        assert_eq!(values["c.raw"]["characteristics[disease]"], "colorectal cancer");
+        assert_eq!(values["d.raw"]["characteristics[individual]"], "09");
+        assert_eq!(values["b.raw"]["comment[technical replicate]"], "2");
+        assert!(values.values().all(|m| !m.contains_key("characteristics[treatment]")));
+        assert!(values.values().all(|m| !m.contains_key("characteristics[biological replicate]")));
+        assert!(values.values().all(|m| !m.contains_key("characteristics[phenotype]")));
+        assert_eq!(rejected.len(), 3, "{rejected:?}");
+
+        let ctx = TemplateContext {
+            run_labels: l.clone(),
+            design_legend: Some(legend),
+            ..Default::default()
+        };
+        let mut headers: Vec<String> = ["source name", "characteristics[organism]", "assay name", "comment[technical replicate]", "comment[data file]"]
+            .map(String::from)
+            .to_vec();
+        let mut rows: Vec<Vec<String>> = runs
+            .iter()
+            .map(|r| vec!["s".into(), "Homo sapiens".into(), "run".into(), "1".into(), r.clone()])
+            .collect();
+        let mut issues = Vec::new();
+        apply_design_legend(&mut headers, &mut rows, &ctx, &mut issues);
+        assert_eq!(headers[2], "characteristics[disease]");
+        assert_eq!(headers[3], "characteristics[individual]");
+        let tr = headers.iter().position(|h| h == "comment[technical replicate]").unwrap();
+        assert_eq!(rows.iter().map(|r| r[tr].as_str()).collect::<Vec<_>>(), ["1", "2", "1", "2"]);
+        assert_eq!(rows[2][2], "colorectal cancer");
+    }
+
+    #[test]
+    fn label_parts_and_numbers() {
+        assert_eq!(label_parts("Ai_BRep1_0.25h"), ["Ai", "BRep1", "0.25h"]);
+        assert_eq!(label_parts("Poly I:C_NSCs"), ["Poly I:C", "NSCs"]);
+        assert_eq!(label_parts("cyto 3"), ["cyto", "3"]);
+        assert_eq!(number_tokens("BRep01"), BTreeSet::from(["1".to_string()]));
+    }
+}

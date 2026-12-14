@@ -77,6 +77,12 @@ pub(crate) struct TemplateContext {
     pub detection: Value,
     #[serde(default)]
     pub facts: ProjectFacts,
+    /// Depositor run labels (`<PXD>.run_labels.tsv`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_labels: Vec<crate::design_legend::RunLabel>,
+    /// What the run labels mean (model rules), applied under Rust gates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_legend: Option<crate::design_legend::DesignLegend>,
 }
 
 impl TemplateContext {
@@ -231,7 +237,7 @@ fn is_unresolved(value: &str) -> bool {
 }
 
 /// Organism name without the NEWT common-name suffix: `Homo sapiens (human)`.
-fn organism_name(fact: &str) -> String {
+pub(crate) fn organism_name(fact: &str) -> String {
     let name = name_of(fact);
     match name.find(" (") {
         Some(i) => name[..i].trim().to_string(),
@@ -2665,6 +2671,7 @@ pub(crate) fn project_to_templates(
             format!("{column} filled from {source}"),
         ));
     }
+    crate::design_legend::apply_design_legend(&mut ordered, &mut out_rows, ctx, &mut issues);
     drop_empty_columns(&mut ordered, &mut out_rows, &added_optional);
     // Recommended columns that do not allow `not available` (sample type in
     // templates 2.0.0, for example) are left out when no source gives a
@@ -3122,6 +3129,7 @@ mod tests {
                     sample_protocol: "samples were separated at high pH into fractions".into(),
                     ..Default::default()
                 },
+                ..Default::default()
             },
         };
         let headers = vec!["source name".into(), "comment[data file]".into()];
@@ -4024,6 +4032,7 @@ mod tests {
                 templates: vec!["ms-proteomics".into()],
                 detection: Value::Null,
                 facts: protocol_facts(sample_protocol, ""),
+                ..Default::default()
             },
         };
         let headers = vec!["source name".into(), "comment[data file]".into()];
@@ -4126,6 +4135,7 @@ mod tests {
                 templates: vec!["ms-proteomics".into()],
                 detection: Value::Null,
                 facts: protocol_facts(sample_protocol, ""),
+                ..Default::default()
             },
         };
         let headers = vec!["source name".into(), "comment[data file]".into()];
