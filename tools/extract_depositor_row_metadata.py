@@ -944,20 +944,23 @@ def extract(
                         data_file = resolve(row[block_file], known, stems)
                         if not data_file:
                             continue
+                        start = block_file
+                        end = block_files[block + 1] if block + 1 < len(block_files) else len(header)
+                        columns = {
+                            "condition": next((i for i in block_conditions if start <= i < end), None),
+                            "biological_replicate": next((i for i in block_biological if start <= i < end), None),
+                            "technical_replicate": next((i for i in block_technical if start <= i < end), None),
+                        }
                         prov = {
                             "source_file": source.name,
                             "source_sheet": sheet,
                             "source_row": str(offset),
                         }
-                        for field, columns in (
-                            ("condition", block_conditions),
-                            ("biological_replicate", block_biological),
-                            ("technical_replicate", block_technical),
-                        ):
-                            if block >= len(columns) or columns[block] >= len(row):
+                        for field, column in columns.items():
+                            if column is None or column >= len(row):
                                 continue
                             for output_field, output_value in structured_row_fields(
-                                accession, source, field, row[columns[block]]
+                                accession, source, field, row[column]
                             ):
                                 add_value(values, data_file, output_field, output_value, prov)
                 continue
@@ -970,23 +973,10 @@ def extract(
         if not field_cols and not embedded:
             continue
         if accession == "PXD067559" and "condition" in field_cols:
-            condition_col = field_cols["condition"]
-            for offset, row in enumerate(rows[header_row + 1:], start=header_row + 2):
-                if max(file_col, condition_col) >= len(row):
-                    continue
-                data_file = resolve(row[file_col], known, stems)
-                if not data_file:
-                    continue
-                prov = {
-                    "source_file": source.name,
-                    "source_sheet": sheet,
-                    "source_row": str(offset),
-                }
-                for output_field, output_value in structured_row_fields(
-                    accession, source, "condition", row[condition_col]
-                ):
-                    add_value(values, data_file, output_field, output_value, prov)
-            continue
+            # Compound condition values are handled by structured_row_fields
+            # in the normal row loop below so explicit fraction and replicate
+            # columns remain available to the same data file.
+            pass
         if result_table(header, rows[header_row + 1:], file_col, known, stems):
             continue
         for data_file, (number, source_row) in identical_row_replicates(

@@ -1418,3 +1418,35 @@ class SearchResultSpeciesTest(unittest.TestCase):
             rows = list(csv.DictReader((root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv").read_text().splitlines(), delimiter="\t"))
         organism = {r["data_file"]: r["value"] for r in rows if r["field"] == "organism"}
         self.assertEqual(organism, {"a_1.raw": "Homo sapiens", "a_2.raw": "Homo sapiens"})
+
+
+class DepositorRowMetadataReviewTest(unittest.TestCase):
+    def test_side_by_side_blocks_scope_optional_replicates_to_each_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "design.tsv"
+            path.write_text(
+                "Raw file name\tCondition\t\tRaw file name\tCondition\tTechnical Replicate\n"
+                "a\tCtrl\t\tb\tTreated\t2\n"
+            )
+            out, conflicts = ROWS.extract("PXD056291", [path], {"a.raw": "a.raw", "b.raw": "b.raw"})
+        self.assertEqual(conflicts, [])
+        got = {(r["data_file"], r["field"]): r["value"] for r in out}
+        self.assertNotIn(("a.raw", "technical_replicate"), got)
+        self.assertEqual(got[("b.raw", "technical_replicate")], "2")
+
+    def test_compound_condition_keeps_explicit_fraction_and_replicate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "design.tsv"
+            path.write_text(
+                "File name\tCondition\tFraction\tTechnical Replicate\n"
+                "a.raw\tAi_BRep2_6h\t3\t2\n"
+                "b.raw\tAi_BRep3_6h\t4\t1\n"
+            )
+            out, conflicts = ROWS.extract(
+                "PXD067559", [path], {"a.raw": "a.raw", "b.raw": "b.raw"}
+            )
+        self.assertEqual(conflicts, [])
+        got = {(r["data_file"], r["field"]): r["value"] for r in out}
+        self.assertEqual(got[("a.raw", "biological_replicate")], "2")
+        self.assertEqual(got[("a.raw", "fraction_identifier")], "3")
+        self.assertEqual(got[("a.raw", "technical_replicate")], "2")
