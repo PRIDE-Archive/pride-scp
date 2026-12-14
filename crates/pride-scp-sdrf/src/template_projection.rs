@@ -2635,6 +2635,23 @@ pub(crate) fn project_to_templates(
                         set(v, "project.title".into());
                     }
                 }
+                // `single cell` and `bulk control` are the single-cell
+                // generator's row roles. Without the single-cell template
+                // (no single-cell experiment named in the project text or
+                // file names) they are defaults, not sample types: PXD023854
+                // (gel fractions of parasite lysates), PXD071329 ("bulk"
+                // peptides of a TurboID pulldown), PXD081218 (native
+                // pulldowns). The column is then dropped as an unresolved
+                // recommended column.
+                "characteristics[sample type]"
+                    if !single_cell
+                        && matches!(
+                            existing.trim().to_ascii_lowercase().as_str(),
+                            "single cell" | "bulk control"
+                        ) =>
+                {
+                    value = "not available".into();
+                }
                 _ => {}
             }
             out.push(value);
