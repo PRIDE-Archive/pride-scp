@@ -1263,6 +1263,25 @@ pub(crate) fn resolve_legend(
             }
         }
         let quote_ok = || !verbatim.is_empty() && text_verbatim.contains(&verbatim);
+        // An exact rule on a depositor column titled with the SDRF column
+        // (`disease` for characteristics[disease], PXD030797): the label is
+        // the depositor's own value, so it is evidence as written.
+        let titled = rule.match_kind == "exact" && {
+            let header = rule
+                .column_key
+                .trim()
+                .trim_start_matches(['C', 'c'])
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| legend.columns.get(i.wrapping_sub(1)))
+                .map(|c| normalize(c.rsplit('|').next().unwrap_or("")))
+                .unwrap_or_default();
+            let name = column
+                .split_once('[')
+                .map(|(_, rest)| rest.trim_end_matches(']'))
+                .unwrap_or(column);
+            !header.is_empty() && (header == normalize(name) || header == normalize(column))
+        };
         // Replicate, fraction and individual numbers: the quote must be
         // project text that names the concept, so a numbered label is not
         // read as the wrong kind of number (PXD004998 'experimental
@@ -1330,14 +1349,18 @@ pub(crate) fn resolve_legend(
             } else {
                 let value = rule.value.trim().to_string();
                 let numbered = NUMBER_COLUMNS.contains(&column);
-                if !numbered && !quote_ok() {
+                if !numbered && !titled && !quote_ok() {
                     rejected.push(format!("{column}={value}: quote not in the project text"));
                     break;
                 }
                 // The words of a written value come from the project text: a
                 // label abbreviation ('CRC') is not a value until the text
                 // says what it stands for.
-                let support = quote.clone();
+                let support = if titled {
+                    format!("{quote}{} ", padded(&label))
+                } else {
+                    quote.clone()
+                };
                 if numbered {
                     match positive_integer(&value) {
                         Some(n) if number_tokens(&label).contains(&n) => n,
@@ -1440,7 +1463,30 @@ pub(crate) fn resolve_legend(
             // that is no label of them is not written (PXD014798
             // `cell-free conditioned media`, PXD007073 `normal meninges`).
             let value = if ONTOLOGY_COLUMNS.contains(&column) {
-                match terms.and_then(|t| t.term(column, &value)) {
+                // `plasma` is no label, but the PRIDE-declared organism part
+                // `Blood plasma` that contains it is (PXD030797).
+                let declared = || {
+                    let v: BTreeSet<String> = content_words(&value).into_iter().collect();
+                    let wider: Vec<String> = facts
+                        .organism_parts
+                        .iter()
+                        .map(|d| crate::template_projection::organism_name(d))
+                        .filter(|d| {
+                            let d: BTreeSet<String> = content_words(d).into_iter().collect();
+                            !v.is_empty() && v.is_subset(&d)
+                        })
+                        .collect();
+                    match wider.as_slice() {
+                        [one] => terms.and_then(|t| t.term(column, one)),
+                        _ => None,
+                    }
+                };
+                let term = terms.and_then(|t| t.term(column, &value)).or_else(|| {
+                    (column == "characteristics[organism part]")
+                        .then(declared)
+                        .flatten()
+                });
+                match term {
                     Some(term) => term,
                     None => {
                         rejected.push(format!(
@@ -1858,6 +1904,43 @@ mod tests {
     }
 
     #[test]
+    fn organism_parts_widen_to_the_declared_label() {
+        let mut terms = OntologyTerms::default();
+        for label in ["blood plasma", "kidney"] {
+            terms.insert("characteristics[organism part]", label);
+        }
+        let col = "t.txt||Sample".to_string();
+        let l = labels(&[("a.raw", &col, "PS1"), ("b.raw", &col, "T2")]);
+        let runs: Vec<String> = ["a.raw", "b.raw"].map(String::from).to_vec();
+        let columns: Vec<String> = label_columns(&labels_with_file_names(&l, &runs))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        let key = format!("C{}", columns.iter().position(|c| *c == col).unwrap() + 1);
+        let facts = ProjectFacts {
+            organism_parts: vec![
+                "Kidney|BTO:0000671".into(),
+                "Blood plasma|BTO:0000131".into(),
+            ],
+            ..Default::default()
+        };
+        let op = "characteristics[organism part]";
+        let q = "performed on kidney (n=3) and plasma (n=3) samples";
+        let legend = DesignLegend {
+            columns,
+            text: format!(" {q} "),
+            rules: vec![
+                rule(&key, "exact", "PS1", "", 0, op, "plasma", q),
+                rule(&key, "exact", "T2", "", 0, op, "kidney", q),
+            ],
+            ..Default::default()
+        };
+        let (values, rejected) = resolve_legend(&legend, &l, &runs, &facts, Some(&terms));
+        assert_eq!(values["a.raw"][op], "Blood plasma", "{rejected:?}");
+        assert_eq!(values["b.raw"][op], "kidney", "{rejected:?}");
+    }
+
+    #[test]
     fn ontology_terms_accept_labels_and_their_plurals_only() {
         let mut terms = OntologyTerms::default();
         for label in [
@@ -2113,6 +2196,41 @@ mod tests {
             rejected.iter().any(|r| r.contains("different values")),
             "{rejected:?}"
         );
+    }
+
+    #[test]
+    fn depositor_columns_titled_with_the_sdrf_column_are_evidence() {
+        let col = "meta.txt||treatment".to_string();
+        let l = labels(&[("a.raw", &col, "heat shock"), ("b.raw", &col, "HS")]);
+        let runs: Vec<String> = ["a.raw", "b.raw"].map(String::from).to_vec();
+        let columns: Vec<String> = label_columns(&labels_with_file_names(&l, &runs))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        let key = format!("C{}", columns.iter().position(|c| *c == col).unwrap() + 1);
+        let d = "characteristics[treatment]";
+        let legend = DesignLegend {
+            columns,
+            text: " kidney and plasma samples ".into(),
+            rules: vec![
+                rule(
+                    &key,
+                    "exact",
+                    "heat shock",
+                    "",
+                    0,
+                    d,
+                    "heat shock",
+                    "a paraphrase",
+                ),
+                // The label is the value: an abbreviation stays unsupported.
+                rule(&key, "exact", "HS", "", 0, d, "heat shock", "a paraphrase"),
+            ],
+            ..Default::default()
+        };
+        let (values, rejected) = resolve_legend(&legend, &l, &runs, &ProjectFacts::default(), None);
+        assert_eq!(values["a.raw"][d], "heat shock", "{rejected:?}");
+        assert!(!values.contains_key("b.raw"), "{values:?}");
     }
 
     #[test]
