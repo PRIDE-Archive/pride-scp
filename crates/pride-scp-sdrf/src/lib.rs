@@ -7159,6 +7159,43 @@ fn materialize_registered_sources(evidence: &mut DatasetEvidence, action: &str) 
         );
     }
 
+    let fetch_result = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|value| {
+            value.get("accession").and_then(|v| v.as_str()) == Some(evidence.accession.as_str())
+        })
+        .ok_or_else(|| {
+            anyhow!(
+                "{} returned no result for accession {}",
+                script.display(),
+                evidence.accession
+            )
+        })?;
+    if fetch_result.get("error").is_some()
+        || (fetch_result
+            .get("tables")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            == 0
+            && fetch_result
+                .get("row_values")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                == 0
+            && fetch_result
+                .get("run_labels")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                == 0)
+    {
+        bail!(
+            "{} returned no usable materialization for accession {}",
+            script.display(),
+            evidence.accession
+        );
+    }
+
     let source_dir = annotations.join(&evidence.accession).join("sources");
     if source_dir.is_dir() {
         let mut discovered = fs::read_dir(&source_dir)?
