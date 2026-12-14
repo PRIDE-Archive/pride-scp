@@ -1596,11 +1596,87 @@ fn injection_index_replicates(files: &[String], declared: Option<u32>) -> HashMa
         .collect()
 }
 
-/// Run-level TMT label when TMT is the only labelling chemistry that the
-/// project record or data file names give and no plex resolves the reporter
-/// channels. The rows stay one per run; `template_multiplex_label_unresolved`
+/// Labelling chemistries that the project protocol states it applied to the
+/// samples: `labeled with TMT10plex`, `iTRAQ labeling`, `TMTpro on lysine
+/// residues`, `reductive dimethylation`, `triple SILAC`. A bare mention (a
+/// reference title, `label-free and TMT approaches`) is not enough.
+///
+/// On the manually curated corpus this fires on 1015 (even) and 1084 (odd)
+/// projects. Of 15 randomly drawn ones whose curated label is label free, 14
+/// state the labelling of their own samples (for example `labelled using
+/// TMT10-plex reagent`, `iTRAQ 8-plex kit was used`); the curated label free
+/// is wrong there. Hence a project-wide label free never stands with it.
+pub(crate) fn explicit_label_chemistry(facts: &ProjectFacts) -> BTreeSet<&'static str> {
+    static PATTERNS: std::sync::OnceLock<Vec<(&'static str, Regex)>> = std::sync::OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        let tmt = r"(?:tmt(?:pro)?(?:[\s-]*\d+[\s-]*plex)?|tandem mass tags?)(?:\s*\(tmt(?:pro)?\))?";
+        let itraq = r"(?:itraq(?:[\s-]*\d+[\s-]*plex)?|isobaric tags? for relative and absolute quantitation)(?:\s*\(itraq\))?";
+        let isobaric = |c: &str| {
+            format!(
+                r"label(?:l)?ed\s+(?:\w+\s+){{0,4}}(?:with|using|by)\s+(?:the\s+)?(?:\S+\s+){{0,3}}{c}|(?:\d+[\s-]*plex[\s-]+)?{c}(?:[\s-]+(?:isobaric|mass|labell?ing|labell?ed|reagents?|kits?|based|tags?|labels?)){{1,3}}|{c}[\s-]*label|{c}\w*\s+(?:on|at)\s+(?:the\s+)?(?:lysine|peptide|n-?term)"
+            )
+        };
+        vec![
+            ("tmt", Regex::new(&isobaric(tmt)).unwrap()),
+            ("itraq", Regex::new(&isobaric(itraq)).unwrap()),
+            (
+                "dimethyl",
+                Regex::new(r"reductive(?:ly)?\s+dimethyl|dimethyl(?:ation)?[\s-]+label|stable[\s-]+isotope[\s-]+dimethyl|dimethyl[\s-]+labell?ed").unwrap(),
+            ),
+            (
+                "silac",
+                Regex::new(r"\bsilac\b[\s-]+(?:label|medi|heavy|light|ratio|quant)|(?:heavy|light)[\s-]+silac|labell?ed\s+(?:with|by)\s+silac|\b(?:standard|triple|double|duplex|triplex|super)[\s-]+silac\b").unwrap(),
+            ),
+        ]
+    });
+    let prose = format!(
+        "{} {} {} {}",
+        facts.title, facts.description, facts.sample_protocol, facts.data_protocol
+    )
+    .to_ascii_lowercase();
+    let turbo_tmt = Regex::new(r"\bturbo\s*-?\s*tmt\b").unwrap();
+    let prose = turbo_tmt.replace_all(&prose, " ");
+    patterns
+        .iter()
+        .filter(|(_, re)| re.is_match(&prose))
+        .map(|(name, _)| *name)
+        .collect()
+}
+
+/// A label free value on every row contradicts a protocol that labels its
+/// samples. The label cells are cleared so that the run-level TMT label or
+/// the unresolved-label error applies instead.
+fn clear_contradicted_label_free(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    chemistry: &BTreeSet<&'static str>,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let Some(j) = headers.iter().position(|h| h == "comment[label]") else {
+        return;
+    };
+    let label_free = |v: &str| v.to_ascii_lowercase().contains("label free");
+    if rows.is_empty() || !rows.iter().all(|r| label_free(&r[j])) {
+        return;
+    }
+    for row in rows.iter_mut() {
+        row[j] = "not available".into();
+    }
+    issues.push(issue(
+        "comment[label]",
+        "template_label_free_contradicted",
+        format!(
+            "label free on every row removed: the protocol labels its samples ({})",
+            chemistry.iter().copied().collect::<Vec<_>>().join(", ")
+        ),
+    ));
+}
+
+/// Run-level TMT (iTRAQ, dimethyl) label when it is the only labelling
+/// chemistry that the project record or data file names give and no plex
+/// resolves the reporter channels. The rows stay one per run; `template_multiplex_label_unresolved`
 /// still reports the missing channel map.
-fn generic_tmt_label(facts: &ProjectFacts, files: &[String]) -> Option<(&'static str, String)> {
+fn generic_run_label(facts: &ProjectFacts, files: &[String]) -> Option<(&'static str, String)> {
     let text = format!(
         "{} {} {} {} {} {}",
         facts.quantification_methods.join(" "),
@@ -1621,16 +1697,45 @@ fn generic_tmt_label(facts: &ProjectFacts, files: &[String]) -> Option<(&'static
         .quantification_methods
         .iter()
         .any(|q| name_of(q).to_ascii_lowercase().contains("tmt"));
-    (tmt.is_match(&text) && !other.is_match(&text)).then(|| {
-        (
+    if tmt.is_match(&text) && !other.is_match(&text) {
+        return Some((
             "NT=TMT;AC=PRIDE:0000314",
             if quant_tmt {
                 "PRIDE quantification method TMT; no reporter channel map in the sources".into()
             } else {
                 "TMT named in the project record; no reporter channel map in the sources".into()
             },
-        )
-    })
+        ));
+    }
+    // iTRAQ or dimethyl: the protocol states that it labelled the samples
+    // with that chemistry and the record names no other chemistry.
+    let chemistry = explicit_label_chemistry(facts);
+    let named = |re: &str| Regex::new(re).unwrap().is_match(&text);
+    let others = |own: &str| {
+        [
+            ("tmt", r"\btmt(?:pro)?\b|\btmt(?:pro)?\d|tandem mass tag"),
+            ("itraq", r"itraq"),
+            ("dimethyl", r"\bdimethyl"),
+            ("other", r"silac|\bicat\b|neucode|\b15n\b|metabolic(?:ally)? label"),
+        ]
+        .iter()
+        .any(|(name, re)| *name != own && named(re))
+    };
+    if chemistry.len() == 1 && chemistry.contains("itraq") && !others("itraq") {
+        return Some((
+            "NT=iTRAQ;AC=PRIDE:0000530",
+            "the protocol labels the samples with iTRAQ; no reporter channel map in the sources"
+                .into(),
+        ));
+    }
+    if chemistry.len() == 1 && chemistry.contains("dimethyl") && !others("dimethyl") {
+        return Some((
+            "NT=dimethyl labeling;AC=PRIDE:0000513",
+            "the protocol labels the samples by dimethylation; no channel map in the sources"
+                .into(),
+        ));
+    }
+    None
 }
 
 /// True when no labeling reagent word occurs in the project record or the
@@ -1938,7 +2043,7 @@ pub(crate) fn project_to_templates(
             ),
         ));
     }
-    let (project_rows, multiplex_expanded) =
+    let (mut project_rows, multiplex_expanded) =
         match crate::template_multiplex::expand_multiplex_rows(headers, &rows, facts) {
             Some((expanded, expansion_issues)) => {
                 issues.extend(expansion_issues);
@@ -1946,6 +2051,10 @@ pub(crate) fn project_to_templates(
             }
             None => (rows.clone(), false),
         };
+    let label_chemistry = explicit_label_chemistry(facts);
+    if !multiplex_expanded && !label_chemistry.is_empty() {
+        clear_contradicted_label_free(headers, &mut project_rows, &label_chemistry, &mut issues);
+    }
     let columns = reg.columns_for(&ctx.templates);
     let (mods, mod_sources) = dataset_modifications(facts);
     let search_mods = search_modifications(&evidence.metadata_scaffold.row_values);
@@ -2077,7 +2186,7 @@ pub(crate) fn project_to_templates(
     let injection_reps = injection_index_replicates(&unique_files, declared_tech_reps.flatten());
     let repeat_token_present = unique_files.iter().any(|f| has_bounded_repeat_token(f));
     let label_free_by_absence = no_label_reagent(facts, &files);
-    let generic_tmt_label = generic_tmt_label(facts, &files);
+    let generic_run_label = generic_run_label(facts, &files);
     // The DDA default does not apply when detection declared the DIA template
     // (its evidence can be a project keyword that `dda_by_absence` does not
     // read).
@@ -2418,7 +2527,7 @@ pub(crate) fn project_to_templates(
                             "no labeling reagent word in the project record or data file names"
                                 .into(),
                         );
-                    } else if let Some((term, source)) = &generic_tmt_label {
+                    } else if let Some((term, source)) = &generic_run_label {
                         set(term.to_string(), source.clone());
                     }
                 }
@@ -2637,7 +2746,7 @@ pub(crate) fn project_to_templates(
                 .iter()
                 .all(|row| row.get(label_idx).is_some_and(|value| !is_missing(value)))
         });
-    if multiplexed && !multiplex_expanded && !labels_resolved {
+    if (multiplexed || !label_chemistry.is_empty()) && !multiplex_expanded && !labels_resolved {
         issues.push(ValidationIssue {
             level: "error".into(),
             code: "template_multiplex_label_unresolved".into(),
@@ -3316,15 +3425,65 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            generic_tmt_label(&tmt_only, &files).map(|(t, _)| t),
+            generic_run_label(&tmt_only, &files).map(|(t, _)| t),
             Some("NT=TMT;AC=PRIDE:0000314")
         );
         let tmt_silac = ProjectFacts {
             sample_protocol: "SILAC heavy cells".into(),
             ..tmt_only.clone()
         };
-        assert!(generic_tmt_label(&tmt_silac, &files).is_none());
-        assert!(generic_tmt_label(&turbo, &files).is_none());
+        assert!(generic_run_label(&tmt_silac, &files).is_none());
+        assert!(generic_run_label(&turbo, &files).is_none());
+        let itraq = ProjectFacts {
+            sample_protocol: "peptides were labeled with iTRAQ 8-plex reagents".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            generic_run_label(&itraq, &files).map(|(t, _)| t),
+            Some("NT=iTRAQ;AC=PRIDE:0000530")
+        );
+        let dimethyl = ProjectFacts {
+            sample_protocol: "peptides were dimethyl-labeled".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            generic_run_label(&dimethyl, &files).map(|(t, _)| t),
+            Some("NT=dimethyl labeling;AC=PRIDE:0000513")
+        );
+        let itraq_silac = ProjectFacts {
+            description: "SILAC heavy cells".into(),
+            ..itraq.clone()
+        };
+        assert!(generic_run_label(&itraq_silac, &files).is_none());
+        // Explicit labelling statements, not bare mentions.
+        let chem = |s: &str| {
+            explicit_label_chemistry(&ProjectFacts {
+                sample_protocol: s.into(),
+                ..Default::default()
+            })
+            .into_iter()
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(chem("peptides were labelled with TMT10plex reagents"), ["tmt"]);
+        assert_eq!(chem("TMTpro on lysine residues and peptide N termini (+304.2071 Da)"), ["tmt"]);
+        assert_eq!(chem("8-plex iTRAQ reagents were used"), ["itraq"]);
+        assert_eq!(chem("peptides were dimethyl-labeled"), ["dimethyl"]);
+        assert_eq!(chem("For the triple SILAC, Light, Medium and Heavy cells were mixed"), ["silac"]);
+        assert!(chem("a tool for normalization of TMT and label-free data").is_empty());
+        assert!(chem("MS2 at 15000 with TurboTMT set as off").is_empty());
+        let headers = vec!["comment[label]".to_string()];
+        let mut rows = vec![vec!["NT=label free sample;AC=MS:1002038".to_string()]; 2];
+        let mut issues = Vec::new();
+        clear_contradicted_label_free(&headers, &mut rows, &["tmt"].into(), &mut issues);
+        assert!(rows.iter().all(|r| r[0] == "not available"));
+        assert_eq!(issues[0].code, "template_label_free_contradicted");
+        // Per-row labels from a row source stay.
+        let mut mixed = vec![
+            vec!["NT=label free sample;AC=MS:1002038".to_string()],
+            vec!["NT=SILAC heavy;AC=PRIDE:0000325".to_string()],
+        ];
+        clear_contradicted_label_free(&headers, &mut mixed, &["silac"].into(), &mut issues);
+        assert!(mixed[0][0].contains("label free"));
         assert!(dda_by_absence(&mods, &files).is_some());
         assert!(dda_by_absence(&mods, &["WT_DIA_1.raw".to_string()]).is_none());
         let prm = ProjectFacts {
