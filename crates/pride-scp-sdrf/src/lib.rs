@@ -4156,7 +4156,8 @@ fn apply_depositor_row_values(
                         && row_values
                             .iter()
                             .filter(|v| v.field == item.field)
-                            .map(|v| v.value.trim().to_ascii_lowercase())
+                            .filter_map(|v| canonical_depositor_value(&v.field, &v.value, evidence))
+                            .map(|v| v.trim().to_ascii_lowercase())
                             .collect::<BTreeSet<_>>()
                             .len()
                             > 1)
