@@ -11278,7 +11278,7 @@ fn compile_workspace_with_trusted_partial_sdrf(
     ));
 
     let biological_replicate_issues =
-        crate::apply_evidence_backed_biological_replicate(&headers, &mut rows, evidence);
+        crate::apply_evidence_backed_biological_replicate(&mut headers, &mut rows, evidence);
     deterministic_repairs.extend(
         biological_replicate_issues
             .iter()

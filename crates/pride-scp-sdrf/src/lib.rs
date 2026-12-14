@@ -9728,13 +9728,13 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
 /// evidence bundle of the run that produced it, and write the result.
 /// Returns one line per pass that changed rows.
 pub fn rerun_sdrf_late_passes(sdrf: &Path, evidence: &Path, output: &Path) -> Result<Vec<String>> {
-    let (headers, mut rows) = read_existing_sdrf_table(sdrf)?;
+    let (mut headers, mut rows) = read_existing_sdrf_table(sdrf)?;
     let evidence: DatasetEvidence = serde_json::from_str(
         &fs::read_to_string(evidence)
             .with_context(|| format!("read evidence {}", evidence.display()))?,
     )
     .with_context(|| format!("parse evidence {}", evidence.display()))?;
-    let issues = apply_evidence_backed_biological_replicate(&headers, &mut rows, &evidence);
+    let issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
     write_sdrf(output, &headers, &rows)?;
     Ok(issues
         .into_iter()
@@ -9766,7 +9766,7 @@ fn explicit_single_biological_source_refs(evidence: &DatasetEvidence) -> Vec<Str
 /// Late row passes that need final rows: commercial digest/standard control
 /// rows get non-cell identifiers, then single-source biological replicates.
 fn apply_evidence_backed_biological_replicate(
-    headers: &[String],
+    headers: &mut Vec<String>,
     rows: &mut [Vec<String>],
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
@@ -9784,6 +9784,7 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_multicell_rows(headers, rows));
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
+    issues.extend(apply_depositor_row_values(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
@@ -19463,7 +19464,7 @@ mod tests {
             annotation_sources: vec![],
             prideqc_runtime: None, template_context: Default::default(),
         };
-        let headers = vec![
+        let mut headers = vec![
             "source name".into(),
             "characteristics[biological replicate]".into(),
             SC_SAMPLE_TYPE.into(),
@@ -19477,7 +19478,7 @@ mod tests {
             vec!["carrier".into(), "2".into(), "bulk".into()],
             vec!["blank".into(), "not applicable".into(), "empty".into()],
         ];
-        let issues = apply_evidence_backed_biological_replicate(&headers, &mut rows, &evidence);
+        let issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
         let replicate =
             header_first_index(&headers, "characteristics[biological replicate]").unwrap();
         assert_eq!(rows[0][replicate], "1");
@@ -19495,7 +19496,7 @@ mod tests {
             ..evidence
         };
         assert!(apply_evidence_backed_biological_replicate(
-            &headers,
+            &mut headers,
             &mut no_evidence_rows,
             &no_evidence
         )
@@ -22552,7 +22553,7 @@ mod v18_generalization_tests {
             ev("E2", "pride_project", "project:organisms[0].name", "Homo sapiens (human)"),
             ev("E3", "pride_project", "project:organisms[1].name", "Mus musculus (mouse)"),
         ];
-        let headers = [
+        let mut headers = [
             "source name",
             "characteristics[organism]",
             SC_SAMPLE_TYPE,
@@ -22589,7 +22590,7 @@ mod v18_generalization_tests {
             row("s4", "single cell", "LL_HYEA_250pg.raw", "ftp://x/HYE.zip"),
             row("s5", "bulk control", "x_K562_bulk.raw", "ftp://x/a.zip"),
         ];
-        apply_evidence_backed_biological_replicate(&headers, &mut rows, &evidence);
+        apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
         let org = |i: usize| rows[i][1].as_str();
         assert_eq!(org(0), "Homo sapiens");
         assert_eq!(org(1), "Mus musculus");
@@ -23652,6 +23653,30 @@ mod v18_generalization_tests {
         assert!(issues
             .iter()
             .any(|i| i.code == "depositor_row_values_applied"));
+    }
+
+    #[test]
+    fn late_row_pass_applies_source_backed_depositor_organisms() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![DepositorRowValue {
+            data_file: "sample_human.raw".into(),
+            field: "organism".into(),
+            value: "Homo sapiens".into(),
+            source: "PXD019521.samples.tsv:Samples:7".into(),
+        }];
+        let evidence = evidence_with(scaffold);
+        let mut headers = vec![
+            "characteristics[organism]".to_string(),
+            "comment[data file]".to_string(),
+        ];
+        let mut rows = vec![vec!["not available".into(), "sample_human.raw".into()]];
+
+        let issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][0], "Homo sapiens");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "depositor_row_values_applied"));
     }
 
     #[test]
