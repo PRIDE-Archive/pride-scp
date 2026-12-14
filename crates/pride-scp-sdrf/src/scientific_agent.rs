@@ -8969,6 +8969,11 @@ fn sole_branch_organism_as_project(
     let [branch] = state.branches.as_slice() else {
         return None;
     };
+    // A branch-only organism claim cannot be promoted to a project taxon when
+    // repository rows exist without an explicit row-scoped applicability link.
+    if !evidence.raw_files.is_empty() {
+        return None;
+    }
     let organism = |claim: &ScientificClaim| claim.concept_type == "organism";
     if !branch.linked_raw_files.is_empty()
         || !branch.row_selectors.is_empty()
