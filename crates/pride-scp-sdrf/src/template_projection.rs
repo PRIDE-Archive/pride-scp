@@ -1439,6 +1439,102 @@ fn acquisition_from_text(facts: &ProjectFacts) -> Option<(&'static str, String)>
     }
 }
 
+/// Recover a dataset-wide acquisition only when trusted publication or
+/// supplement evidence independently agrees on one method.  Evidence that
+/// merely mentions both methods, or unrelated evidence with no method, is
+/// ignored rather than treated as a contradiction.
+fn acquisition_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'static str, String)> {
+    let mut hits = BTreeSet::new();
+    let mut refs = BTreeSet::new();
+    let dda = Regex::new(r"data[- ]dependent|\bdda\b|\btop[- ]?\d{1,2}\b").unwrap();
+    let dia = Regex::new(r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef").unwrap();
+    for item in evidence {
+        let source = format!("{} {}", item.source_kind, item.source_label).to_ascii_lowercase();
+        if !(source.contains("publication")
+            || source.contains("manuscript")
+            || source.contains("supplement"))
+        {
+            continue;
+        }
+        let text = item.text.to_ascii_lowercase();
+        let (d, i) = (dda.is_match(&text), dia.is_match(&text));
+        if d ^ i {
+            hits.insert(if d { "dda" } else { "dia" });
+            refs.insert(item.id.clone());
+        }
+    }
+    (hits.len() == 1).then(|| {
+        if hits.contains("dda") {
+            (
+                "NT=data-dependent acquisition;AC=PRIDE:0000627",
+                format!("publication/supplement evidence {:?}", refs),
+            )
+        } else {
+            (
+                "Data-independent acquisition",
+                format!("publication/supplement evidence {:?}", refs),
+            )
+        }
+    })
+}
+
+/// Recover one label chemistry from publication or supplement evidence only
+/// when all recognized evidence items agree.  This avoids broadcasting a label
+/// mentioned for a comparison arm or an unrelated assay.
+fn label_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'static str, String)> {
+    let patterns = [
+        (
+            "tmt",
+            Regex::new(r"\btmt(?:pro)?(?:[ -]?\d+[ -]?plex)?\b|tandem mass tags?").unwrap(),
+            "NT=TMT;AC=PRIDE:0000314",
+        ),
+        (
+            "itraq",
+            Regex::new(r"\bitraq(?:[ -]?\d+[ -]?plex)?\b").unwrap(),
+            "NT=iTRAQ;AC=PRIDE:0000315",
+        ),
+        (
+            "silac",
+            Regex::new(r"\bsilac\b").unwrap(),
+            "NT=SILAC;AC=PRIDE:0000316",
+        ),
+        (
+            "dimethyl",
+            Regex::new(r"reductive(?:ly)? dimethyl|dimethyl(?:ation)? label").unwrap(),
+            "NT=dimethyl labeling;AC=PRIDE:0000317",
+        ),
+    ];
+    let mut hits = BTreeSet::new();
+    let mut refs = BTreeSet::new();
+    for item in evidence {
+        let source = format!("{} {}", item.source_kind, item.source_label).to_ascii_lowercase();
+        if !(source.contains("publication")
+            || source.contains("manuscript")
+            || source.contains("supplement"))
+        {
+            continue;
+        }
+        let text = item.text.to_ascii_lowercase();
+        let found: Vec<_> = patterns
+            .iter()
+            .filter(|(_, re, _)| re.is_match(&text))
+            .map(|(n, _, _)| *n)
+            .collect();
+        if found.len() == 1 {
+            hits.insert(found[0]);
+            refs.insert(item.id.clone());
+        }
+    }
+    if hits.len() != 1 {
+        return None;
+    }
+    let name = hits.iter().next().copied().unwrap();
+    patterns
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, _, term)| (*term, format!("publication/supplement evidence {:?}", refs)))
+}
+
 /// SDRF instrument term from the PRIDE project record (`name|accession`).
 fn instrument_term(fact: &str) -> Option<String> {
     let accession = fact.split('|').nth(1)?.trim();
@@ -2849,7 +2945,8 @@ pub(crate) fn project_to_templates(
     let fractionated = mentions_fractionation(facts);
     let declared_fraction_count = declared_fraction_count(facts);
     let tech_reps = injection_tech_reps;
-    let acquisition = acquisition_from_text(facts);
+    let acquisition =
+        acquisition_from_text(facts).or_else(|| acquisition_from_evidence(&evidence.evidence));
     let enzyme = protocol_enzyme(facts, &evidence.evidence);
     let files: Vec<String> = data_col
         .map(|j| project_rows.iter().map(|r| r[j].clone()).collect())
@@ -2880,7 +2977,8 @@ pub(crate) fn project_to_templates(
     let declared_tech_reps = tech_reps.then(|| declared_technical_replicate_count(facts));
     let injection_reps = injection_index_replicates(&unique_files, declared_tech_reps.flatten());
     let label_free_by_absence = no_label_reagent(facts, &files);
-    let generic_run_label = generic_run_label(facts, &files);
+    let generic_run_label =
+        generic_run_label(facts, &files).or_else(|| label_from_evidence(&evidence.evidence));
     // The DDA default does not apply when detection declared the DIA template
     // (its evidence can be a project keyword that `dda_by_absence` does not
     // read).
