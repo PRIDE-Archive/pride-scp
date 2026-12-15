@@ -144,6 +144,7 @@ def cleavage_term(value: str) -> str | None:
 # SDRF-style headers (`characteristics[organism]`, `comment[data file]`) name
 # the field inside the brackets.
 SDRF_HEADER = re.compile(r"(?i)^\s*(?:characteristics|comment|factor ?value)\s*\[(.*)\]\s*$")
+FACTOR_HEADER = re.compile(r"(?i)^\s*factor\s*value\s*\[(.+)\]\s*$")
 CELLOSAURUS = re.compile(r"^CVCL_[A-Z0-9]{4}$")
 DIANN_TRYPSIN_CUT = re.compile(r"--cut\s+['\"]?K\*,R\*(?:,!\*P)?['\"]?(?:\s|$)")
 TRYPSIN = "NT=Trypsin;AC=MS:1001251"
@@ -1041,7 +1042,8 @@ def extract(
                 for value, prov in by_value.items():
                     values.setdefault(key, {}).setdefault(value, prov)
             continue
-        header = [SDRF_HEADER.sub(r"\1", c) for c in rows[header_row]]
+        raw_header = rows[header_row]
+        header = [SDRF_HEADER.sub(r"\1", c) for c in raw_header]
         if found is not None and found[0] == header_row:
             file_col = found[1]
         else:
@@ -1086,6 +1088,13 @@ def extract(
         field_cols = {
             field: i for field, rx in FIELD_HEADERS.items() for i, c in enumerate(header) if rx.match(c)
         }
+        # Preserve arbitrary SDRF factor columns from depositor design tables.
+        # Their names are semantic evidence, so keep the exact factor name and
+        # let the Rust projection layer add the corresponding output column.
+        for i, c in enumerate(raw_header):
+            match = FACTOR_HEADER.match(c)
+            if match:
+                field_cols[f"factor value[{match.group(1).strip()}]"] = i
         range_col = next((i for i, c in enumerate(header) if RANGE_HEADER.match(c)), None)
         archive_col = next((i for i, c in enumerate(header) if ARCHIVE_HEADER.match(c)), None)
         embedded = embedded_fraction_values(rows, header_row, file_col, known, stems)

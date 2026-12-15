@@ -266,6 +266,26 @@ def xlsx_bytes(rows: list[list[str]], merges: list[str]) -> bytes:
 
 
 class DepositorRowMetadataTest(unittest.TestCase):
+    def test_explicit_factor_columns_are_preserved_as_row_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "design.tsv"
+            path.write_text(
+                "data file\tfactor value[DHX35 variant]\tfactor value[ATP treatment]\n"
+                "minus1WT.raw\tWT\tabsence of ATP\n"
+                "plus1mut.raw\tK83A\tpresence of ATP\n"
+            )
+            out, conflicts = ROWS.extract(
+                "PXD000001",
+                [path],
+                {"minus1wt.raw": "minus1WT.raw", "plus1mut.raw": "plus1mut.raw"},
+            )
+        self.assertEqual(conflicts, [])
+        got = {(r["data_file"], r["field"]): r["value"] for r in out}
+        self.assertEqual(got[("minus1WT.raw", "factor value[DHX35 variant]")], "WT")
+        self.assertEqual(got[("minus1WT.raw", "factor value[ATP treatment]")], "absence of ATP")
+        self.assertEqual(got[("plus1mut.raw", "factor value[DHX35 variant]")], "K83A")
+        self.assertEqual(got[("plus1mut.raw", "factor value[ATP treatment]")], "presence of ATP")
+
     def test_sdrf_cleavage_agent_column_gives_psi_ms_terms(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "srdf.tsv"

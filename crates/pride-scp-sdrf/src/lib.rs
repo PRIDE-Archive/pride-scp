@@ -2924,7 +2924,10 @@ fn load_depositor_row_values(
             let get = |i: Option<usize>| i.and_then(|i| rec.get(i)).unwrap_or("").trim();
             let field = get(Some(field_i)).to_ascii_lowercase();
             let value = get(Some(value_i)).to_string();
-            if !DEPOSITOR_ROW_FIELDS.contains(&field.as_str()) || is_missing_cell_value(&value) {
+            let factor_field = field.starts_with("factor value[") && field.ends_with(']');
+            if (!DEPOSITOR_ROW_FIELDS.contains(&field.as_str()) && !factor_field)
+                || is_missing_cell_value(&value)
+            {
                 continue;
             }
             let named = get(Some(file_i));
@@ -4089,13 +4092,12 @@ fn apply_depositor_row_values(
     let source_headers = row_values
         .iter()
         .filter_map(|item| {
-            metadata_scaffold_header(&item.field)
-                .or_else(|| field_existing_header(&item.field))
+            depositor_row_value_header(&item.field)
                 .filter(|_| canonical_depositor_value(&item.field, &item.value, evidence).is_some())
         })
         .collect::<BTreeSet<_>>();
     for header in source_headers {
-        append_header(headers, rows, header);
+        append_header(headers, rows, &header);
     }
     let Some(data_idx) = header_first_index(headers, "comment[data file]") else {
         return issues;
@@ -4123,18 +4125,16 @@ fn apply_depositor_row_values(
             .iter()
             .filter(|v| v.data_file.to_ascii_lowercase() == data_file)
         {
-            let Some(header) = metadata_scaffold_header(&item.field)
-                .or_else(|| field_existing_header(&item.field))
-            else {
+            let Some(header) = depositor_row_value_header(&item.field) else {
                 continue;
             };
             let Some(canonical) = canonical_depositor_value(&item.field, &item.value, evidence)
             else {
                 continue;
             };
-            let value = serialized_field_value(header, &canonical);
+            let value = serialized_field_value(&header, &canonical);
             for (j, h) in headers.iter().enumerate() {
-                if h != header && h != &format!("factor value[{}]", header_term(header)) {
+                if h != &header && h != &format!("factor value[{}]", header_term(&header)) {
                     continue;
                 }
                 let current = row[j].trim().to_string();
@@ -4142,7 +4142,7 @@ fn apply_depositor_row_values(
                     .metadata_scaffold
                     .values
                     .get(&item.field)
-                    .map(|v| serialized_field_value(header, v))
+                    .map(|v| serialized_field_value(&header, v))
                     .is_some_and(|v| v.eq_ignore_ascii_case(&current));
                 // A list of several instruments ("Q Exactive HF-X, Orbitrap
                 // Exploris 480, and Q Exactive HF") is the project list, not
@@ -4551,6 +4551,9 @@ fn canonical_depositor_value(
     evidence: &DatasetEvidence,
 ) -> Option<String> {
     let v = value.trim();
+    if field.starts_with("factor value[") && field.ends_with(']') {
+        return (!v.is_empty() && !is_missing_cell_value(v)).then(|| v.to_string());
+    }
     match field {
         "organism" => canonical_depositor_organism(v, evidence),
         "proteomics_data_acquisition_method" => {
@@ -8305,6 +8308,15 @@ fn field_existing_header(field: &str) -> Option<&'static str> {
         "reference_channel" => Some(SC_REFERENCE_CHANNEL),
         _ => None,
     }
+}
+
+fn depositor_row_value_header(field: &str) -> Option<String> {
+    if field.starts_with("factor value[") && field.ends_with(']') {
+        return Some(field.to_string());
+    }
+    metadata_scaffold_header(field)
+        .or_else(|| field_existing_header(field))
+        .map(str::to_string)
 }
 
 fn concrete_table_value(value: &str) -> bool {
