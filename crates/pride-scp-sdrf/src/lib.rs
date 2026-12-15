@@ -4567,6 +4567,12 @@ fn canonical_depositor_value(
                 "dia" | "data-independent acquisition" | "diapasef" | "dia-pasef" => {
                     Some("Data-independent acquisition".into())
                 }
+                "prm" | "parallel reaction monitoring" | "parallel-reaction monitoring" => {
+                    Some("NT=Parallel reaction monitoring;AC=PRIDE:0000629".into())
+                }
+                "srm" | "selected reaction monitoring" | "mrm" => {
+                    Some("NT=Selected reaction monitoring;AC=PRIDE:0000630".into())
+                }
                 _ => None,
             }
         }
@@ -5682,6 +5688,29 @@ fn structured_single_cell_run_metadata(
 fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
     if let Some(structured) = structured_project_acquisition(evidence) {
         return Some(structured);
+    }
+    let prm_refs = refs_for_predicate(evidence, "proteomics_data_acquisition_method", |hay| {
+        hay.contains("parallel reaction monitoring")
+            || hay.contains("parallel-reaction monitoring")
+            || Regex::new(r"\bprm\b").unwrap().is_match(hay)
+    });
+    let srm_refs = refs_for_predicate(evidence, "proteomics_data_acquisition_method", |hay| {
+        hay.contains("selected reaction monitoring") || hay.contains("scheduled srm")
+    });
+    if !prm_refs.is_empty() {
+        return Some((
+            "NT=Parallel reaction monitoring;AC=PRIDE:0000629".into(),
+            prm_refs,
+        ));
+    }
+    if !srm_refs.is_empty() {
+        return Some((
+            "NT=Selected reaction monitoring;AC=PRIDE:0000630".into(),
+            srm_refs,
+        ));
+    }
+    if !prm_refs.is_empty() || !srm_refs.is_empty() {
+        return None;
     }
     let dda_refs = refs_for_predicate(evidence, "proteomics_data_acquisition_method", |hay| {
         acquisition_text_is_dda(hay)
@@ -23857,6 +23886,22 @@ mod v18_generalization_tests {
         assert_eq!(
             c("proteomics_data_acquisition_method", "DDA").as_deref(),
             Some("NT=data-dependent acquisition;AC=PRIDE:0000627")
+        );
+        assert_eq!(
+            c("proteomics_data_acquisition_method", "PRM").as_deref(),
+            Some("NT=Parallel reaction monitoring;AC=PRIDE:0000629")
+        );
+        assert_eq!(
+            c(
+                "proteomics_data_acquisition_method",
+                "parallel-reaction monitoring"
+            )
+            .as_deref(),
+            Some("NT=Parallel reaction monitoring;AC=PRIDE:0000629")
+        );
+        assert_eq!(
+            c("proteomics_data_acquisition_method", "SRM").as_deref(),
+            Some("NT=Selected reaction monitoring;AC=PRIDE:0000630")
         );
         assert_eq!(c("proteomics_data_acquisition_method", "PRM-ish"), None);
         assert_eq!(
