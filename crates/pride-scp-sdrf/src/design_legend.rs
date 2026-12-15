@@ -1134,19 +1134,22 @@ fn quote_in_text(quote: &str, text: &str) -> bool {
         .collect();
     if pieces.len() > 1 {
         let mut pos = 0;
-        return pieces.iter().all(|p| match text[pos..].find(p) {
+        let mut spans = Vec::new();
+        let matched = pieces.iter().all(|p| match text[pos..].find(p) {
             Some(i) if p.contains(' ') => {
-                let gap = &text[pos..pos + i];
-                if gap
-                    .split_whitespace()
-                    .any(|word| ["not", "no", "without", "never", "non"].contains(&word))
-                {
-                    return false;
-                }
+                spans.push((pos + i, pos + i + p.len()));
                 pos += i + p.len();
                 true
             }
             None | Some(_) => false,
+        });
+        if !matched {
+            return false;
+        }
+        return !spans.windows(2).any(|pair| {
+            text[pair[0].1..pair[1].0]
+                .split_whitespace()
+                .any(|word| ["not", "no", "without", "never", "non"].contains(&word))
         });
     }
     let words: Vec<&str> = quote.split(' ').collect();
@@ -1520,7 +1523,17 @@ pub(crate) fn resolve_legend(
                         }
                     }
                 } else if column == "characteristics[disease]"
-                    && !disease_relationship_supported(&label, &value, &quote)
+                    && if rule.match_kind == "all" {
+                        !special_value_supported(column, &value, &quote) && {
+                            let words = content_words(&value);
+                            words.is_empty()
+                                || !words
+                                    .iter()
+                                    .all(|word| quote.contains(&format!(" {word} ")))
+                        }
+                    } else {
+                        !disease_relationship_supported(&label, &value, &quote)
+                    }
                 {
                     rejected.push(format!(
                         "{column}={value}: the quote does not relate this disease to label {label:?}"
@@ -1685,6 +1698,14 @@ fn apply_design_legend_with(
     let Some(legend) = ctx.design_legend.as_ref() else {
         return;
     };
+    if legend.truncated {
+        issues.push(warning(
+            "design legend",
+            "design_legend_truncated",
+            "saved design legend was truncated; applying only the recovered rules".into(),
+        ));
+        return;
+    }
     if !legend.error.is_empty() {
         // The model call failed: no legend values, and the run says why.
         issues.push(warning(
@@ -1783,7 +1804,7 @@ fn apply_design_legend_with(
             // source-backed value, even `1`, stays.
             if is_placeholder(&r[j])
                 || defaults.contains(&(i, existing_column.to_string()))
-                || narrows_pooled_value(&r[j], v)
+                || (column == "characteristics[organism part]" && narrows_pooled_value(&r[j], v))
             {
                 r[j] = v.clone();
                 written += 1;
@@ -2454,6 +2475,74 @@ mod tests {
         assert_eq!(values["b.raw"][t], "non infected", "{rejected:?}");
     }
 
+    #[test]
+    fn ellipsis_recovery_rejects_negated_source_passage() {
+        assert!(!quote_in_text(
+            "Control samples were ... treated with aspirin",
+            "Control samples were not treated with aspirin"
+        ));
+        assert!(quote_in_text(
+            "Control samples were ... treated with aspirin",
+            "Control samples were repeatedly treated with aspirin"
+        ));
+    }
+
+    #[test]
+    fn all_rule_disease_uses_project_wide_evidence() {
+        let col = "d.txt||Sample".to_string();
+        let l = labels(&[("a.raw", &col, "A"), ("b.raw", &col, "B")]);
+        let runs: Vec<String> = ["a.raw", "b.raw"].map(String::from).to_vec();
+        let columns: Vec<String> = label_columns(&labels_with_file_names(&l, &runs))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        let legend = DesignLegend {
+            columns,
+            text: "All donors were healthy.".into(),
+            rules: vec![rule(
+                "ALL",
+                "all",
+                "",
+                "",
+                0,
+                "characteristics[disease]",
+                "normal",
+                "All donors were healthy.",
+            )],
+            ..Default::default()
+        };
+        let mut terms = OntologyTerms::default();
+        terms.insert("characteristics[disease]", "normal");
+        let (values, rejected) =
+            resolve_legend(&legend, &l, &runs, &ProjectFacts::default(), Some(&terms));
+        assert_eq!(values["a.raw"]["characteristics[disease]"], "normal");
+        assert!(rejected.is_empty(), "{rejected:?}");
+    }
+
+    #[test]
+    fn truncated_saved_legend_is_reported_without_projection() {
+        let ctx = TemplateContext {
+            design_legend: Some(DesignLegend {
+                truncated: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut headers = vec!["comment[data file]".into()];
+        let mut rows = vec![vec!["a.raw".into()]];
+        let mut issues = Vec::new();
+        apply_design_legend_with(
+            &mut headers,
+            &mut rows,
+            &BTreeSet::new(),
+            &ctx,
+            &mut issues,
+            None,
+        );
+        assert_eq!(issues[0].code, "design_legend_truncated");
+        assert_eq!(headers, vec!["comment[data file]"]);
+        assert_eq!(rows, vec![vec!["a.raw"]]);
+    }
     #[test]
     fn label_parts_and_numbers() {
         assert_eq!(label_parts("Ai_BRep1_0.25h"), ["Ai", "BRep1", "0.25h"]);
