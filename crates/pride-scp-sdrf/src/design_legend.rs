@@ -1090,7 +1090,7 @@ fn organism_names(fact: &str) -> Vec<String> {
             names.push(label[open + 2..close].to_string());
         }
     }
-    let common: &[&str] = match normalize(&scientific).as_str() {
+    let common: &[&str] = match organism_key(fact).as_str() {
         "homo sapiens" => &["human", "humans", "patient", "patients"],
         "mus musculus" => &["mouse", "mice", "murine"],
         "rattus norvegicus" => &["rat", "rats"],
@@ -1921,6 +1921,13 @@ mod tests {
             "plasma, serum and plasma exosomes",
             "plasma"
         ));
+    }
+
+    #[test]
+    fn numeric_taxonomy_suffix_keeps_common_organism_aliases() {
+        let names = organism_names("Mus musculus 10090|NEWT:10090");
+        assert!(names.iter().any(|name| name == "mouse"));
+        assert!(names.iter().any(|name| name == "murine"));
     }
 
     #[test]

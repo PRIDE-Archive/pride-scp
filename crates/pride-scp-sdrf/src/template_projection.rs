@@ -289,7 +289,9 @@ fn organism_label_names(fact: &str) -> Vec<String> {
             }
         }
     }
-    let normalized = scientific.to_ascii_lowercase();
+    // Match common names against the binomial even when PRIDE appends a
+    // numeric taxonomy identifier, such as `Mus musculus 10090`.
+    let normalized = species.to_ascii_lowercase();
     let common = match normalized.as_str() {
         "homo sapiens" => &["human", "humans"][..],
         "mus musculus" => &["mouse", "mice", "murine"][..],
@@ -2468,7 +2470,14 @@ const ENZYMES: &[(&str, &str)] = &[
 /// PSI-MS terms of the enzymes that `text` names (empty for an enzyme
 /// without a term here).
 fn named_enzymes(text: &str) -> Vec<&'static str> {
-    let text = text.to_lowercase();
+    let text = text
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2212}' => '-',
+            other => other,
+        })
+        .collect::<String>();
     ENZYMES
         .iter()
         .filter(|(re, _)| Regex::new(re).unwrap().is_match(&text))
@@ -3868,6 +3877,13 @@ mod tests {
     }
 
     #[test]
+    fn numeric_taxonomy_suffix_keeps_common_organism_aliases() {
+        let names = organism_label_names("Mus musculus 10090|NEWT:10090");
+        assert!(names.iter().any(|name| name == "mouse"));
+        assert!(names.iter().any(|name| name == "murine"));
+    }
+
+    #[test]
     fn binomial_initials_map_distinct_declared_organisms() {
         let facts = ProjectFacts {
             organisms: vec![
@@ -4732,6 +4748,16 @@ mod tests {
             protocol_enzyme(&lysc).map(|e| e.0),
             Some("NT=Lys-C;AC=MS:1001309".into())
         );
+        for spelling in ["Lys–C", "Lys‑C", "Lys—C"] {
+            let unicode_lysc = ProjectFacts {
+                data_protocol: format!("{spelling} was selected as enzyme."),
+                ..Default::default()
+            };
+            assert_eq!(
+                protocol_enzyme(&unicode_lysc).map(|e| e.0),
+                Some("NT=Lys-C;AC=MS:1001309".into())
+            );
+        }
         let two = ProjectFacts {
             sample_protocol: "digested with Lys-C and trypsin".into(),
             ..Default::default()
