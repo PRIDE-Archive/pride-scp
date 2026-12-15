@@ -1419,7 +1419,7 @@ fn normalized_label(value: &str) -> Option<&'static str> {
 fn acquisition_from_text(facts: &ProjectFacts) -> Option<(&'static str, String)> {
     let t = format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
     let dda = Regex::new(
-        r"data[- ]dependent|\bdda\b|\btop[- ]?\d{1,2}\b|\d{1,2} most (intense|abundant)|most intense (precursor|ion|peptide)s?|dynamic exclusion",
+        r"data[- ]dependent|information[- ]dependent acquisition|\bdda\b|\bida mode\b|\btop[- ]?\d{1,2}\b|\d{1,2} most (intense|abundant)|most intense (precursor|ion|peptide)s?|dynamic exclusion",
     )
     .unwrap();
     let dia = Regex::new(r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef").unwrap();
@@ -3297,7 +3297,9 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "comment[instrument]" if is_missing(&existing) => {
-                    if let Some((v, source)) = &instrument {
+                    if let Some((v, source)) = table_value(&data_file, "instrument") {
+                        set(v.clone(), format!("raw-header metadata {source}"));
+                    } else if let Some((v, source)) = &instrument {
                         set(v.clone(), source.to_string());
                     } else if let Some(v) = vendor_instrument(&facts.instruments, &data_file) {
                         set(
@@ -4154,6 +4156,19 @@ mod tests {
     }
 
     #[test]
+    fn information_dependent_acquisition_is_recognized() {
+        let facts = ProjectFacts {
+            data_protocol:
+                "Peptides were measured in information-dependent acquisition (IDA) mode.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            acquisition_from_text(&facts).map(|v| v.0),
+            Some("NT=data-dependent acquisition;AC=PRIDE:0000627")
+        );
+    }
+
+    #[test]
     fn publication_only_dia_evidence_recovers_acquisition() {
         let evidence = vec![crate::EvidenceItem {
             id: "E0001".into(),
@@ -4827,6 +4842,50 @@ mod tests {
             assert_eq!(row[table_source_col], "source_1");
             assert_eq!(row[table_fraction_col], n.to_string());
         }
+    }
+
+    #[test]
+    fn raw_header_instrument_row_value_is_projected() {
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: crate::DeterministicMetadataScaffold {
+                row_values: vec![crate::DepositorRowValue {
+                    data_file: "sample.raw".into(),
+                    field: "instrument".into(),
+                    value: "NT=Q Exactive HF;AC=MS:1002523".into(),
+                    source: "raw_header.row_metadata.tsv:sample.raw:RAW file header".into(),
+                }],
+                ..Default::default()
+            },
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: TemplateContext {
+                mode: "ms-proteomics".into(),
+                templates: vec!["ms-proteomics".into()],
+                detection: Value::Null,
+                facts: ProjectFacts::default(),
+                ..Default::default()
+            },
+        };
+        let headers = vec!["source name".into(), "comment[data file]".into()];
+        let rows = vec![vec!["sample".into(), "sample.raw".into()]];
+        let (projected_headers, projected_rows, _) =
+            project_to_templates(&headers, &rows, &evidence);
+        let instrument = projected_headers
+            .iter()
+            .position(|header| header == "comment[instrument]")
+            .expect("instrument column");
+        assert_eq!(
+            projected_rows[0][instrument],
+            "NT=Q Exactive HF;AC=MS:1002523"
+        );
     }
 
     #[test]
