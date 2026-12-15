@@ -6475,6 +6475,33 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
             )?;
         }
     }
+    // Keep a small, deterministic slice of each linked manuscript ahead of
+    // broad project JSON and annotation evidence. The latter can consume the
+    // bounded evidence budget before publication methods are reached, which
+    // prevents safe rules such as manuscript-backed cleavage recovery from
+    // seeing information that is already present in the bundle.
+    for path in &manuscript_paths {
+        if evidence.len() >= pre_manuscript_max_items {
+            break;
+        }
+        let Ok(text) = read_manuscript_for_keyword_scan(path) else {
+            continue;
+        };
+        for (i, window) in manuscript_keyword_windows(&text, 6).into_iter().enumerate() {
+            push_evidence(
+                &mut evidence,
+                "manuscript_method",
+                format!(
+                    "manuscript:{accession}:{}:method_window={}",
+                    path.file_name().and_then(|x| x.to_str()).unwrap_or("text"),
+                    i + 1
+                ),
+                window,
+                pre_manuscript_max_items,
+                pre_manuscript_max_chars,
+            );
+        }
+    }
     // Project metadata may contain biological/acquisition facts. File-list JSON is
     // deliberately excluded from LLM evidence: fields such as fileCategory and
     // publicFileLocations describe repository transport, not biology.
@@ -6716,7 +6743,7 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
     }
 
     let mut manuscript_sources = Vec::new();
-    for path in manuscript_paths {
+    for path in &manuscript_paths {
         if evidence.len() >= opts.max_evidence_items {
             break;
         }
