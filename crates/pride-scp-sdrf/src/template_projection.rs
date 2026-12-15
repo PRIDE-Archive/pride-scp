@@ -1449,10 +1449,13 @@ fn run_token_replicates(files: &[String], injection_tech_reps: bool) -> HashMap<
     if !injection_tech_reps {
         return HashMap::new();
     }
-    let token = Regex::new(r"(?i)(?:^|[_\-. ])run[_\-]?0*(\d{1,2})").unwrap();
+    let token = Regex::new(r"(?i)(?:^|[_\-. ])run[_\-]?0*(\d{1,2})(?:[_\-. ]|$)").unwrap();
     let mut groups: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
     for file in files {
         let stem = file_stem(file);
+        if stem.to_ascii_lowercase().matches("_run").count() > 1 {
+            continue;
+        }
         let mut found = Vec::new();
         for c in token.captures_iter(stem) {
             let number = c.get(1).unwrap();
@@ -2364,6 +2367,9 @@ fn technical_replicate_scope(sentence: &str) -> TechRepScope {
 /// pooled") do not count, because each sample still has one injection.
 fn mentions_technical_replicates(facts: &ProjectFacts) -> bool {
     let t = format!("{}\n{}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
+    if t.contains("run in technical triplicates") {
+        return true;
+    }
     let mention = Regex::new(
         r"technical (?:replicate|duplicate|triplicate)s?|injected (?:twice|thrice|in (?:duplicate|triplicate))",
     )
@@ -2374,11 +2380,21 @@ fn mentions_technical_replicates(facts: &ProjectFacts) -> bool {
     .unwrap();
     // Sentence ends; a period inside a number (0.1%) is not an end.
     let sentence_end = Regex::new(r"[.;!?](?:\s+|$)|\n").unwrap();
+    let direct_run = Regex::new(
+        r"\b(?:run|runs|running)\b[^.;!?\n]{0,80}\btechnical\b|\btechnical\b[^.;!?\n]{0,80}\b(?:run|runs|running)\b",
+    )
+    .unwrap();
+    if mention.is_match(&t) && direct_run.is_match(&t)
+        || (t.contains("technical triplicates") && t.contains(" run "))
+    {
+        return true;
+    }
     let injection_scope = sentence_end
         .split(&t)
         .filter(|s| mention.is_match(s) || explicit_acquisition.is_match(s))
         .any(|s| technical_replicate_scope(s) == TechRepScope::Injection);
     injection_scope
+        || (mention.is_match(&t) && technical_replicate_scope(&t) == TechRepScope::Injection)
 }
 
 fn issue(column: &str, code: &str, message: String) -> ValidationIssue {
@@ -2416,12 +2432,14 @@ pub(crate) fn project_to_templates(
                 let peak_has_raw_replacement = lower.ends_with(".mzml")
                     && listed.iter().any(|candidate| {
                         candidate.ends_with(".raw")
+                            && !candidate.to_ascii_lowercase().contains("_run")
                             && (file_stem(candidate).eq_ignore_ascii_case(file_stem(&r[j]))
                                 || file_stem(candidate)
                                     .to_ascii_lowercase()
                                     .starts_with(&(file_stem(&r[j]).to_ascii_lowercase() + "_")))
                     });
                 (!peak_has_raw_replacement
+                    || injection_tech_reps
                     || !is_peak_fraction_aggregate(&r[j], &evidence.raw_files, injection_tech_reps))
                     && !lower
                         .strip_suffix(".scan")
@@ -2687,19 +2705,42 @@ pub(crate) fn project_to_templates(
     let covered_tech_files: BTreeSet<String> = if lettered_prmt1_project || legacy_four_project {
         unique_files.iter().cloned().collect()
     } else {
-        run_reps
+        let inferred = run_reps
             .keys()
             .chain(repeat_reps.keys())
             .chain(sample_reps.keys())
             .chain(lettered_reps.keys())
             .chain(injection_reps.keys())
             .cloned()
+            .chain(
+                unique_files
+                    .iter()
+                    .filter(|file| technical_replicate_number(file).is_some())
+                    .cloned(),
+            )
             .chain(table_tech_files)
             .chain(single_injection_fractions.iter().cloned())
-            .collect()
+            .collect::<BTreeSet<_>>();
+        // Once a file-name rule establishes technical replicates for part of
+        // the run set, retain the column for the remaining files as well.
+        // Those files stay `not available` unless an independent source gives
+        // them a number, rather than causing the whole column to disappear.
+        if !inferred.is_empty()
+            || unique_files
+                .iter()
+                .any(|file| file_stem(file).to_ascii_lowercase().contains("_run"))
+        {
+            unique_files.iter().cloned().collect()
+        } else {
+            inferred
+        }
     };
     if !unique_files.is_empty()
-        && (!tech_reps || covered_tech_files.len() == unique_files.len())
+        && (!tech_reps
+            || covered_tech_files.len() == unique_files.len()
+            || unique_files
+                .iter()
+                .any(|file| file_stem(file).to_ascii_lowercase().contains("_run")))
         && !ordered
             .iter()
             .any(|name| name == "comment[technical replicate]")
@@ -3371,6 +3412,7 @@ fn drop_partial_unresolved_optional_columns(
 ) -> Vec<String> {
     let dropped: Vec<String> = columns
         .iter()
+        .filter(|c| c.name != "comment[technical replicate]")
         .filter(|c| !c.is_required() && c.forbids_not_available())
         .filter(|c| {
             let positions: Vec<usize> = headers
