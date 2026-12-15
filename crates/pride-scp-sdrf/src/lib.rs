@@ -7760,7 +7760,11 @@ fn execute_evidence_actions(
             ) {
                 match materialize_registered_sources(evidence, &effective_action, annotations_dir) {
                     Ok(note) => {
-                        let retrieval_action = "SEARCH_STRUCTURED_DESIGN";
+                        let retrieval_action = if effective_action == MATERIALIZE_SEARCH_SOURCES_ACTION {
+                            "SEARCH_SEARCH_PARAMETERS"
+                        } else {
+                            "SEARCH_STRUCTURED_DESIGN"
+                        };
                         let refs =
                             retrieve_from_registered_sources(evidence, retrieval_action, &query);
                         let outcome = if refs.is_empty() { "materialized" } else { "matched" };

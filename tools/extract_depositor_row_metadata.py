@@ -243,10 +243,13 @@ def fasta_header_species(headers: list[str], organisms: list[str]) -> str | None
     total = 0
     for header in headers:
         lower = header.lower()
+        # Count every species-bearing FASTA header in the denominator. An
+        # undeclared contaminant must not disappear from the majority test.
+        if re.search(r"\bos=", lower):
+            total += 1
         found = {name for name in declared if re.search(rf"\bos={re.escape(name)}(?:\s|$)", lower)}
         if len(found) != 1:
             continue
-        total += 1
         name = next(iter(found))
         counts[name] = counts.get(name, 0) + 1
     if not counts or total < 20:
