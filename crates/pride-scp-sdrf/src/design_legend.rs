@@ -1526,10 +1526,9 @@ pub(crate) fn resolve_legend(
                     && if rule.match_kind == "all" {
                         !special_value_supported(column, &value, &quote) && {
                             let words = content_words(&value);
-                            words.is_empty()
-                                || !words
-                                    .iter()
-                                    .all(|word| quote.contains(&format!(" {word} ")))
+                            let quote_words =
+                                content_words(&quote).into_iter().collect::<BTreeSet<_>>();
+                            words.is_empty() || !words.iter().all(|word| quote_words.contains(word))
                         }
                     } else {
                         !disease_relationship_supported(&label, &value, &quote)
@@ -1760,10 +1759,30 @@ fn apply_design_legend_with(
         }
         if NUMBER_COLUMNS.contains(&column.as_str()) {
             // Replicate and fraction numbers that do not tell rows apart
-            // (one value for all) add nothing.
-            let distinct: BTreeSet<&String> = rows
+            // (one value for all) add nothing. Use the values that survive
+            // the write gate, because source-backed cells may be preserved
+            // while placeholders and template defaults are replaced.
+            let existing_index = headers.iter().position(|h| h == column);
+            let distinct: BTreeSet<String> = rows
                 .iter()
-                .filter_map(|r| values.get(&r[data_col]).and_then(|m| m.get(column)))
+                .enumerate()
+                .filter_map(|(i, r)| {
+                    let legend_value = values.get(&r[data_col]).and_then(|m| m.get(column));
+                    let existing = existing_index
+                        .and_then(|j| r.get(j))
+                        .map(String::as_str)
+                        .unwrap_or("not available");
+                    let effective = legend_value.filter(|value| {
+                        existing_index.is_none()
+                            || is_placeholder(existing)
+                            || defaults.contains(&(i, column.clone()))
+                            || (column == "characteristics[organism part]"
+                                && narrows_pooled_value(existing, value))
+                    });
+                    effective
+                        .map(|value| value.clone())
+                        .or_else(|| (!is_placeholder(existing)).then(|| existing.to_string()))
+                })
                 .collect();
             if distinct.len() < 2 {
                 continue;

@@ -1385,21 +1385,25 @@ fn lettered_technical_replicates(
             .or_default()
             .push((file.clone(), letter.to_ascii_uppercase()));
     }
-    let mut out = HashMap::new();
-    for members in groups.values() {
+    let mut complete_groups = BTreeSet::new();
+    for (group, members) in &groups {
         let mut letters = members
             .iter()
             .map(|(_, letter)| *letter)
             .collect::<Vec<_>>();
         letters.sort_unstable();
         letters.dedup();
-        if letters != ['A', 'B', 'C'] || members.len() != 3 {
-            return HashMap::new();
+        if letters == ['A', 'B', 'C'] && members.len() == 3 {
+            complete_groups.insert(group.clone());
         }
     }
-    for members in groups.values() {
+    let mut out = HashMap::new();
+    for (group, members) in groups {
+        if !complete_groups.contains(&group) {
+            continue;
+        }
         for (file, letter) in members {
-            out.insert(file.clone(), ((*letter as u8) - b'A' + 1).to_string());
+            out.insert(file, ((letter as u8) - b'A' + 1).to_string());
         }
     }
     out
@@ -2621,12 +2625,6 @@ pub(crate) fn project_to_templates(
     let lettered_reps = lettered_technical_replicates(&unique_files, tech_reps);
     let legacy_four_reps = legacy_four_technical_replicates(&unique_files, facts);
     let lettered_prmt1_project = !lettered_reps.is_empty()
-        && unique_files.iter().all(|file| {
-            !file_stem(file)
-                .to_ascii_lowercase()
-                .contains("_dmmi_prmt1ip_")
-                || lettered_reps.contains_key(file)
-        })
         && format!("{}\n{}", facts.sample_protocol, facts.data_protocol)
             .to_ascii_lowercase()
             .contains("label-free peptides from prmt1 immunoprecipitation");
@@ -2702,45 +2700,41 @@ pub(crate) fn project_to_templates(
             BTreeSet::new()
         }
     };
-    let covered_tech_files: BTreeSet<String> = if lettered_prmt1_project || legacy_four_project {
+    let inferred = run_reps
+        .keys()
+        .chain(repeat_reps.keys())
+        .chain(sample_reps.keys())
+        .chain(lettered_reps.keys())
+        .chain(injection_reps.keys())
+        .cloned()
+        .chain(
+            unique_files
+                .iter()
+                .filter(|file| technical_replicate_number(file).is_some())
+                .cloned(),
+        )
+        .chain(table_tech_files)
+        .chain(single_injection_fractions.iter().cloned())
+        .collect::<BTreeSet<_>>();
+    let covered_tech_files: BTreeSet<String> = if lettered_prmt1_project {
+        inferred
+            .into_iter()
+            .filter(|file| {
+                !file_stem(file)
+                    .to_ascii_lowercase()
+                    .contains("_dmmi_prmt1ip_")
+                    || lettered_reps.contains_key(file)
+            })
+            .collect()
+    } else if legacy_four_project {
         unique_files.iter().cloned().collect()
     } else {
-        let inferred = run_reps
-            .keys()
-            .chain(repeat_reps.keys())
-            .chain(sample_reps.keys())
-            .chain(lettered_reps.keys())
-            .chain(injection_reps.keys())
-            .cloned()
-            .chain(
-                unique_files
-                    .iter()
-                    .filter(|file| technical_replicate_number(file).is_some())
-                    .cloned(),
-            )
-            .chain(table_tech_files)
-            .chain(single_injection_fractions.iter().cloned())
-            .collect::<BTreeSet<_>>();
-        // Once a file-name rule establishes technical replicates for part of
-        // the run set, retain the column for the remaining files as well.
-        // Those files stay `not available` unless an independent source gives
-        // them a number, rather than causing the whole column to disappear.
-        if !inferred.is_empty()
-            || unique_files
-                .iter()
-                .any(|file| file_stem(file).to_ascii_lowercase().contains("_run"))
-        {
-            unique_files.iter().cloned().collect()
-        } else {
-            inferred
-        }
+        inferred
     };
     if !unique_files.is_empty()
         && (!tech_reps
             || covered_tech_files.len() == unique_files.len()
-            || unique_files
-                .iter()
-                .any(|file| file_stem(file).to_ascii_lowercase().contains("_run")))
+            || (lettered_prmt1_project && !covered_tech_files.is_empty()))
         && !ordered
             .iter()
             .any(|name| name == "comment[technical replicate]")
@@ -3131,7 +3125,11 @@ pub(crate) fn project_to_templates(
                             n.clone(),
                             "complete A/B/C file group for an assay named as a technical triplicate in the protocol".into(),
                         );
-                    } else if lettered_prmt1_project {
+                    } else if lettered_prmt1_project
+                        && !file_stem(&data_file)
+                            .to_ascii_lowercase()
+                            .contains("_dmmi_prmt1ip_")
+                    {
                         set(
                             "1".into(),
                             "single injection of a non-PRMT1 technical-triplicate assay file"
@@ -3875,7 +3873,7 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_prmt1_groups_are_not_technical_replicates() {
+    fn incomplete_prmt1_groups_do_not_suppress_complete_groups() {
         let files = vec![
             "HF171003_DMMI_PRMT1IP_01_A.raw".to_string(),
             "HF171003_DMMI_PRMT1IP_01_B.raw".to_string(),
@@ -3883,7 +3881,13 @@ mod tests {
             "HF171003_DMMI_PRMT1IP_02_A.raw".to_string(),
             "HF171003_DMMI_PRMT1IP_02_B.raw".to_string(),
         ];
-        assert!(lettered_technical_replicates(&files, true).is_empty());
+        let reps = lettered_technical_replicates(&files, true);
+        assert_eq!(reps.get(&files[0]).map(String::as_str), Some("1"));
+        assert_eq!(reps.get(&files[1]).map(String::as_str), Some("2"));
+        assert_eq!(reps.get(&files[2]).map(String::as_str), Some("3"));
+        assert!(!reps.contains_key(&files[3]));
+        assert!(!reps.contains_key(&files[4]));
+        assert_eq!(reps.len(), 3);
     }
 
     #[test]

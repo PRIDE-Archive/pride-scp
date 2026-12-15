@@ -7307,9 +7307,44 @@ fn materialize_registered_sources(
     }
 
     let source_dir = annotations.join(&evidence.accession).join("sources");
-    if !source_dir.is_dir() {
+    let manifest_name = if action == MATERIALIZE_SEARCH_SOURCES_ACTION {
+        "search_manifest.tsv"
+    } else {
+        "manifest.tsv"
+    };
+    let manifest = source_dir.join(manifest_name);
+    let successful_sources = if manifest.is_file() {
+        let content = fs::read_to_string(&manifest)
+            .with_context(|| format!("read source manifest {}", manifest.display()))?;
+        let mut lines = content.lines();
+        match lines.next() {
+            Some(header) => {
+                let columns = header.split('\t').collect::<Vec<_>>();
+                let file_index = columns.iter().position(|column| *column == "file");
+                let status_index = columns.iter().position(|column| *column == "status");
+                match (file_index, status_index) {
+                    (Some(file_index), Some(status_index)) => lines
+                        .filter_map(|line| {
+                            let fields = line.split('\t').collect::<Vec<_>>();
+                            let file = fields.get(file_index)?.trim();
+                            let status = fields.get(status_index)?.trim();
+                            let successful = status == "ok" || status.ends_with(":ok");
+                            successful
+                                .then(|| source_dir.join(file))
+                                .filter(|path| path.is_file())
+                        })
+                        .collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                }
+            }
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    if successful_sources.is_empty() {
         bail!(
-            "{} returned an empty materialization for accession {}",
+            "{} returned no successful source files for accession {}",
             script.display(),
             evidence.accession
         );
