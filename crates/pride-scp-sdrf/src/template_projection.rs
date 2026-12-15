@@ -436,7 +436,6 @@ fn explicit_run_label_values(
         } else if column.contains("technical replicate") || column.contains("technical_replicate") {
             "comment[technical replicate]"
         } else if column == "label"
-            || column.contains("pulldown")
             || column.contains("sample label")
             || column.contains("sample_label")
             || column == "condition"
@@ -2281,6 +2280,11 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     // Orbitrap TurboTMT option names an instrument setting ("TurboTMT was
     // set as off"), not a reagent.
     let nmr_sentence = Regex::new(r"(?i)[^.;]*\bnmr\b[^.;]*").unwrap();
+    let dimethyl_solvent = Regex::new(r"(?i)\bdimethyl\s*(?:sulfoxide|formamide)\b").unwrap();
+    let labeled_standard = Regex::new(
+        r"(?i)[^.;!?]*(?:synthetic peptide|internal standard|spiked|spike[d]?|heavy synthetic)[^.;!?]*[.;!?]?",
+    )
+    .unwrap();
     let label_reagent = Regex::new(
         r"(?i)\btmt\b|itraq|silac|dimethyl|icat|icpl|neucode|isobaric|reporter ion|tandem mass tag",
     )
@@ -2294,6 +2298,8 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     .into_iter()
     .map(|field| {
         let field = crosslinker.replace_all(field, " ");
+        let field = dimethyl_solvent.replace_all(&field, " ");
+        let field = labeled_standard.replace_all(&field, " ");
         nmr_sentence
             .replace_all(&field, |caps: &regex::Captures| {
                 if label_reagent.is_match(&caps[0]) {
@@ -3885,8 +3891,8 @@ mod tests {
         let labels = vec![
             crate::design_legend::RunLabel {
                 data_file: "run_1.raw".into(),
-                column: "Pulldown".into(),
-                value: "FLAG-coIP".into(),
+                column: "label".into(),
+                value: "TMT".into(),
             },
             crate::design_legend::RunLabel {
                 data_file: "run_1.raw".into(),
@@ -3899,17 +3905,20 @@ mod tests {
                 value: "MS2".into(),
             },
             crate::design_legend::RunLabel {
-                data_file: "run_2.raw".into(),
+                data_file: "run_3.raw".into(),
                 column: "Pulldown".into(),
-                value: "different".into(),
+                value: "FLAG-coIP".into(),
             },
         ];
-        let values = explicit_run_label_values(&labels, &["run_1.raw".into(), "run_2.raw".into()]);
+        let values = explicit_run_label_values(
+            &labels,
+            &["run_1.raw".into(), "run_2.raw".into(), "run_3.raw".into()],
+        );
         assert_eq!(
             values
                 .get(&("run_1.raw".into(), "comment[label]".into()))
                 .map(|(value, _)| value.as_str()),
-            Some("FLAG-coIP")
+            Some("TMT")
         );
         assert_eq!(
             values
@@ -3921,6 +3930,7 @@ mod tests {
             Some("2")
         );
         assert!(!values.contains_key(&("run_2.raw".into(), "comment[label]".into())));
+        assert!(!values.contains_key(&("run_3.raw".into(), "comment[label]".into())));
     }
 
     #[test]
@@ -5368,6 +5378,14 @@ mod tests {
         ));
         assert!(!no_label_reagent(
             &facts("peptides were dimethyl labeled"),
+            &files
+        ));
+        assert!(no_label_reagent(
+            &facts("samples were dissolved in dimethyl sulfoxide and dimethylformamide"),
+            &files
+        ));
+        assert!(no_label_reagent(
+            &facts("samples were spiked with synthetic peptides containing an isotopically labeled amino acid"),
             &files
         ));
     }

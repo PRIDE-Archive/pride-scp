@@ -3947,26 +3947,31 @@ fn normalize_project_organism(value: String) -> String {
     let mut trimmed = value.trim().to_string();
     loop {
         let Some(open) = trimmed.rfind(" (") else {
-            return trimmed;
+            break;
         };
         if !trimmed.ends_with(')') {
-            return trimmed;
+            break;
         }
         let prefix = trimmed[..open].trim();
         let mut words = prefix.split_whitespace();
         let Some(genus) = words.next() else {
-            return trimmed;
+            break;
         };
         let Some(species) = words.next() else {
-            return trimmed;
+            break;
         };
         if genus.chars().next().is_some_and(char::is_uppercase)
             && species.chars().next().is_some_and(char::is_lowercase)
         {
             trimmed = prefix.to_string();
         } else {
-            return trimmed;
+            break;
         }
+    }
+    if trimmed.eq_ignore_ascii_case("Rhizobium meliloti") {
+        "Sinorhizobium meliloti".into()
+    } else {
+        trimmed
     }
 }
 
@@ -20607,6 +20612,10 @@ mod tests {
         assert_eq!(
             normalize_project_organism("Danio rerio (zebrafish) (brachydanio rerio)".into()),
             "Danio rerio"
+        );
+        assert_eq!(
+            normalize_project_organism("Rhizobium meliloti".into()),
+            "Sinorhizobium meliloti"
         );
     }
 
