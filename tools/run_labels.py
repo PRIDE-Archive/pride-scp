@@ -68,6 +68,7 @@ def blocks(rows: list[list[str]]) -> list[list[list[str]]]:
 LABEL_HEADER = re.compile(
     r"(?i)(?:^|[ ._])(?:condition|experiment|replicate|sample|group|label|treatment|fraction|tissue|genotype)(?:$|[ ._])"
 )
+TREATMENT_HEADER = re.compile(r"(?i)(?:antibiotic|drug|treatment|tetracyclin|medium)")
 
 
 def acquisitions(known: dict[str, str]) -> set[str]:
@@ -159,7 +160,10 @@ def table_labels(rows: list[list[str]], known: dict[str, str], stems: dict[str, 
             if len(values) != 1:
                 continue
             value = next(iter(values))
-            if value.lower() in BLANK or len(value) > MAX_VALUE_CHARS:
+            blank = value.lower() in BLANK and not (
+                value == "-" and TREATMENT_HEADER.search(header[c])
+            )
+            if blank or len(value) > MAX_VALUE_CHARS:
                 continue
             out.append((data_file, header[c], value, first_row[data_file]))
     # A column that varies within a file for most files is not a run label.

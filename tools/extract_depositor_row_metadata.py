@@ -597,10 +597,26 @@ def stem_index(known: dict[str, str]) -> dict[str, str]:
         unique = set(names)
         if len(unique) == 1:
             index[key] = next(iter(unique))
+    # Depositor sample sheets sometimes identify a run by a short, explicit
+    # sample token such as ``sample01`` while the repository inventory
+    # contains a prefixed acquisition name. Accept only a whole stem token
+    # containing both letters and digits, and only when it identifies one
+    # acquisition. This remains fail-closed for generic or repeated IDs.
+    short: dict[str, list[str]] = {}
+    for stem, names in counts.items():
+        for token in re.findall(r"[a-z0-9]+", stem):
+            if len(token) < 4 or not re.search(r"[a-z]", token) or not re.search(r"\d", token):
+                continue
+            short.setdefault(token, []).extend(names)
+    for token, names in short.items():
+        unique = set(names)
+        if len(unique) == 1:
+            index[SHORT_PREFIX + token] = next(iter(unique))
     return index
 
 
 LOOSE_PREFIX = "\x00"
+SHORT_PREFIX = "\x01"
 
 
 def loose_key(stem: str) -> str:
@@ -610,7 +626,12 @@ def loose_key(stem: str) -> str:
 def resolve(name: str, known: dict[str, str], stems: dict[str, str]) -> str | None:
     lower = name.strip().rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
     stem = ACQUISITION.sub("", lower)
-    return known.get(lower) or stems.get(stem) or stems.get(LOOSE_PREFIX + loose_key(stem))
+    return (
+        known.get(lower)
+        or stems.get(stem)
+        or stems.get(LOOSE_PREFIX + loose_key(stem))
+        or stems.get(SHORT_PREFIX + stem)
+    )
 
 
 def resolve_run_label(
