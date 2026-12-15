@@ -105,6 +105,7 @@ pub(crate) const LEGEND_COLUMNS: &[&str] = &[
     "characteristics[age]",
     "characteristics[developmental stage]",
     "characteristics[biological replicate]",
+    "comment[label]",
     "comment[technical replicate]",
     "comment[fraction identifier]",
 ];
@@ -2046,6 +2047,65 @@ mod tests {
         );
         assert_eq!(rows, before);
         assert_eq!(issues[0].code, "design_legend_model_failed");
+    }
+
+    #[test]
+    fn depositor_label_and_replicates_project_to_sdrf_columns() {
+        let column = "design.tsv||Run label".to_string();
+        let labels = labels(&[
+            ("a.raw", &column, "TMT126_rep1"),
+            ("b.raw", &column, "TMT127_rep2"),
+        ]);
+        let legend = DesignLegend {
+            columns: vec![column],
+            text: "TMT126 and TMT127 are reporter labels; rep1 and rep2 are technical replicates."
+                .into(),
+            rules: vec![
+                rule(
+                    "C1",
+                    "token",
+                    "",
+                    "TMT126",
+                    0,
+                    "comment[label]",
+                    "TMT126",
+                    "TMT126 and TMT127 are reporter labels",
+                ),
+                rule(
+                    "C1",
+                    "token",
+                    "",
+                    "TMT127",
+                    0,
+                    "comment[label]",
+                    "TMT127",
+                    "TMT126 and TMT127 are reporter labels",
+                ),
+                rule(
+                    "C1",
+                    "position",
+                    "",
+                    "",
+                    1,
+                    "comment[technical replicate]",
+                    "{number}",
+                    "rep1 and rep2 are technical replicates",
+                ),
+            ],
+            ..Default::default()
+        };
+        let (values, rejected) = resolve_legend(
+            &legend,
+            &labels,
+            &["a.raw".into(), "b.raw".into()],
+            &ProjectFacts::default(),
+            None,
+        );
+        assert_eq!(values["a.raw"]["comment[label]"], "TMT126");
+        assert_eq!(values["b.raw"]["comment[label]"], "TMT127");
+        assert_eq!(values["a.raw"]["comment[technical replicate]"], "1");
+        assert_eq!(values["b.raw"]["comment[technical replicate]"], "2");
+        assert!(rejected.is_empty(), "{rejected:?}");
     }
 
     #[test]
