@@ -137,32 +137,39 @@ fn field_text(project: &Value, key: &str) -> String {
     }
 }
 
-/// Sample layer from the project organisms: `human` when human is listed,
-/// otherwise the one layer that all known organisms share.
-fn sample_layer(project: &Value) -> Option<(&'static str, String)> {
+/// Sample layers from the project organisms.
+///
+/// A project can legitimately contain rows from more than one organism
+/// family. Keep every known sample layer in that case so the projected column
+/// set is the union required by all row-level templates. Unknown organisms do
+/// not contribute a guessed sample layer.
+fn sample_layers(project: &Value) -> Vec<(&'static str, String)> {
     let organisms = cv_terms(project, "organisms");
-    if let Some((name, _)) = organisms.iter().find(|(name, accession)| {
-        accession.ends_with(":9606") || name.starts_with("homo sapiens") || name == "human"
-    }) {
-        return Some(("human", format!("organism '{name}'")));
+    let mut layers = BTreeSet::new();
+    let mut signals = HashMap::<&'static str, Vec<String>>::new();
+    for (name, accession) in &organisms {
+        let layer = if accession.ends_with(":9606")
+            || name.starts_with("homo sapiens")
+            || name == "human"
+        {
+            Some("human")
+        } else {
+            name.split_whitespace()
+                .next()
+                .and_then(|genus| genus_layers().get(genus).copied())
+        };
+        if let Some(layer) = layer {
+            layers.insert(layer);
+            signals.entry(layer).or_default().push(name.clone());
+        }
     }
-    let layers: BTreeSet<&str> = organisms
-        .iter()
-        .filter_map(|(name, _)| {
-            let genus = name.split_whitespace().next()?;
-            genus_layers().get(genus).copied()
+    layers
+        .into_iter()
+        .map(|layer| {
+            let names = signals.remove(layer).unwrap_or_default();
+            (layer, format!("organism layer of {:?}", names))
         })
-        .collect();
-    match (layers.len(), layers.first()) {
-        (1, Some(layer)) => Some((
-            layer,
-            format!(
-                "organism genus of {:?}",
-                organisms.iter().map(|o| &o.0).collect::<Vec<_>>()
-            ),
-        )),
-        _ => None,
-    }
+        .collect()
 }
 
 fn re(pattern: &str) -> Regex {
@@ -234,11 +241,14 @@ pub fn detect_templates(input: &TemplateDetectionInput) -> TemplateDetection {
         );
     }
 
-    let sample = sample_layer(project);
-    let human = matches!(sample, Some(("human", _)));
-    match sample {
-        Some((layer, signal)) => add(layer, "sample", signal, "project.organisms"),
-        None => uncertain.push("sample".to_string()),
+    let samples = sample_layers(project);
+    let human = samples.iter().any(|(layer, _)| *layer == "human");
+    if samples.is_empty() {
+        uncertain.push("sample".to_string());
+    } else {
+        for (layer, signal) in samples {
+            add(layer, "sample", signal, "project.organisms");
+        }
     }
 
     // Single-cell has high recall on purpose: a single-cell dataset sent to the
@@ -446,6 +456,20 @@ mod tests {
         assert_eq!(detect(plant, &[]), vec!["ms-proteomics", "plants"]);
         let yeast = json!({"organisms":[{"name":"Saccharomyces cerevisiae"}]});
         assert_eq!(detect(yeast, &[]), vec!["ms-proteomics"]);
+    }
+
+    #[test]
+    fn mixed_sample_layers_keep_required_columns_for_each_organism_family() {
+        let mixed = json!({
+            "organisms": [
+                {"name":"Homo sapiens (human)","accession":"NEWT:9606"},
+                {"name":"Caenorhabditis elegans","accession":"NEWT:6239"}
+            ]
+        });
+        assert_eq!(
+            detect(mixed, &[]),
+            vec!["ms-proteomics", "human", "invertebrates"]
+        );
     }
 
     #[test]

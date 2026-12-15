@@ -3089,25 +3089,46 @@ pub(crate) fn project_to_templates(
                     value = declarations.get(template_k).cloned().unwrap_or_default();
                     template_k += 1;
                 }
-                "characteristics[organism]"
-                    if facts.organisms.len() >= 2 && mixed_sample_name(&data_file) =>
-                {
-                    if existing != "not applicable" {
-                        set(
-                            "not applicable".into(),
-                            "data file name names a mixed sample (two taxa, or a HYE ratio tag) in a project with several PRIDE organisms".into(),
-                        );
+                "characteristics[organism]" => {
+                    let row_value = table_value(&data_file, "organism")
+                        .map(|(v, source)| (v.clone(), format!("depositor table {source}")))
+                        .or_else(|| filename_organism(&data_file, facts))
+                        .or_else(|| {
+                            run_label_organism
+                                .get(&data_file.to_ascii_lowercase())
+                                .cloned()
+                        });
+                    if facts.organisms.len() >= 2 && mixed_sample_name(&data_file) {
+                        if existing != "not applicable" {
+                            set(
+                                "not applicable".into(),
+                                "data file name names a mixed sample (two taxa, or a HYE ratio tag) in a project with several PRIDE organisms".into(),
+                            );
+                        }
+                    } else if let Some((v, source)) = row_value {
+                        // A project-level organism can already be present in the
+                        // draft. Replace it only when a row-scoped source is
+                        // available, never when the row has a distinct concrete
+                        // assignment of its own.
+                        let existing_is_project_value = facts
+                            .organisms
+                            .iter()
+                            .map(|fact| organism_name(fact))
+                            .any(|fact| fact.eq_ignore_ascii_case(existing.trim()));
+                        if is_missing(&existing)
+                            || (facts.organisms.len() >= 2 && existing_is_project_value)
+                        {
+                            set(v, source);
+                        }
+                    } else if is_missing(&existing) {
+                        if let Some(v) = &organism {
+                            set(v.clone(), "project.organisms".into());
+                        }
                     }
                 }
-                "characteristics[organism]" if is_missing(&existing) => {
-                    if let Some((v, source)) = filename_organism(&data_file, facts) {
-                        set(v, source);
-                    } else if let Some((v, source)) =
-                        run_label_organism.get(&data_file.to_ascii_lowercase())
-                    {
-                        set(v.clone(), source.clone());
-                    } else if let Some(v) = &organism {
-                        set(v.clone(), "project.organisms".into());
+                "characteristics[organism part]" if is_missing(&existing) => {
+                    if let Some((v, source)) = table_value(&data_file, "organism_part") {
+                        set(v.clone(), format!("depositor table {source}"));
                     }
                 }
                 "characteristics[host organism]" if is_missing(&existing) => {
@@ -3874,6 +3895,65 @@ mod tests {
         );
         assert!(filename_organism("human_mouse_mix.raw", &facts).is_none());
         assert!(filename_organism("sample_01.raw", &facts).is_none());
+    }
+
+    #[test]
+    fn row_scoped_organism_evidence_replaces_mixed_project_broadcast() {
+        let headers = vec![
+            "source name".into(),
+            "characteristics[organism]".into(),
+            "comment[data file]".into(),
+        ];
+        let rows = vec![
+            vec![
+                "human sample".into(),
+                "Homo sapiens".into(),
+                "human.raw".into(),
+            ],
+            vec![
+                "mouse sample".into(),
+                "Homo sapiens".into(),
+                "mouse.raw".into(),
+            ],
+        ];
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: crate::DeterministicMetadataScaffold {
+                row_values: vec![crate::DepositorRowValue {
+                    data_file: "mouse.raw".into(),
+                    field: "organism".into(),
+                    value: "Mus musculus".into(),
+                    source: "samples.tsv".into(),
+                }],
+                ..Default::default()
+            },
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: TemplateContext {
+                mode: "ms-proteomics".into(),
+                templates: vec!["ms-proteomics".into()],
+                detection: Value::Null,
+                facts: ProjectFacts {
+                    organisms: vec!["Homo sapiens".into(), "Mus musculus".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        let (projected_headers, projected, _) = project_to_templates(&headers, &rows, &evidence);
+        let organism = projected_headers
+            .iter()
+            .position(|h| h == "characteristics[organism]")
+            .expect("organism column");
+        assert_eq!(projected[0][organism], "Homo sapiens");
+        assert_eq!(projected[1][organism], "Mus musculus");
     }
 
     #[test]
