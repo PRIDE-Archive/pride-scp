@@ -11836,7 +11836,7 @@ fn concrete_proposal_value(value: &str) -> Option<String> {
     (!v.is_empty() && !internal).then(|| v.to_string())
 }
 
-fn metadata_scaffold_header(field: &str) -> Option<&'static str> {
+pub(crate) fn metadata_scaffold_header(field: &str) -> Option<&'static str> {
     match field {
         "organism" => Some("characteristics[organism]"),
         "organism_part" => Some("characteristics[organism part]"),

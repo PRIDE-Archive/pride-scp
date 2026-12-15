@@ -284,6 +284,9 @@ fn organism_label_names(fact: &str) -> Vec<String> {
     if let (Some(genus), Some(species)) = (words.next(), words.next()) {
         if let Some(initial) = genus.chars().next() {
             names.push(format!("{initial} {species}"));
+            if let Some(species_initial) = species.chars().next() {
+                names.push(format!("{initial}{species_initial}"));
+            }
         }
     }
     let normalized = scientific.to_ascii_lowercase();
@@ -403,6 +406,87 @@ fn run_label_organisms(
         });
     }
     resolved
+}
+
+/// Materialize explicit depositor run-label columns when their meaning is
+/// unambiguous from the column name. These values are kept separate from the
+/// model-generated design legend so a free-text label cannot silently become a
+/// biological assignment.
+fn explicit_run_label_values(
+    labels: &[crate::design_legend::RunLabel],
+    files: &[String],
+) -> BTreeMap<(String, String), (String, String)> {
+    let file_set = files
+        .iter()
+        .map(|file| file.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    let mut candidates = BTreeMap::<(String, String), BTreeSet<String>>::new();
+    let mut sources = BTreeMap::<(String, String, String), String>::new();
+    for label in labels {
+        let file = label.data_file.trim().to_ascii_lowercase();
+        if file.is_empty() || !file_set.contains(&file) {
+            continue;
+        }
+        let column = label.column.to_ascii_lowercase();
+        let field = if column == "replicate"
+            || column.contains("biological replicate")
+            || column.contains("biological_replicate")
+        {
+            "characteristics[biological replicate]"
+        } else if column.contains("technical replicate") || column.contains("technical_replicate") {
+            "comment[technical replicate]"
+        } else if column == "label"
+            || column.contains("pulldown")
+            || column.contains("sample label")
+            || column.contains("sample_label")
+            || column == "condition"
+        {
+            "comment[label]"
+        } else {
+            continue;
+        };
+        let value = label.value.trim();
+        if value.is_empty() || is_missing(value) {
+            continue;
+        }
+        if matches!(
+            field,
+            "characteristics[biological replicate]" | "comment[technical replicate]"
+        ) && value.parse::<u32>().is_ok_and(|n| n > 0)
+        {
+            candidates
+                .entry((file.clone(), field.to_string()))
+                .or_default()
+                .insert(value.to_string());
+            sources.insert(
+                (file, field.to_string(), value.to_string()),
+                format!("depositor run label {}: {}", label.column, label.value),
+            );
+        } else if field == "comment[label]" {
+            candidates
+                .entry((file.clone(), field.to_string()))
+                .or_default()
+                .insert(value.to_string());
+            sources.insert(
+                (file, field.to_string(), value.to_string()),
+                format!("depositor run label {}: {}", label.column, label.value),
+            );
+        }
+    }
+    candidates
+        .into_iter()
+        .filter_map(|((file, field), values)| {
+            if values.len() != 1 {
+                return None;
+            }
+            let value = values.into_iter().next().expect("one run-label value");
+            let source = sources
+                .get(&(file.clone(), field.clone(), value.clone()))
+                .cloned()
+                .unwrap_or_else(|| "depositor run label".into());
+            Some(((file, field), (value, source)))
+        })
+        .collect()
 }
 
 fn single<'a>(values: impl Iterator<Item = &'a String>) -> Option<String> {
@@ -884,6 +968,41 @@ fn mixed_sample_name(file: &str) -> bool {
             && Regex::new(r"(?:^|[_\-\s])mix(?:[_\-.\s]|$)")
                 .unwrap()
                 .is_match(&hay))
+}
+
+/// Resolve a declared organism from a filename prefix or token. This is only
+/// used when exactly one declared organism matches, so mixed or ambiguous
+/// filenames remain unresolved rather than inheriting an arbitrary project
+/// organism.
+fn filename_organism(file: &str, facts: &ProjectFacts) -> Option<(String, String)> {
+    let stem = file_stem(file).to_ascii_lowercase();
+    let matches = facts
+        .organisms
+        .iter()
+        .filter_map(|fact| {
+            let names = organism_label_names(fact);
+            names
+                .iter()
+                .filter(|name| {
+                    let name = name.to_ascii_lowercase();
+                    Regex::new(&format!(
+                        r"(?:^|[_\-. ]){}(?:[_\-. ]|$)",
+                        regex::escape(&name)
+                    ))
+                    .expect("escaped organism filename regex")
+                    .is_match(&stem)
+                })
+                .next()
+                .map(|_| (organism_name(fact), fact.clone()))
+        })
+        .collect::<BTreeMap<_, _>>();
+    (matches.len() == 1).then(|| {
+        let (organism, _) = matches.into_iter().next().expect("one filename organism");
+        (
+            organism.clone(),
+            format!("filename token/prefix identifies declared organism {organism}"),
+        )
+    })
 }
 
 fn fraction_number(file: &str) -> Option<String> {
@@ -2506,6 +2625,10 @@ pub(crate) fn project_to_templates(
             .enumerate()
             .filter(|(_, h)| h.as_str() == name)
             .any(|(j, _)| project_rows.iter().any(|r| !is_missing(&r[j])))
+            || evidence.metadata_scaffold.row_values.iter().any(|v| {
+                crate::metadata_scaffold_header(&v.field).is_some_and(|header| header == name)
+                    && !is_missing(&v.value)
+            })
     };
     let mut names: Vec<String> = Vec::new();
     // Optional columns that a source can fill. They are added here and
@@ -2619,6 +2742,7 @@ pub(crate) fn project_to_templates(
         .into_iter()
         .collect();
     let run_label_organism = run_label_organisms(facts, &ctx.run_labels, &unique_files);
+    let explicit_run_values = explicit_run_label_values(&ctx.run_labels, &unique_files);
     let run_reps = run_token_replicates(&unique_files, tech_reps);
     let repeat_reps = paired_repeat_replicates(&unique_files, tech_reps);
     let sample_reps = sample_suffix_replicates(&unique_files, tech_reps);
@@ -2900,7 +3024,9 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "characteristics[organism]" if is_missing(&existing) => {
-                    if let Some((v, source)) =
+                    if let Some((v, source)) = filename_organism(&data_file, facts) {
+                        set(v, source);
+                    } else if let Some((v, source)) =
                         run_label_organism.get(&data_file.to_ascii_lowercase())
                     {
                         set(v.clone(), source.clone());
@@ -3011,7 +3137,11 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "comment[label]" if is_missing(&existing) => {
-                    if label_free_by_absence {
+                    if let Some((label, source)) =
+                        explicit_run_values.get(&(data_file.to_ascii_lowercase(), name.clone()))
+                    {
+                        set(label.clone(), source.clone());
+                    } else if label_free_by_absence {
                         set(
                             "NT=label free sample;AC=MS:1002038".into(),
                             "no labeling reagent word in the project record or data file names"
@@ -3034,7 +3164,11 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "characteristics[biological replicate]" if is_missing(&existing) => {
-                    if let Some(n) = biological_replicate_number(file_stem(&data_file)) {
+                    if let Some((replicate, source)) =
+                        explicit_run_values.get(&(data_file.to_ascii_lowercase(), name.clone()))
+                    {
+                        set(replicate.clone(), source.clone());
+                    } else if let Some(n) = biological_replicate_number(file_stem(&data_file)) {
                         set(n, "file name biological replicate token".into());
                     } else {
                         // Released sdrf-pipelines (0.1.6, 0.1.7) validate with
@@ -3094,9 +3228,13 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "comment[technical replicate]" if is_missing(&existing) => {
+                    let explicit_replicate =
+                        explicit_run_values.get(&(data_file.to_ascii_lowercase(), name.clone()));
                     let table_replicate = table_value(&data_file, "technical_replicate")
                         .filter(|(v, _)| v.parse::<u32>().is_ok_and(|n| n > 0));
-                    if let Some((v, source)) = table_replicate {
+                    if let Some((v, source)) = explicit_replicate {
+                        set(v.clone(), source.clone());
+                    } else if let Some((v, source)) = table_replicate {
                         set(v.clone(), format!("depositor table {source}"));
                     } else if let Some(n) = direct_tech_replicate.as_ref() {
                         set(n.clone(), "file name technical replicate token".into());
@@ -3639,6 +3777,89 @@ mod tests {
         assert!(mixed_sample_name("HYE110_run_007.wiff"));
         assert!(!mixed_sample_name("HYE110_DDA_Yeast_run_004.wiff"));
         assert!(!mixed_sample_name("Ecoli_run_01.raw"));
+    }
+
+    #[test]
+    fn filename_prefix_maps_only_one_declared_organism() {
+        let facts = ProjectFacts {
+            organisms: vec![
+                "Homo sapiens|NEWT:9606".into(),
+                "Mus musculus|NEWT:10090".into(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            filename_organism("human_sample_01.raw", &facts).map(|v| v.0),
+            Some("Homo sapiens".into())
+        );
+        assert_eq!(
+            filename_organism("mouse_sample_01.raw", &facts).map(|v| v.0),
+            Some("Mus musculus".into())
+        );
+        assert!(filename_organism("human_mouse_mix.raw", &facts).is_none());
+        assert!(filename_organism("sample_01.raw", &facts).is_none());
+    }
+
+    #[test]
+    fn binomial_initials_map_distinct_declared_organisms() {
+        let facts = ProjectFacts {
+            organisms: vec![
+                "Calicophoron daubneyi|NEWT:6191".into(),
+                "Fasciola hepatica|NEWT:6192".into(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            filename_organism("Cd-eggs1-Repeat.raw", &facts).map(|v| v.0),
+            Some("Calicophoron daubneyi".into())
+        );
+        assert_eq!(
+            filename_organism("Fh-eggs1.raw", &facts).map(|v| v.0),
+            Some("Fasciola hepatica".into())
+        );
+    }
+
+    #[test]
+    fn explicit_run_labels_materialize_only_unambiguous_fields() {
+        let labels = vec![
+            crate::design_legend::RunLabel {
+                data_file: "run_1.raw".into(),
+                column: "Pulldown".into(),
+                value: "FLAG-coIP".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "run_1.raw".into(),
+                column: "replicate".into(),
+                value: "2".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "run_2.raw".into(),
+                column: "Pulldown".into(),
+                value: "MS2".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "run_2.raw".into(),
+                column: "Pulldown".into(),
+                value: "different".into(),
+            },
+        ];
+        let values = explicit_run_label_values(&labels, &["run_1.raw".into(), "run_2.raw".into()]);
+        assert_eq!(
+            values
+                .get(&("run_1.raw".into(), "comment[label]".into()))
+                .map(|(value, _)| value.as_str()),
+            Some("FLAG-coIP")
+        );
+        assert_eq!(
+            values
+                .get(&(
+                    "run_1.raw".into(),
+                    "characteristics[biological replicate]".into()
+                ))
+                .map(|(value, _)| value.as_str()),
+            Some("2")
+        );
+        assert!(!values.contains_key(&("run_2.raw".into(), "comment[label]".into())));
     }
 
     #[test]
