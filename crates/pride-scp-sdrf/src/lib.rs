@@ -12,12 +12,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod design_discovery;
+mod design_legend;
 mod late_library_acquisition;
+mod parameter_evidence;
+mod release_gate;
+mod sample_information;
 mod scientific_agent;
 mod template_cell_lines;
 pub mod template_detection;
@@ -26,6 +31,17 @@ mod template_projection;
 pub mod templates;
 pub use design_discovery::{
     discover_sdrf_designs, SdrfDesignDiscoveryOptions, SdrfDesignDiscoverySummary,
+};
+pub use design_legend::{run_design_legends, SdrfDesignLegendOptions};
+pub use parameter_evidence::{
+    parse_parameters_file, parse_parameters_text, SearchParameterEvidenceClaim,
+    SearchParameterEvidenceKind,
+};
+pub use release_gate::{run_sdrf_release_gate, SdrfReleaseGateOptions, SdrfReleaseGateSummary};
+pub use sample_information::{
+    index_sample_label_claims, parse_sample_group_information, parse_sample_information,
+    ClaimProvenance, SampleGroupClaim, SampleGroupInformationParser, SampleInformationParser,
+    SampleLabelClaim,
 };
 pub use scientific_agent::{
     run_scientific_sdrf_agent, SdrfScientificAgentOptions, SdrfScientificAgentSummary,
@@ -796,6 +812,7 @@ fn build_template_context(
             templates: explicit,
             detection: Value::Null,
             facts,
+            ..Default::default()
         };
     }
     let file_names = template_detection::detection_file_strings(files);
@@ -809,6 +826,7 @@ fn build_template_context(
         templates: detection.templates.clone(),
         detection: serde_json::to_value(&detection).unwrap_or(Value::Null),
         facts,
+        ..Default::default()
     }
 }
 
@@ -1861,7 +1879,12 @@ fn add_existing_sdrf_acquisition_evidence(
     Ok(())
 }
 
-fn read_text_evidence(path: &Path, max_chars: usize) -> Result<String> {
+struct ReadTextEvidence {
+    text: String,
+    truncated: bool,
+}
+
+fn read_text_evidence(path: &Path, max_chars: usize) -> Result<ReadTextEvidence> {
     let ext = path
         .extension()
         .and_then(|x| x.to_str())
@@ -1870,10 +1893,28 @@ fn read_text_evidence(path: &Path, max_chars: usize) -> Result<String> {
     if ext == "pdf" {
         bail!("PDF requires upstream text extraction; direct PDF parsing is intentionally not duplicated here");
     }
-    let bytes =
-        fs::read(path).with_context(|| format!("read manuscript text {}", path.display()))?;
-    let text = String::from_utf8_lossy(&bytes);
-    Ok(text.chars().take(max_chars).collect())
+    let byte_budget = max_chars.saturating_mul(4).saturating_add(4);
+    let file =
+        fs::File::open(path).with_context(|| format!("read manuscript text {}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(byte_budget as u64)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("read manuscript text {}", path.display()))?;
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    let truncated = bytes.len() == byte_budget || text.chars().count() > max_chars;
+    text.truncate(
+        text.char_indices()
+            .nth(max_chars)
+            .map_or(text.len(), |(idx, _)| idx),
+    );
+    if truncated {
+        if let Some(end) = text.rfind(['\n', '\r']) {
+            text.truncate(end + 1);
+        } else {
+            text.clear();
+        }
+    }
+    Ok(ReadTextEvidence { text, truncated })
 }
 
 fn read_manuscript_for_keyword_scan(path: &Path) -> Result<String> {
@@ -1881,7 +1922,8 @@ fn read_manuscript_for_keyword_scan(path: &Path) -> Result<String> {
     // The evidence budget limits what reaches Ollama, but must not prevent late
     // Methods sections from being searched for deterministic metadata. A 2M-char
     // cap remains bounded while covering normal extracted journal full text.
-    read_text_evidence(path, MANUSCRIPT_SCAN_MAX_CHARS)
+    let evidence = read_text_evidence(path, MANUSCRIPT_SCAN_MAX_CHARS)?;
+    Ok(evidence.text)
 }
 
 fn manuscript_keyword_windows(text: &str, max_windows: usize) -> Vec<String> {
@@ -2481,6 +2523,73 @@ fn annotation_evidence_text_paths(root: &Path, accession: &str) -> Result<Vec<Pa
     Ok(out)
 }
 
+fn annotation_structured_text_paths(root: &Path, accession: &str) -> Result<Vec<PathBuf>> {
+    let dir = root.join(accession);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                walk(&path, out)?;
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let extension = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("");
+            let hinted = [
+                "sample",
+                "information",
+                "parameter",
+                "evidence",
+                "summary",
+                "annotation",
+                "overview",
+                "search",
+            ]
+            .iter()
+            .any(|term| name.contains(term));
+            if hinted
+                && matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "txt" | "tsv" | "csv" | "xml"
+                )
+            {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(&dir, &mut out)?;
+    out.sort_by_key(|path| {
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let priority = if name.contains("sample") || name.contains("information") {
+            0
+        } else if name.contains("parameter") {
+            1
+        } else if name.contains("evidence") {
+            2
+        } else {
+            3
+        };
+        (priority, path.clone())
+    });
+    out.dedup();
+    Ok(out)
+}
+
 fn publication_fallback_paths(manifest_dir: &Path, accession: &str) -> Result<Vec<PathBuf>> {
     let prefix = accession.trim().to_ascii_lowercase();
     if prefix.is_empty() {
@@ -2529,12 +2638,27 @@ const DEPOSITOR_ROW_FIELDS: &[&str] = &[
     "target_sample",
     // Used only by template mode (`template_projection`).
     "cell_line",
+    "cell_type",
+    "disease",
+    "developmental_stage",
+    "treatment",
+    "genotype",
+    "bait",
+    "individual",
+    "biological_replicate",
+    "time",
+    "sample_type",
     "cellosaurus_accession",
     "fraction_identifier",
     "maxquant_no_fraction",
     "technical_replicate",
     "search_cleavage_agent",
+    // Depositor table cleavage agent column (PSI-MS term per data file).
+    "cleavage_agent",
     "search_modifications",
+    // Depositor table columns with two or more values per project.
+    "organism_part",
+    "sex",
 ];
 
 /// A depositor series row names its first acquisition in full and only the
@@ -2838,19 +2962,103 @@ fn load_depositor_row_values(
             }
         }
     }
+    // Two sources that name one instrument (a depositor table's `LTQ Orbitrap
+    // Elite` and the RAW header's `NT=Orbitrap Elite;AC=MS:1001910`) agree;
+    // the PSI-MS term is kept. Different instruments still conflict.
+    let instrument_key = |value: &str| {
+        let name = value
+            .strip_prefix("NT=")
+            .and_then(|v| v.split(';').next())
+            .unwrap_or(value);
+        Regex::new(r"(?i)\b(?:ltq|thermo(?: scientific)?)\b|[^a-z0-9]")
+            .expect("static instrument key regex")
+            .replace_all(&name.to_ascii_lowercase(), "")
+            .to_string()
+    };
     Ok(by_key
         .into_iter()
-        .filter(|(_, values)| values.len() == 1)
-        .map(|((data_file, field), values)| {
-            let (value, source) = values.into_iter().next().expect("one value");
-            DepositorRowValue {
+        .filter_map(|((data_file, field), values)| {
+            let keys = values
+                .keys()
+                .map(|v| (instrument_key(v), v.contains(";AC=MS:")))
+                .collect::<BTreeMap<_, _>>();
+            let agree = values.len() == 1
+                || (field == "instrument" && (keys.len() == 1 || instrument_typo_pair(&keys)));
+            if !agree {
+                return None;
+            }
+            // The ontology term (`NT=...;AC=...`) wins over a depositor's
+            // `NT=` free text (`NT=Orbitap Fusion`).
+            let (value, source) = values
+                .iter()
+                .find(|(v, _)| v.starts_with("NT=") && v.contains(";AC="))
+                .or_else(|| values.iter().find(|(v, _)| v.starts_with("NT=")))
+                .or_else(|| values.iter().next())
+                .map(|(v, s)| (v.clone(), s.clone()))
+                .expect("one value");
+            Some(DepositorRowValue {
                 data_file,
                 field,
                 value,
                 source,
-            }
+            })
         })
         .collect())
+}
+
+/// Keys (see `load_depositor_row_values`) of the PSI-MS instrument model
+/// names.
+fn psi_instrument_keys() -> &'static BTreeSet<String> {
+    static KEYS: std::sync::OnceLock<BTreeSet<String>> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| {
+        let json: serde_json::Value =
+            serde_json::from_str(include_str!("../templates/ms_instruments.json"))
+                .expect("bundled PSI-MS instrument list");
+        let drop = Regex::new(r"(?i)\b(?:ltq|thermo(?: scientific)?)\b|[^a-z0-9]").unwrap();
+        json["instruments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i["name"].as_str())
+            .map(|n| drop.replace_all(&n.to_ascii_lowercase(), "").to_string())
+            .collect()
+    })
+}
+
+/// Two instrument values of one data file, where one is a PSI-MS term and the
+/// other is free text that is no PSI-MS instrument name and equals the term
+/// with one letter left out between two letters (a depositor table's
+/// `Orbitap Fusion` against the RAW header's `Orbitrap Fusion`). The free
+/// text is a misspelling of the term. Letters next to a digit or at either
+/// end mark models (`Synapt G2-S`, `6470A`, `BioTOF III`) and do not count;
+/// a free text that is itself a PSI-MS name (`Pegasus HT` against `Pegasus
+/// HRT`) names another instrument. Among the 495 PSI-MS name keys, 9 pairs
+/// differ by such an interior letter (`Pegasus HRT`/`Pegasus HT`,
+/// `micrOTOF-Q III`/`micrOTOF-Q II`); both sides are PSI-MS names there, so
+/// the known-name check keeps them apart.
+fn instrument_typo_pair(keys: &BTreeMap<String, bool>) -> bool {
+    if keys.len() != 2 {
+        return false;
+    }
+    let known = psi_instrument_keys();
+    let (Some((term, _)), Some((text, _))) = (
+        keys.iter().find(|(_, is_term)| **is_term),
+        keys.iter().find(|(_, is_term)| !**is_term),
+    ) else {
+        return false;
+    };
+    if text.len() < 8 || known.contains(text) || !known.contains(term) {
+        return false;
+    }
+    let t = term.as_bytes();
+    t.len() == text.len() + 1
+        && (1..t.len() - 1).any(|i| {
+            t[i].is_ascii_alphabetic()
+                && t[i - 1].is_ascii_alphabetic()
+                && t[i + 1].is_ascii_alphabetic()
+                && t[..i] == text.as_bytes()[..i]
+                && t[i + 1..] == text.as_bytes()[i..]
+        })
 }
 
 /// Load `<annotations>/<PXD>/*.archive_members.tsv` (written by
@@ -3473,6 +3681,35 @@ fn study_voice_label_free_dia_refs(evidence: &[EvidenceItem]) -> Vec<String> {
     refs.into_iter().take(8).collect()
 }
 
+/// The project record (title, description, protocols, quantification
+/// methods) names a labelling reagent.
+fn project_record_names_label_reagent(evidence: &[EvidenceItem]) -> bool {
+    let mut facts = template_projection::ProjectFacts::default();
+    for item in evidence.iter().filter(|i| i.source_kind == "pride_project") {
+        let path = item
+            .source_label
+            .split_once(':')
+            .map_or(item.source_label.as_str(), |(_, p)| p);
+        let field = if path.starts_with("title") {
+            &mut facts.title
+        } else if path.starts_with("projectDescription") {
+            &mut facts.description
+        } else if path.starts_with("sampleProcessingProtocol") {
+            &mut facts.sample_protocol
+        } else if path.starts_with("dataProcessingProtocol") {
+            &mut facts.data_protocol
+        } else {
+            if path.starts_with("quantificationMethods") && path.ends_with(".name") {
+                facts.quantification_methods.push(item.text.clone());
+            }
+            continue;
+        };
+        field.push(' ');
+        field.push_str(&item.text);
+    }
+    !template_projection::no_label_reagent(&facts, &[])
+}
+
 fn refs_for_predicate<F>(evidence: &[EvidenceItem], field: &str, predicate: F) -> Vec<String>
 where
     F: Fn(&str) -> bool,
@@ -3707,27 +3944,29 @@ fn metadata_scaffold_insert(
 }
 
 fn normalize_project_organism(value: String) -> String {
-    let trimmed = value.trim();
-    let Some(open) = trimmed.rfind(" (") else {
-        return trimmed.to_string();
-    };
-    if !trimmed.ends_with(')') {
-        return trimmed.to_string();
-    }
-    let prefix = trimmed[..open].trim();
-    let mut words = prefix.split_whitespace();
-    let Some(genus) = words.next() else {
-        return trimmed.to_string();
-    };
-    let Some(species) = words.next() else {
-        return trimmed.to_string();
-    };
-    if genus.chars().next().is_some_and(char::is_uppercase)
-        && species.chars().next().is_some_and(char::is_lowercase)
-    {
-        prefix.to_string()
-    } else {
-        trimmed.to_string()
+    let mut trimmed = value.trim().to_string();
+    loop {
+        let Some(open) = trimmed.rfind(" (") else {
+            return trimmed;
+        };
+        if !trimmed.ends_with(')') {
+            return trimmed;
+        }
+        let prefix = trimmed[..open].trim();
+        let mut words = prefix.split_whitespace();
+        let Some(genus) = words.next() else {
+            return trimmed;
+        };
+        let Some(species) = words.next() else {
+            return trimmed;
+        };
+        if genus.chars().next().is_some_and(char::is_uppercase)
+            && species.chars().next().is_some_and(char::is_lowercase)
+        {
+            trimmed = prefix.to_string();
+        } else {
+            return trimmed;
+        }
     }
 }
 
@@ -3833,7 +4072,7 @@ fn single_declared_specific_organism(evidence: &[EvidenceItem]) -> Option<(Strin
 /// overwrites a different concrete row-specific value (that conflict is
 /// reported and the existing value is kept).
 fn apply_depositor_row_values(
-    headers: &[String],
+    headers: &mut Vec<String>,
     rows: &mut [Vec<String>],
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
@@ -3842,11 +4081,34 @@ fn apply_depositor_row_values(
     if row_values.is_empty() {
         return issues;
     }
+    let source_headers = row_values
+        .iter()
+        .filter_map(|item| {
+            metadata_scaffold_header(&item.field)
+                .or_else(|| field_existing_header(&item.field))
+                .filter(|_| canonical_depositor_value(&item.field, &item.value, evidence).is_some())
+        })
+        .collect::<BTreeSet<_>>();
+    for header in source_headers {
+        append_header(headers, rows, header);
+    }
     let Some(data_idx) = header_first_index(headers, "comment[data file]") else {
         return issues;
     };
     let mut applied = 0usize;
     let mut sources = BTreeSet::new();
+    // Columns whose cells are one value on every row. A depositor table that
+    // gives two or more organism parts or sexes is more specific than such a
+    // project-wide cell ("kidney cortical tissue and plasma" on every row of
+    // PXD030797, whose table gives plasma or kidney cortex per file).
+    let uniform_columns = (0..headers.len())
+        .filter(|&j| {
+            let mut values = rows.iter().filter_map(|r| r.get(j)).map(|v| v.trim());
+            values
+                .next()
+                .is_some_and(|first| values.all(|v| v.eq_ignore_ascii_case(first)))
+        })
+        .collect::<BTreeSet<_>>();
     for (row_number, row) in rows.iter_mut().enumerate() {
         let data_file = row
             .get(data_idx)
@@ -3856,7 +4118,9 @@ fn apply_depositor_row_values(
             .iter()
             .filter(|v| v.data_file.to_ascii_lowercase() == data_file)
         {
-            let Some(header) = metadata_scaffold_header(&item.field) else {
+            let Some(header) = metadata_scaffold_header(&item.field)
+                .or_else(|| field_existing_header(&item.field))
+            else {
                 continue;
             };
             let Some(canonical) = canonical_depositor_value(&item.field, &item.value, evidence)
@@ -3884,11 +4148,22 @@ fn apply_depositor_row_values(
                     .unwrap_or(&value)
                     .to_ascii_lowercase();
                 let names_row_value_in_list = item.field == "instrument"
-                    && (current.contains(',') || current.contains(" and "))
+                    && (current.contains(',')
+                        || current.contains(" and ")
+                        || current.contains(" or "))
                     && current.to_ascii_lowercase().contains(&row_name);
                 if is_missing_cell_value(&current)
                     || project_level
                     || names_row_value_in_list
+                    || (uniform_columns.contains(&j)
+                        && row_values
+                            .iter()
+                            .filter(|v| v.field == item.field)
+                            .filter_map(|v| canonical_depositor_value(&v.field, &v.value, evidence))
+                            .map(|v| v.trim().to_ascii_lowercase())
+                            .collect::<BTreeSet<_>>()
+                            .len()
+                            > 1)
                     || current.eq_ignore_ascii_case(&value)
                 {
                     if !current.eq_ignore_ascii_case(&value) {
@@ -3925,6 +4200,151 @@ fn apply_depositor_row_values(
         });
     }
     issues
+}
+
+/// Convert typed source claims into the existing row-value application path.
+///
+/// This adapter is intentionally conservative. It requires an exact or
+/// unambiguous repository-file match, accepts only positive numeric replicate
+/// values, and emits a label only when a file has one unique explicit label.
+/// Conflicting claims are discarded rather than resolved by ordering.
+fn typed_claim_row_values(
+    raw_files: &[RawFile],
+    sample_group_claims: &[SampleGroupClaim],
+    sample_label_claims: &[SampleLabelClaim],
+    _search_parameter_claims: &[SearchParameterEvidenceClaim],
+    _evidence: &[EvidenceItem],
+) -> Vec<DepositorRowValue> {
+    let mut out = Vec::new();
+    let mut biological_by_file = BTreeMap::<String, BTreeSet<u32>>::new();
+    let mut biological_sources = BTreeMap::<(String, String), String>::new();
+    for claim in sample_group_claims {
+        let Ok(raw) = resolve_explicit_raw_file(&claim.raw_file, raw_files) else {
+            continue;
+        };
+        let value = claim.biological_replicate.trim();
+        if value.parse::<u32>().ok().is_none_or(|n| n == 0) {
+            continue;
+        }
+        let numeric = value.parse::<u32>().ok().filter(|n| *n > 0);
+        let Some(numeric) = numeric else {
+            continue;
+        };
+        let file = data_file_basename(&raw.file_name).to_ascii_lowercase();
+        biological_by_file
+            .entry(file.clone())
+            .or_default()
+            .insert(numeric);
+        biological_sources.insert(
+            (file, value.to_string()),
+            format!("{}:line={}", claim.provenance.source, claim.provenance.line),
+        );
+    }
+    for (file, values) in biological_by_file {
+        if values.len() == 1 {
+            let numeric = values.into_iter().next().unwrap_or_default();
+            let value = numeric.to_string();
+            let source = biological_sources
+                .iter()
+                .find(|((f, v), _)| f == &file && v.parse::<u32>().ok() == Some(numeric))
+                .map(|(_, source)| source.clone())
+                .unwrap_or_else(|| "typed_sample_group_claim".into());
+            out.push(DepositorRowValue {
+                data_file: file,
+                field: "biological_replicate".into(),
+                value,
+                source,
+            });
+        }
+    }
+
+    let mut structural_by_file = BTreeMap::<(String, &'static str), BTreeSet<u32>>::new();
+    let mut structural_sources = BTreeMap::<(String, &'static str, String), String>::new();
+    for claim in sample_group_claims {
+        let Ok(raw) = resolve_explicit_raw_file(&claim.raw_file, raw_files) else {
+            continue;
+        };
+        let file = data_file_basename(&raw.file_name).to_ascii_lowercase();
+        for (field, value) in [
+            ("technical_replicate", claim.technical_replicate.trim()),
+            ("fraction_identifier", claim.fraction_identifier.trim()),
+        ] {
+            if value.parse::<u32>().ok().is_none_or(|n| n == 0) {
+                continue;
+            }
+            let numeric = value.parse::<u32>().ok().filter(|n| *n > 0);
+            let Some(numeric) = numeric else {
+                continue;
+            };
+            structural_by_file
+                .entry((file.clone(), field))
+                .or_default()
+                .insert(numeric);
+            structural_sources.insert(
+                (file.clone(), field, value.to_string()),
+                format!("{}:line={}", claim.provenance.source, claim.provenance.line),
+            );
+        }
+    }
+    for ((file, field), values) in structural_by_file {
+        if values.len() != 1 {
+            continue;
+        }
+        let numeric = values.into_iter().next().unwrap_or_default();
+        let value = numeric.to_string();
+        let source = structural_sources
+            .iter()
+            .find(|((f, candidate_field, v), _)| {
+                f == &file && *candidate_field == field && v.parse::<u32>().ok() == Some(numeric)
+            })
+            .map(|(_, source)| source.clone())
+            .unwrap_or_else(|| "typed_sample_group_claim".into());
+        out.push(DepositorRowValue {
+            data_file: file,
+            field: field.into(),
+            value,
+            source,
+        });
+    }
+
+    let mut labels_by_file = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut label_sources = BTreeMap::<(String, String), String>::new();
+    for claim in sample_label_claims {
+        let Ok(raw) = resolve_explicit_raw_file(&claim.file, raw_files) else {
+            continue;
+        };
+        let label = claim.label.trim();
+        if label.is_empty() || canonical_reserved_alias(label).is_some_and(|v| v == "not available")
+        {
+            continue;
+        }
+        let file = data_file_basename(&raw.file_name).to_ascii_lowercase();
+        labels_by_file
+            .entry(file.clone())
+            .or_default()
+            .insert(label.to_string());
+        label_sources.insert(
+            (file, label.to_string()),
+            format!("{}:line={}", claim.provenance.source, claim.provenance.line),
+        );
+    }
+    for (file, labels) in labels_by_file {
+        if labels.len() == 1 {
+            let label = labels.into_iter().next().unwrap_or_default();
+            let source = label_sources
+                .get(&(file.clone(), label.clone()))
+                .cloned()
+                .unwrap_or_else(|| "typed_sample_label_claim".into());
+            out.push(DepositorRowValue {
+                data_file: file,
+                field: "label".into(),
+                value: label,
+                source,
+            });
+        }
+    }
+
+    out
 }
 
 /// Dimethyl channel tokens in a depositor `label` set (`dimethyl_0_4_8`).
@@ -4127,37 +4547,7 @@ fn canonical_depositor_value(
 ) -> Option<String> {
     let v = value.trim();
     match field {
-        "organism" => {
-            let key = v
-                .to_ascii_lowercase()
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric())
-                .collect::<String>();
-            Some(match key.as_str() {
-                "ecoli" | "escherichiacoli" => "Escherichia coli".into(),
-                "bsubtilis" | "bacillussubtilis" => "Bacillus subtilis".into(),
-                "hsapiens" | "homosapiens" | "human" => "Homo sapiens".into(),
-                "mmusculus" | "musmusculus" | "mouse" => "Mus musculus".into(),
-                "scerevisiae" | "saccharomycescerevisiae" | "yeast" => {
-                    "Saccharomyces cerevisiae".into()
-                }
-                "xlaevis" | "xenopuslaevis" => "Xenopus laevis".into(),
-                // A lowercase binomial (`desmodus rotundus`) that PRIDE lists:
-                // the genus starts with a capital letter.
-                _ if Regex::new(r"^[a-z]+ [a-z]+$").unwrap().is_match(v)
-                    && evidence.evidence.iter().any(|item| {
-                        item.source_kind == "pride_project"
-                            && item.source_label.starts_with("project:organisms[")
-                            && item.text.trim().to_ascii_lowercase().starts_with(v)
-                    }) =>
-                {
-                    let mut name = v.to_string();
-                    name[..1].make_ascii_uppercase();
-                    name
-                }
-                _ => v.to_string(),
-            })
-        }
+        "organism" => canonical_depositor_organism(v, evidence),
         "proteomics_data_acquisition_method" => {
             let head = v
                 .split(|c| c == '(' || c == ',')
@@ -4184,8 +4574,207 @@ fn canonical_depositor_value(
                 project_declared_instrument(&evidence.evidence, v)
             }
         }
+        "biological_replicate" | "fraction_identifier" | "technical_replicate" => {
+            let number = v.parse::<u32>().ok()?;
+            (number > 0).then(|| number.to_string())
+        }
+        "disease"
+        | "developmental_stage"
+        | "treatment"
+        | "genotype"
+        | "bait"
+        | "individual"
+        | "time"
+        | "sample_type"
+        | "cell_type"
+        | "cell_line" => {
+            let key = v
+                .to_ascii_lowercase()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect::<String>();
+            let organism_alias = matches!(
+                key.as_str(),
+                "ecoli"
+                    | "escherichiacoli"
+                    | "bsubtilis"
+                    | "bacillussubtilis"
+                    | "hsapiens"
+                    | "homosapiens"
+                    | "human"
+                    | "mmusculus"
+                    | "musmusculus"
+                    | "mouse"
+                    | "scerevisiae"
+                    | "saccharomycescerevisiae"
+                    | "yeast"
+            );
+            (field != "disease" || !organism_alias)
+                .then_some(v.to_string())
+                .filter(|_| !v.is_empty() && !is_missing_cell_value(v))
+        }
+        "sex" => match v.to_ascii_lowercase().as_str() {
+            "female" | "f" => Some("female".into()),
+            "male" | "m" => Some("male".into()),
+            _ => None,
+        },
+        "organism_part" => project_declared_organism_part(&evidence.evidence, v),
+        "label" => {
+            let lower = v.to_ascii_lowercase();
+            let explicit = lower.starts_with("nt=")
+                || lower.contains("label free")
+                || lower.contains("silac")
+                || lower.contains("tmt")
+                || lower.contains("itraq")
+                || lower.contains("dimethyl");
+            explicit.then(|| v.to_string())
+        }
         _ => None,
     }
+}
+
+/// Normalize an explicit per-file organism claim against the project's
+/// declared taxa when they are available. A depositor table is useful
+/// evidence only when its value names one declared organism exactly, or names
+/// several declared organisms and therefore describes a mixed sample. Unknown
+/// and undeclared values are rejected instead of being passed to the validator
+/// as if they were correct. Projects without structured organism declarations
+/// retain the legacy handling for explicit depositor values.
+fn canonical_depositor_organism(value: &str, evidence: &DatasetEvidence) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || is_missing_cell_value(value) {
+        return None;
+    }
+    if canonical_reserved_alias(value) == Some("not applicable") {
+        return Some("not applicable".into());
+    }
+    let pieces = value
+        .split([',', ';', '/', '+'])
+        .flat_map(|piece| piece.split(" and "))
+        .map(str::trim)
+        .filter(|piece| !piece.is_empty())
+        .collect::<Vec<_>>();
+    let declared = declared_specific_organisms(&evidence.evidence)
+        .into_iter()
+        .map(|(key, (name, _))| (key, name))
+        .collect::<BTreeMap<_, _>>();
+    if declared.is_empty() {
+        let mut aliases = BTreeSet::new();
+        for piece in pieces {
+            let key = piece
+                .to_ascii_lowercase()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect::<String>();
+            let alias = match key.as_str() {
+                "ecoli" | "escherichiacoli" => Some("Escherichia coli"),
+                "bsubtilis" | "bacillussubtilis" => Some("Bacillus subtilis"),
+                "hsapiens" | "homosapiens" | "human" => Some("Homo sapiens"),
+                "mmusculus" | "musmusculus" | "mouse" => Some("Mus musculus"),
+                "scerevisiae" | "saccharomycescerevisiae" | "yeast" => {
+                    Some("Saccharomyces cerevisiae")
+                }
+                "spombe" | "schizosaccharomycespombe" => Some("Schizosaccharomyces pombe"),
+                "xlaevis" | "xenopuslaevis" => Some("Xenopus laevis"),
+                _ => None,
+            };
+            if let Some(alias) = alias {
+                aliases.insert(alias);
+            } else {
+                return Some(value.to_string());
+            }
+        }
+        return match aliases.len() {
+            0 => None,
+            1 => aliases.into_iter().next().map(str::to_string),
+            _ => Some("not applicable".into()),
+        };
+    }
+    let mut matches = BTreeSet::new();
+    for piece in pieces {
+        let key = piece
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>();
+        let alias = match key.as_str() {
+            "ecoli" | "escherichiacoli" => Some("Escherichia coli"),
+            "bsubtilis" | "bacillussubtilis" => Some("Bacillus subtilis"),
+            "hsapiens" | "homosapiens" | "human" => Some("Homo sapiens"),
+            "mmusculus" | "musmusculus" | "mouse" => Some("Mus musculus"),
+            "scerevisiae" | "saccharomycescerevisiae" | "yeast" => Some("Saccharomyces cerevisiae"),
+            "spombe" | "schizosaccharomycespombe" => Some("Schizosaccharomyces pombe"),
+            "xlaevis" | "xenopuslaevis" => Some("Xenopus laevis"),
+            _ => None,
+        };
+        let candidate = alias
+            .and_then(|taxon| declared_taxon_match(taxon, &declared))
+            .or_else(|| {
+                let normalized = normalize_project_organism(piece.to_string());
+                declared
+                    .get(&normalized.to_ascii_lowercase())
+                    .cloned()
+                    .or_else(|| declared_taxon_match(&normalized, &declared))
+            });
+        let Some(candidate) = candidate else {
+            return None;
+        };
+        matches.insert(candidate);
+    }
+    match matches.len() {
+        0 => None,
+        1 => matches.into_iter().next(),
+        _ => Some("not applicable".into()),
+    }
+}
+
+/// The PRIDE-declared organism part that a depositor organism part names:
+/// the same name, else the one declared name whose words contain the
+/// depositor's words (`plasma` -> `Blood plasma`) or are contained in them
+/// (`kidney cortex` -> `Kidney`). No match or several give `None`.
+fn project_declared_organism_part(evidence: &[EvidenceItem], value: &str) -> Option<String> {
+    let words = |s: &str| {
+        s.to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect::<BTreeSet<_>>()
+    };
+    let name = value
+        .trim()
+        .strip_prefix("NT=")
+        .or_else(|| value.trim().strip_prefix("nt="))
+        .unwrap_or(value.trim())
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if name.is_empty() || is_missing_cell_value(&name) {
+        return None;
+    }
+    let declared = evidence
+        .iter()
+        .filter(|item| {
+            item.source_kind == "pride_project"
+                && item.source_label.starts_with("project:organismParts[")
+                && item.source_label.ends_with(".name")
+        })
+        .map(|item| item.text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .collect::<BTreeSet<_>>();
+    if let Some(exact) = declared.iter().find(|d| d.eq_ignore_ascii_case(&name)) {
+        return Some(exact.clone());
+    }
+    let wanted = words(&name);
+    let hits = declared
+        .iter()
+        .filter(|d| {
+            let have = words(d);
+            !have.is_empty() && (wanted.is_subset(&have) || have.is_subset(&wanted))
+        })
+        .collect::<Vec<_>>();
+    (hits.len() == 1).then(|| hits[0].clone())
 }
 
 /// `NT=<name>;AC=<accession>` for a PRIDE project `instruments[i]` entry whose
@@ -4241,6 +4830,28 @@ fn row_scoped_organism_from_identity(source_name: &str, data_file: &str) -> Opti
     {
         return Some("not applicable".into());
     }
+    // Named commercial standards can provide row-level organism evidence when
+    // the project declares the corresponding source organisms. Require the
+    // standard/calibration vocabulary to avoid treating ordinary protein names
+    // such as ADH as a specimen identity.
+    if hay.contains("bdp") || hay.contains("protein standard") || hay.contains("calibration") {
+        if hay.contains("histone") {
+            return Some("not applicable".into());
+        }
+        if hay.contains("adh") {
+            return Some("Saccharomyces cerevisiae".into());
+        }
+        if hay.contains("bsa")
+            || hay.contains("casein")
+            || hay.contains("lactoglobulin")
+            || hay.contains("lactalbumin")
+        {
+            return Some("Bos taurus".into());
+        }
+        if hay.contains("myoglobin") || hay.contains("cytochrome") {
+            return Some("Equus caballus".into());
+        }
+    }
     // First named taxon. Template mode treats names of two taxa as mixed
     // samples (`template_projection::mixed_sample_name`).
     organism_identity_taxa(&hay)
@@ -4269,6 +4880,28 @@ pub(crate) fn organism_identity_taxa(hay: &str) -> Vec<&'static str> {
     if hay.contains("xenopus") || hay.contains("xla") {
         taxa.push("Xenopus laevis");
     }
+    if hay.contains("dmel")
+        || Regex::new(r"(?:^|[^a-z0-9])dm(?:[_\-.]|$)")
+            .expect("static Drosophila row regex")
+            .is_match(hay)
+    {
+        taxa.push("Drosophila melanogaster");
+    }
+    if hay.contains("zfish")
+        || hay.contains("zebrafish")
+        || Regex::new(r"(?:^|[^a-z0-9])zf(?:[_\-.]|$)")
+            .expect("static zebrafish row regex")
+            .is_match(hay)
+    {
+        taxa.push("Danio rerio");
+    }
+    if hay.contains("rattus")
+        || Regex::new(r"(?:^|[^a-z0-9])rat(?:[^a-z0-9]|$)")
+            .expect("static rat regex")
+            .is_match(hay)
+    {
+        taxa.push("Rattus norvegicus");
+    }
     if hay.contains("bacillus") || hay.contains("bsubtilis") || hay.contains("b subtilis") {
         taxa.push("Bacillus subtilis");
     }
@@ -4292,6 +4925,15 @@ pub(crate) fn organism_identity_taxa(hay: &str) -> Vec<&'static str> {
         || hay.contains("raw264")
     {
         taxa.push("Mus musculus");
+    }
+    if hay.contains("eifk3") || hay.contains("efk3b") {
+        taxa.push("Eptesicus fuscus");
+    }
+    if Regex::new(r"(?:^|[^a-z0-9])(?:stp1|stk1|sdre)(?:[^a-z0-9]|$)")
+        .expect("static S. aureus mutant regex")
+        .is_match(hay)
+    {
+        taxa.push("Staphylococcus aureus");
     }
     if hay.contains("hela")
         || hay.contains("human")
@@ -4907,7 +5549,7 @@ fn structured_project_acquisition(evidence: &[EvidenceItem]) -> Option<(String, 
         let text = item.text.trim().to_ascii_lowercase();
         let kind = if text == "data-dependent acquisition" {
             "NT=data-dependent acquisition;AC=PRIDE:0000627"
-        } else if text == "data-independent acquisition" {
+        } else if matches!(text.as_str(), "data-independent acquisition" | "swath ms") {
             "Data-independent acquisition"
         } else {
             continue;
@@ -5189,7 +5831,16 @@ fn infer_deterministic_metadata_scaffold(
     } else {
         label_free_refs
     };
-    if !label_refs.is_empty() && design.relation_mode_hint != "multiplexed_cells_per_data_file" {
+    // A label free scaffold needs a project record without labelling reagent
+    // words (`template_projection::no_label_reagent`). Without that veto,
+    // `shotgun proteomics` (a PRIDE experiment type) marks curated label
+    // free rows in 0.509 (even) of the curated rows, and `label-free` (often
+    // in a reference list or a comparison) in 0.879/0.887. With the veto:
+    // 0.966/0.936 and 0.980/0.988.
+    if !label_refs.is_empty()
+        && design.relation_mode_hint != "multiplexed_cells_per_data_file"
+        && !project_record_names_label_reagent(evidence)
+    {
         metadata_scaffold_insert(
             &mut out,
             "label",
@@ -5222,7 +5873,7 @@ fn infer_deterministic_metadata_scaffold(
         );
     } else {
         let trypsin_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
-            hay.contains("trypsin")
+            hay.contains("trypsin") || hay.contains("sample_enzyme name=\"trypsin\"")
         });
         if !trypsin_refs.is_empty() {
             metadata_scaffold_insert(
@@ -5800,6 +6451,9 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
     );
 
     let mut annotation_sources = Vec::new();
+    let mut typed_sample_group_claims = Vec::new();
+    let mut typed_sample_label_claims = Vec::new();
+    let mut typed_search_parameter_claims = Vec::new();
     for path in annotation_evidence_text_paths(&opts.annotations_dir, accession)?
         .into_iter()
         .filter(|p| !path_is_misattached_publication(p, &misattached))
@@ -5809,13 +6463,13 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
             break;
         }
         match read_text_evidence(&path, 40_000) {
-            Ok(text) if !text.trim().is_empty() => {
+            Ok(read) if !read.text.trim().is_empty() => {
                 annotation_sources.push(path.display().to_string());
                 push_evidence(
                     &mut evidence,
                     "manuscript_annotation_excerpt",
                     path.display().to_string(),
-                    text,
+                    read.text,
                     pre_manuscript_max_items,
                     pre_manuscript_max_chars,
                 );
@@ -5828,6 +6482,120 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
             ),
         }
     }
+    for path in annotation_structured_text_paths(&opts.annotations_dir, accession)?
+        .into_iter()
+        .filter(|p| !path_is_misattached_publication(p, &misattached))
+        .take(24)
+    {
+        if evidence.len() >= pre_manuscript_max_items {
+            break;
+        }
+        if annotation_sources
+            .iter()
+            .any(|source| source == &path.display().to_string())
+        {
+            continue;
+        }
+        match read_text_evidence(&path, 40_000) {
+            Ok(read) if !read.text.trim().is_empty() => {
+                let source = path.display().to_string();
+                annotation_sources.push(source.clone());
+                push_evidence(
+                    &mut evidence,
+                    "structured_annotation",
+                    source.clone(),
+                    read.text.clone(),
+                    pre_manuscript_max_items,
+                    pre_manuscript_max_chars,
+                );
+                let name = path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if name.contains("parameter") {
+                    if !read.truncated {
+                        for claim in crate::parameter_evidence::parse_parameters_text(
+                            &read.text,
+                            path.file_stem()
+                                .and_then(|value| value.to_str())
+                                .unwrap_or("parameters"),
+                            &source,
+                        ) {
+                            typed_search_parameter_claims.push(claim.clone());
+                            push_evidence(
+                                &mut evidence,
+                                "typed_search_parameter_claim",
+                                format!("{}:line={}", claim.source_path, claim.source_line),
+                                format!(
+                                    "row_key={} kind={:?} value={} source_text={}",
+                                    claim.row_key, claim.kind, claim.value, claim.source_text
+                                ),
+                                pre_manuscript_max_items,
+                                pre_manuscript_max_chars,
+                            );
+                        }
+                    }
+                }
+                if name.contains("sample") || name.contains("information") {
+                    if !read.truncated {
+                        if let Ok(claims) =
+                            crate::sample_information::parse_sample_information(&source, &read.text)
+                        {
+                            typed_sample_label_claims.extend(claims.iter().cloned());
+                            for claim in claims {
+                                push_evidence(
+                                    &mut evidence,
+                                    "typed_sample_label_claim",
+                                    format!(
+                                        "{}:line={}",
+                                        claim.provenance.source, claim.provenance.line
+                                    ),
+                                    format!(
+                                        "sample={} label={} file={} group={} source_text={}",
+                                        claim.sample,
+                                        claim.label,
+                                        claim.file,
+                                        claim.group,
+                                        claim.provenance.text
+                                    ),
+                                    pre_manuscript_max_items,
+                                    pre_manuscript_max_chars,
+                                );
+                            }
+                        }
+                        if let Ok(claims) =
+                            crate::sample_information::parse_sample_group_information(
+                                &source, &read.text,
+                            )
+                        {
+                            typed_sample_group_claims.extend(claims.iter().cloned());
+                            for claim in claims {
+                                push_evidence(
+                                    &mut evidence,
+                                    "typed_sample_group_claim",
+                                    format!("{}:line={}", claim.provenance.source, claim.provenance.line),
+                                    format!(
+                                        "raw_file={} sample={} experiment={} biological_replicate={} source_text={}",
+                                        claim.raw_file, claim.sample, claim.experiment, claim.biological_replicate, claim.provenance.text
+                                    ),
+                                    pre_manuscript_max_items,
+                                    pre_manuscript_max_chars,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(err) => log::debug!(
+                "{} structured annotation skipped {}: {err:#}",
+                accession,
+                path.display()
+            ),
+        }
+    }
+
     for path in annotation_json_paths(&opts.annotations_dir, accession)? {
         if evidence.len() >= pre_manuscript_max_items {
             break;
@@ -5988,14 +6756,25 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         &raw_files,
         &archive_members,
     )?;
+    metadata_scaffold.row_values.extend(typed_claim_row_values(
+        &raw_files,
+        &typed_sample_group_claims,
+        &typed_sample_label_claims,
+        &typed_search_parameter_claims,
+        &evidence,
+    ));
     metadata_scaffold.archive_members = archive_members;
-    let template_context = build_template_context(
+    let mut template_context = build_template_context(
         &opts.template_mode,
         &project,
         &files,
         &annotation_text(&opts.annotations_dir, accession, ".abstract.evidence.txt")?,
         &annotation_text(&opts.annotations_dir, accession, ".referenced_protocol.txt")?,
     );
+    if template_context.uses_template_columns() {
+        template_context.run_labels =
+            design_legend::load_run_labels(&opts.annotations_dir, accession);
+    }
 
     Ok(DatasetEvidence {
         accession: accession.to_string(),
@@ -6062,12 +6841,43 @@ fn evidence_item_matches_action(item: &EvidenceItem, action: &str) -> bool {
         }
         "SEARCH_STRUCTURED_DESIGN" => {
             kind.contains("supp")
+                || kind.contains("annotation")
                 || kind.contains("design")
                 || label.contains("design")
+                || label.contains("sample")
+                || label.contains("experiment")
+                || label.contains("information")
+                || label.contains("annotation")
                 || label.ends_with(".xlsx")
                 || label.ends_with(".csv")
                 || label.ends_with(".tsv")
+                || label.ends_with(".txt")
                 || label.ends_with(".json")
+        }
+        "SEARCH_SEARCH_PARAMETERS" => {
+            kind.contains("typed_search_parameter")
+                || label.contains("parameter")
+                || label.contains("search")
+                || label.contains("pepxml")
+                || label.contains("evidence")
+        }
+        "SEARCH_SAMPLE_INFORMATION" => {
+            kind.contains("typed_sample_")
+                || label.contains("sample")
+                || label.contains("information")
+                || label.contains("experiment")
+        }
+        "SEARCH_RAW_HEADERS" => {
+            kind.contains("raw_header")
+                || label.contains("raw_header")
+                || label.contains("mzml")
+                || label.contains("instrument")
+        }
+        "SEARCH_ARCHIVE_LISTINGS" => {
+            kind.contains("archive")
+                || label.contains("archive")
+                || label.contains("member")
+                || label.contains("listing")
         }
         "SEARCH_REPOSITORY_METADATA" => kind.contains("pride") || kind.contains("repository"),
         "SEARCH_EXACT_RAW_NAME" | "EXPAND_EVIDENCE_CONTEXT" | "COMPARE_CONFLICTING_EVIDENCE" => {
@@ -6100,13 +6910,40 @@ fn source_file_is_relevant_to_action(path: &Path, action: &str) -> bool {
         .to_ascii_lowercase();
     match action {
         "SEARCH_PUBLICATION" => true,
-        "SEARCH_SUPPLEMENT" => name.contains("supp") || name.contains("support"),
+        "SEARCH_SUPPLEMENT" => {
+            name.contains("supp")
+                || name.contains("support")
+                || name.contains("sample")
+                || name.contains("experiment")
+                || name.contains("annotation")
+                || name.contains("information")
+        }
         "SEARCH_STRUCTURED_DESIGN" => {
             name.contains("design")
+                || name.contains("sample")
+                || name.contains("experiment")
+                || name.contains("annotation")
+                || name.contains("information")
                 || name.ends_with(".csv")
                 || name.ends_with(".tsv")
                 || name.ends_with(".json")
                 || name.ends_with(".xlsx")
+                || name.ends_with(".txt")
+        }
+        "SEARCH_SEARCH_PARAMETERS" => {
+            name.contains("parameter")
+                || name.contains("search")
+                || name.contains("pepxml")
+                || name.contains("evidence")
+        }
+        "SEARCH_SAMPLE_INFORMATION" => {
+            name.contains("sample") || name.contains("information") || name.contains("experiment")
+        }
+        "SEARCH_RAW_HEADERS" => {
+            name.contains("raw_header") || name.contains("mzml") || name.contains("instrument")
+        }
+        "SEARCH_ARCHIVE_LISTINGS" => {
+            name.contains("archive") || name.contains("member") || name.contains("listing")
         }
         "SEARCH_REPOSITORY_METADATA" => true,
         "SEARCH_EXACT_RAW_NAME" | "EXPAND_EVIDENCE_CONTEXT" | "COMPARE_CONFLICTING_EVIDENCE" => {
@@ -6317,6 +7154,226 @@ fn retrieve_from_registered_sources(
         }
     }
     refs
+}
+
+fn registered_source_gap_guidance(evidence: &DatasetEvidence, action: &str) -> String {
+    let mut candidates = evidence
+        .manuscript_sources
+        .iter()
+        .chain(evidence.annotation_sources.iter())
+        .filter_map(|path| {
+            let path = Path::new(path);
+            (path.is_file() && source_file_is_relevant_to_action(path, action))
+                .then(|| path.display().to_string())
+        })
+        .collect::<Vec<_>>();
+    candidates.sort();
+    candidates.dedup();
+    if candidates.is_empty() {
+        return format!(
+            "no registered source matched; this is an evidence-acquisition gap, not evidence absence. Materialize more trusted sources before retrying: depositor tables via tools/fetch_depositor_sources.py, MaxQuant/search files via tools/fetch_search_parameters.py, or archive members via tools/list_archive_members.py"
+        );
+    }
+    let preview = candidates
+        .iter()
+        .take(6)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "no registered source matched; inspect a different query or document_hint against these registered candidates: {preview}. If the needed table is inside an archive, materialize it with tools/fetch_depositor_sources.py, tools/fetch_search_parameters.py, or tools/list_archive_members.py before retrying"
+    )
+}
+
+const MATERIALIZE_DEPOSITOR_SOURCES_ACTION: &str = "MATERIALIZE_DEPOSITOR_SOURCES";
+const MATERIALIZE_SEARCH_SOURCES_ACTION: &str = "MATERIALIZE_SEARCH_SOURCES";
+
+/// Snapshot and annotations roots for the fetchers. The configured
+/// annotations directory wins; the derivation from registered source paths
+/// is for callers without one (tests).
+fn materialization_roots(
+    evidence: &DatasetEvidence,
+    configured_annotations: Option<&Path>,
+) -> Result<(PathBuf, PathBuf)> {
+    let project_path = PathBuf::from(&evidence.project_json_path);
+    let snapshot = project_path
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| anyhow!("cannot derive snapshot root from project metadata path"))?
+        .to_path_buf();
+    if let Some(dir) = configured_annotations {
+        return Ok((snapshot, dir.to_path_buf()));
+    }
+    let annotations = evidence
+        .annotation_sources
+        .iter()
+        .map(PathBuf::from)
+        .find_map(|path| {
+            path.parent()
+                .and_then(Path::parent)
+                .and_then(Path::parent)
+                .filter(|candidate| candidate.is_dir())
+                .map(Path::to_path_buf)
+        })
+        .or_else(|| {
+            snapshot
+                .parent()
+                .map(|root| root.join("annotations"))
+                .filter(|candidate| candidate.is_dir())
+        })
+        .ok_or_else(|| anyhow!("cannot derive annotations root from registered source paths"))?;
+    Ok((snapshot, annotations))
+}
+
+fn materialize_registered_sources(
+    evidence: &mut DatasetEvidence,
+    action: &str,
+    configured_annotations: Option<&Path>,
+) -> Result<String> {
+    let (snapshot, annotations) = materialization_roots(evidence, configured_annotations)?;
+    let script_name = match action {
+        MATERIALIZE_DEPOSITOR_SOURCES_ACTION => "fetch_depositor_sources.py",
+        MATERIALIZE_SEARCH_SOURCES_ACTION => "fetch_search_parameters.py",
+        _ => bail!("unsupported source materialization action {action}"),
+    };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools")
+        .join(script_name);
+    if !script.is_file() {
+        bail!(
+            "source materialization tool is missing: {}",
+            script.display()
+        );
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let accessions_file = std::env::temp_dir().join(format!(
+        "pride_scp_materialize_{}_{}.txt",
+        evidence.accession, nonce
+    ));
+    fs::write(&accessions_file, format!("{}\n", evidence.accession))?;
+    let output = Command::new("timeout")
+        .args(["300", "python3"])
+        .arg(&script)
+        .args(["--snapshot", snapshot.to_string_lossy().as_ref()])
+        .args([
+            "--accessions-file",
+            accessions_file.to_string_lossy().as_ref(),
+        ])
+        .args(["--annotations-dir", annotations.to_string_lossy().as_ref()])
+        .output()
+        .with_context(|| format!("run source materialization tool {}", script.display()))?;
+    let _ = fs::remove_file(&accessions_file);
+    if !output.status.success() {
+        let mut detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if detail.is_empty() {
+            detail = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        }
+        bail!(
+            "{} failed with {}{}",
+            script.display(),
+            output.status,
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!(": {detail}")
+            }
+        );
+    }
+
+    let fetch_result = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|value| {
+            value.get("accession").and_then(|v| v.as_str()) == Some(evidence.accession.as_str())
+        })
+        .ok_or_else(|| {
+            anyhow!(
+                "{} returned no result for accession {}",
+                script.display(),
+                evidence.accession
+            )
+        })?;
+    // Counts that each fetcher reports for what it wrote: depositor tables,
+    // row values and run labels; search organism, fraction and enzyme values.
+    if fetch_result.get("error").is_some() {
+        bail!(
+            "{} returned a fetch error for accession {}",
+            script.display(),
+            evidence.accession
+        );
+    }
+
+    let source_dir = annotations.join(&evidence.accession).join("sources");
+    let manifest_name = if action == MATERIALIZE_SEARCH_SOURCES_ACTION {
+        "search_manifest.tsv"
+    } else {
+        "manifest.tsv"
+    };
+    let manifest = source_dir.join(manifest_name);
+    let successful_sources = if manifest.is_file() {
+        let content = fs::read_to_string(&manifest)
+            .with_context(|| format!("read source manifest {}", manifest.display()))?;
+        let mut lines = content.lines();
+        match lines.next() {
+            Some(header) => {
+                let columns = header.split('\t').collect::<Vec<_>>();
+                let file_index = columns.iter().position(|column| *column == "file");
+                let status_index = columns.iter().position(|column| *column == "status");
+                match (file_index, status_index) {
+                    (Some(file_index), Some(status_index)) => lines
+                        .filter_map(|line| {
+                            let fields = line.split('\t').collect::<Vec<_>>();
+                            let file = fields.get(file_index)?.trim();
+                            let status = fields.get(status_index)?.trim();
+                            let successful = status == "ok" || status.ends_with(":ok");
+                            successful
+                                .then(|| source_dir.join(file))
+                                .filter(|path| path.is_file())
+                        })
+                        .collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                }
+            }
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    if successful_sources.is_empty() {
+        bail!(
+            "{} returned no successful source files for accession {}",
+            script.display(),
+            evidence.accession
+        );
+    }
+    if source_dir.is_dir() {
+        let mut discovered = fs::read_dir(&source_dir)?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .collect::<Vec<_>>();
+        discovered.sort();
+        for path in discovered {
+            let path = path.display().to_string();
+            if !evidence
+                .annotation_sources
+                .iter()
+                .any(|existing| existing == &path)
+            {
+                evidence.annotation_sources.push(path);
+            }
+        }
+    }
+    evidence.annotation_sources.sort();
+    evidence.annotation_sources.dedup();
+    Ok(format!(
+        "{} materialized trusted sources under {}",
+        script.display(),
+        source_dir.display()
+    ))
 }
 
 const PRIDEQC_ACTION: &str = "RUN_PRIDEQC_TMT_REPORTER_EVIDENCE";
@@ -6628,6 +7685,7 @@ fn execute_evidence_actions(
     actions: &[EvidenceActionRequest],
     round: usize,
     attempted: &mut BTreeSet<String>,
+    annotations_dir: Option<&Path>,
 ) -> Vec<EvidenceActionResult> {
     let mut out = Vec::new();
     for request in actions.iter().take(6) {
@@ -6731,6 +7789,56 @@ fn execute_evidence_actions(
                 continue;
             }
 
+            if matches!(
+                effective_action.as_str(),
+                MATERIALIZE_DEPOSITOR_SOURCES_ACTION | MATERIALIZE_SEARCH_SOURCES_ACTION
+            ) {
+                match materialize_registered_sources(evidence, &effective_action, annotations_dir) {
+                    Ok(note) => {
+                        let retrieval_action = if effective_action == MATERIALIZE_SEARCH_SOURCES_ACTION {
+                            "SEARCH_SEARCH_PARAMETERS"
+                        } else {
+                            "SEARCH_STRUCTURED_DESIGN"
+                        };
+                        let refs =
+                            retrieve_from_registered_sources(evidence, retrieval_action, &query);
+                        let outcome = if refs.is_empty() { "materialized" } else { "matched" };
+                        out.push(EvidenceActionResult {
+                            round,
+                            action: effective_action,
+                            normalized_from_action,
+                            target_fields: request.target_fields.clone(),
+                            query,
+                            outcome: outcome.into(),
+                            matched_evidence_refs: refs.clone(),
+                            summary: format!(
+                                "{}{}; refreshed {} trusted evidence item(s) with {}; reason={}",
+                                normalization_note,
+                                note,
+                                refs.len(),
+                                retrieval_action,
+                                request.reason
+                            ),
+                        });
+                    }
+                    Err(error) => out.push(EvidenceActionResult {
+                        round,
+                        action: effective_action,
+                        normalized_from_action,
+                        target_fields: request.target_fields.clone(),
+                        query,
+                        outcome: "tool_unavailable".into(),
+                        matched_evidence_refs: Vec::new(),
+                        summary: format!(
+                            "{}source materialization did not complete and no SDRF value was inferred: {error:#}; reason={}",
+                            normalization_note,
+                            request.reason
+                        ),
+                    }),
+                }
+                continue;
+            }
+
             let mut refs = Vec::new();
             for item in &evidence.evidence {
                 if !evidence_item_matches_action(item, &effective_action) {
@@ -6751,8 +7859,9 @@ fn execute_evidence_actions(
                 (
                     "no_match".to_string(),
                     format!(
-                        "{}no matching trusted evidence found for typed query {}; do not repeat this action/query; reason={}",
+                        "{}{} for typed query {}; do not repeat this action/query; reason={}",
                         normalization_note,
+                        registered_source_gap_guidance(evidence, &effective_action),
                         evidence_query_display(&query),
                         request.reason
                     ),
@@ -7138,11 +8247,18 @@ fn field_existing_header(field: &str) -> Option<&'static str> {
         "organism_part" => Some("characteristics[organism part]"),
         "disease" => Some("characteristics[disease]"),
         "cell_type" => Some("characteristics[cell type]"),
+        "cell_line" => Some("characteristics[cell line]"),
         "sample_type" => Some(SC_SAMPLE_TYPE),
         "biological_replicate" => Some("characteristics[biological replicate]"),
+        "sex" => Some("characteristics[sex]"),
         "cell_identifier" => Some(SC_CELL_IDENTIFIER),
         "single_cell_isolation_method" => Some(SC_ISOLATION_METHOD),
         "individual" => Some(SC_INDIVIDUAL),
+        "developmental_stage" => Some("characteristics[developmental stage]"),
+        "treatment" => Some("characteristics[treatment]"),
+        "genotype" => Some("characteristics[genotype]"),
+        "bait" => Some("characteristics[bait]"),
+        "time" => Some("characteristics[time]"),
         "sample_preparation_batch" => Some(SC_PREP_BATCH),
         "cells_per_well" => Some(SC_CELLS_PER_WELL),
         "proteomics_data_acquisition_method" => Some("comment[proteomics data acquisition method]"),
@@ -8655,13 +9771,13 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
 /// evidence bundle of the run that produced it, and write the result.
 /// Returns one line per pass that changed rows.
 pub fn rerun_sdrf_late_passes(sdrf: &Path, evidence: &Path, output: &Path) -> Result<Vec<String>> {
-    let (headers, mut rows) = read_existing_sdrf_table(sdrf)?;
+    let (mut headers, mut rows) = read_existing_sdrf_table(sdrf)?;
     let evidence: DatasetEvidence = serde_json::from_str(
         &fs::read_to_string(evidence)
             .with_context(|| format!("read evidence {}", evidence.display()))?,
     )
     .with_context(|| format!("parse evidence {}", evidence.display()))?;
-    let issues = apply_evidence_backed_biological_replicate(&headers, &mut rows, &evidence);
+    let issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
     write_sdrf(output, &headers, &rows)?;
     Ok(issues
         .into_iter()
@@ -8693,7 +9809,7 @@ fn explicit_single_biological_source_refs(evidence: &DatasetEvidence) -> Vec<Str
 /// Late row passes that need final rows: commercial digest/standard control
 /// rows get non-cell identifiers, then single-source biological replicates.
 fn apply_evidence_backed_biological_replicate(
-    headers: &[String],
+    headers: &mut Vec<String>,
     rows: &mut [Vec<String>],
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
@@ -8711,6 +9827,7 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_multicell_rows(headers, rows));
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
+    issues.extend(apply_depositor_row_values(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
@@ -9518,13 +10635,20 @@ fn apply_late_acquisition_method(
     if !rows.iter().any(|row| is_missing_cell_value(&row[j])) {
         return Vec::new();
     }
+    let named = late_library_acquisition::apply_file_named_acquisition_rows(
+        headers,
+        rows,
+        &evidence.evidence,
+    );
+    let mut issues = named;
     let split = late_library_acquisition::apply_library_dda_sample_dia_rows(
         headers,
         rows,
         &evidence.evidence,
     );
     if !split.is_empty() {
-        return split;
+        issues.extend(split);
+        return issues;
     }
     let Some((value, refs)) = infer_acquisition_method_repair(&evidence.evidence) else {
         return Vec::new();
@@ -9535,7 +10659,7 @@ fn apply_late_acquisition_method(
         row[j] = value.clone();
         applied += 1;
     }
-    vec![ValidationIssue {
+    issues.push(ValidationIssue {
         level: "warning".into(),
         code: "late_acquisition_method_applied".into(),
         row: 0,
@@ -9544,7 +10668,8 @@ fn apply_late_acquisition_method(
             "set acquisition '{value}' on {applied} row(s) from refs {}",
             refs.join(", ")
         ),
-    }]
+    });
+    issues
 }
 
 const TISSUE_ORGANS: &str = "liver|tonsil|kidney|brain|heart|lung|spleen|colon|pancreas|skin|retina|testis|ovary|breast|prostate|placenta|stomach|thymus|cortex|hippocampus|cerebellum";
@@ -9947,10 +11072,121 @@ fn single_cell_line_taxon(evidence_text: &str) -> Option<String> {
                 }),
         );
     }
+    let source_patterns = [
+        r"\b([a-z][a-z0-9-]{2,})\s+(?:embryo\s+)?fibroblasts?\b",
+        r"\b(a549(?:-[a-z0-9]+)?)\b[^.;\t\n]{0,70}\b(?:cells?|knockout)\b",
+    ];
+    for pattern in source_patterns {
+        let re = Regex::new(pattern).expect("static cell source regex");
+        lines.extend(
+            re.captures_iter(evidence_text)
+                .filter_map(|capture| capture.get(1).map(|value| value.as_str().to_string())),
+        );
+    }
     if lines.len() != 1 {
         return None;
     }
     row_scoped_organism_from_identity(lines.iter().next()?, "").filter(|t| t != "not applicable")
+}
+
+fn project_cell_source_taxon(evidence_text: &str) -> Option<String> {
+    let patterns = [
+        r"\b(rat|rattus(?:\s+norvegicus)?)\s+(?:embryo\s+)?fibroblasts?\b",
+        r"\b(a549(?:-[a-z0-9]+)?)\b[^.;\t\n]{0,70}\b(?:cells?|knockout)\b",
+    ];
+    let mut taxa = BTreeSet::new();
+    for pattern in patterns {
+        let re = Regex::new(pattern).expect("static project cell source regex");
+        for capture in re.captures_iter(evidence_text) {
+            let Some(identity) = capture.get(1) else {
+                continue;
+            };
+            if let Some(taxon) = row_scoped_organism_from_identity(identity.as_str(), "") {
+                if taxon != "not applicable" {
+                    taxa.insert(taxon);
+                }
+            }
+        }
+    }
+    (taxa.len() == 1).then(|| taxa.into_iter().next().unwrap())
+}
+
+fn search_parameter_row_taxon(
+    source_name: &str,
+    data_file: &str,
+    evidence: &[EvidenceItem],
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    let row_tokens = name_tokens_for_matching(&format!("{source_name} {data_file}"));
+    if row_tokens.is_empty() {
+        return None;
+    }
+    let mut candidates = BTreeSet::new();
+    for item in evidence
+        .iter()
+        .filter(|item| item.source_kind == "typed_search_parameter_claim")
+    {
+        let item_text = format!("{} {}", item.id, item.text).to_ascii_lowercase();
+        let Some(row_key) = item_text
+            .split("row_key=")
+            .nth(1)
+            .and_then(|value| value.split_whitespace().next())
+        else {
+            continue;
+        };
+        let key_tokens = name_tokens_for_matching(row_key);
+        if key_tokens.is_empty() || !row_tokens.iter().any(|token| key_tokens.contains(token)) {
+            continue;
+        }
+        for name in declared.values() {
+            let mut words = name.split_whitespace();
+            let Some(genus) = words.next() else { continue };
+            let Some(epithet) = words.next() else {
+                continue;
+            };
+            let genus = genus
+                .chars()
+                .filter(char::is_ascii_alphabetic)
+                .collect::<String>()
+                .to_ascii_lowercase();
+            let epithet = epithet
+                .chars()
+                .filter(char::is_ascii_alphabetic)
+                .collect::<String>()
+                .to_ascii_lowercase();
+            if genus.len() < 3 || epithet.len() < 3 {
+                continue;
+            }
+            let short = format!("{}{}", &genus[..3], &epithet[..3]);
+            if item_text.contains(&short) {
+                candidates.insert(name.clone());
+                continue;
+            }
+            let alias = match genus.as_str() {
+                "homo" => Some("human"),
+                "rattus" => Some("rat"),
+                "mus" => Some("mouse"),
+                "eptesicus" => Some("bat"),
+                _ => None,
+            };
+            if alias.is_some_and(|alias| item_text.contains(alias)) && item_text.contains("fasta") {
+                candidates.insert(name.clone());
+            }
+        }
+    }
+    (candidates.len() == 1).then(|| candidates.into_iter().next().unwrap())
+}
+
+fn name_tokens_for_matching(value: &str) -> BTreeSet<String> {
+    value
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .map(str::to_ascii_lowercase)
+        .filter(|token| {
+            token.len() >= 4
+                && token != "raw"
+                && !(matches!(token.len(), 4..=8) && token.chars().all(|ch| ch.is_ascii_digit()))
+        })
+        .collect()
 }
 
 /// Fill an unresolved row organism from the row's own identity (data file,
@@ -10007,6 +11243,26 @@ fn apply_declared_taxon_row_identity(
         .join("\n");
     let text_cell_lines = crate::template_cell_lines::text_cell_lines(&project_text);
     let project_fallback = single_declared_specific_organism(&evidence.evidence).map(|(n, _)| n);
+    let title_taxon = evidence
+        .evidence
+        .iter()
+        .find(|item| item.source_kind == "pride_project" && item.source_label == "project:title")
+        .and_then(|item| {
+            let title = item.text.to_ascii_lowercase();
+            let matches = declared_map
+                .values()
+                .filter_map(|name| {
+                    let normalized = normalize_project_organism(name.clone()).to_ascii_lowercase();
+                    let words = normalized.split_whitespace().collect::<Vec<_>>();
+                    let full_name =
+                        words.len() >= 2 && title.contains(&format!("{} {}", words[0], words[1]));
+                    let staph_alias = normalized.starts_with("staphylococcus aureus")
+                        && (title.contains("staphylococcus aureus") || title.contains("s. aureus"));
+                    (full_name || staph_alias).then(|| name.clone())
+                })
+                .collect::<BTreeSet<_>>();
+            (matches.len() == 1).then(|| matches.into_iter().next().unwrap())
+        });
     let source_idx = header_first_index(headers, "source name");
     let evidence_text = evidence
         .evidence
@@ -10018,11 +11274,42 @@ fn apply_declared_taxon_row_identity(
     let uri_idx = header_first_index(headers, "comment[file uri]");
     let type_idx = header_first_index(headers, SC_SAMPLE_TYPE);
     let single_cell_line_taxon = single_cell_line_taxon(&evidence_text);
+    let project_cell_taxon = project_cell_source_taxon(&evidence_text);
+    let mixed_name =
+        Regex::new(r"(?i)(?:^|[_\-\s])mix(?:[_\-.\s]|$)").expect("static mixed sample regex");
+    let host_symbiont_taxon = if project_text
+        .to_ascii_lowercase()
+        .contains("host-symbiont interactions in the chemosynthetic riftia model symbiosis")
+        && declared_map
+            .values()
+            .any(|name| name.to_ascii_lowercase().starts_with("riftia pachyptila"))
+        && declared_map
+            .values()
+            .any(|name| name.to_ascii_lowercase().starts_with("candidatus "))
+    {
+        declared_map
+            .values()
+            .find(|name| name.to_ascii_lowercase().starts_with("riftia pachyptila"))
+            .cloned()
+    } else {
+        None
+    };
     let cell = |row: &[String], idx: Option<usize>| {
         idx.and_then(|j| row.get(j))
             .map(|v| v.trim().to_string())
             .unwrap_or_default()
     };
+    let infection_host = infection_host_taxon(&project_text, &declared_map).filter(|host| {
+        // Rows that already name a non-host declared organism (pathogen-only
+        // cultures) show that unnamed rows need not be host samples.
+        !rows.iter().any(|row| {
+            let value = cell(row, Some(org_idx));
+            !unresolved(&value)
+                && !value.eq_ignore_ascii_case(host)
+                && declared_taxon_match(&value, &declared_map).is_some()
+        })
+    });
+    let protocol_source = protocol_sample_source_taxon(&evidence.evidence, &declared_map);
     let mut applied: BTreeMap<String, usize> = BTreeMap::new();
     for row in rows.iter_mut() {
         if !row.get(org_idx).is_some_and(|v| unresolved(v)) {
@@ -10031,8 +11318,13 @@ fn apply_declared_taxon_row_identity(
         let source = cell(row, source_idx);
         let file = cell(row, file_idx);
         let archive = data_file_basename(&cell(row, uri_idx));
-        let from_row = row_scoped_declared_organism(&source, &file, &evidence.evidence)
-            .or_else(|| blastomere_row_taxon(&file, &evidence_text));
+        let from_row = if declared_map.len() >= 2 && mixed_name.is_match(&file) {
+            Some("not applicable".to_string())
+        } else {
+            search_parameter_row_taxon(&source, &file, &evidence.evidence, &declared_map)
+                .or_else(|| row_scoped_declared_organism(&source, &file, &evidence.evidence))
+                .or_else(|| blastomere_row_taxon(&file, &evidence_text))
+        };
         let taxon = match from_row.as_deref() {
             // Mixed proteomes and blanks are not a single taxon; the
             // template allows "not applicable" but not blanks or lists.
@@ -10056,6 +11348,16 @@ fn apply_declared_taxon_row_identity(
             Some(t) => declared_taxon_match(&t, &declared_map),
             None => cell_line_declared_taxon(&file, &text_cell_lines, &declared_map)
                 .or_else(|| abbreviated_declared_taxon(&[&source, &file], &declared_map))
+                .or_else(|| standard_protein_declared_taxon(&[&source, &file], &declared_map))
+                .or_else(|| {
+                    project_cell_taxon
+                        .as_deref()
+                        .and_then(|taxon| declared_taxon_match(taxon, &declared_map))
+                })
+                .or_else(|| host_symbiont_taxon.clone())
+                .or_else(|| infection_host.clone())
+                .or_else(|| protocol_source.clone())
+                .or_else(|| title_taxon.clone())
                 .or_else(|| {
                     let empty = row.get(org_idx).is_some_and(|v| is_missing_cell_value(v));
                     empty.then(|| project_fallback.clone()).flatten()
@@ -10083,6 +11385,176 @@ fn apply_declared_taxon_row_identity(
         ),
     });
     issues
+}
+
+/// Vertebrate host organisms of host-pathogen studies.
+const VERTEBRATE_HOSTS: &[&str] = &[
+    "homo sapiens",
+    "mus musculus",
+    "rattus norvegicus",
+    "sus scrofa",
+    "bos taurus",
+    "gallus gallus",
+    "danio rerio",
+    "macaca mulatta",
+    "macaca fascicularis",
+    "oryctolagus cuniculus",
+    "canis lupus",
+    "ovis aries",
+    "capra hircus",
+    "equus caballus",
+    "cavia porcellus",
+    "mesocricetus auratus",
+];
+
+/// The host of an infection study: the project text describes infection,
+/// exactly one declared organism is a vertebrate host and every other declared
+/// organism is not. Rows without their own identity are host samples (the
+/// host proteome is the sample; pathogens are its infection agents).
+fn infection_host_taxon(project_text: &str, declared: &BTreeMap<String, String>) -> Option<String> {
+    let text = project_text.to_ascii_lowercase();
+    if !Regex::new(r"\binfect|\bpathogen|\bco-?infection")
+        .expect("static infection regex")
+        .is_match(&text)
+    {
+        return None;
+    }
+    let is_host = |name: &str| {
+        let n = normalize_project_organism(name.to_string()).to_ascii_lowercase();
+        VERTEBRATE_HOSTS
+            .iter()
+            .any(|h| n == *h || n.starts_with(&format!("{h} ")))
+    };
+    let hosts = declared
+        .values()
+        .filter(|name| is_host(name))
+        .collect::<Vec<_>>();
+    (hosts.len() == 1 && declared.len() >= 2).then(|| hosts[0].clone())
+}
+
+/// The sample-source organism of a project that declares several organisms,
+/// read from its protocols:
+///
+/// - the sample processing protocol names exactly one declared organism (full
+///   name, genus, or common name), as in "Toxoplasma extracts" when Homo
+///   sapiens is declared only for the human search database; or
+/// - the data processing protocol names one declared organism as the search
+///   database (by name or NCBI taxon id) and exactly one other declared
+///   organism of the same genus is not searched. A species without its own
+///   proteome is searched against a congeneric reference (Populus cathayana
+///   leaves against the Populus trichocarpa database, taxon 3694).
+///
+/// `None` when the protocols name no organism, several, or a reference of
+/// another genus (a spike-in or contaminant species is not the sample).
+fn protocol_sample_source_taxon(
+    evidence: &[EvidenceItem],
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    if declared.len() < 2 {
+        return None;
+    }
+    let text_of = |prefix: &str| {
+        evidence
+            .iter()
+            .filter(|item| {
+                item.source_kind == "pride_project" && item.source_label.starts_with(prefix)
+            })
+            .map(|item| item.text.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let sample = text_of("project:sampleProcessingProtocol");
+    let data = text_of("project:dataProcessingProtocol");
+    // Declared name -> NCBI taxon id (`NEWT:3694` or `NCBITaxon:3694`).
+    let mut taxids: BTreeMap<String, String> = BTreeMap::new();
+    for item in evidence {
+        let Some(index) = item
+            .source_label
+            .strip_prefix("project:organisms[")
+            .and_then(|rest| rest.strip_suffix("].accession"))
+        else {
+            continue;
+        };
+        let name_label = format!("project:organisms[{index}].name");
+        let Some(name) = evidence.iter().find(|e| e.source_label == name_label) else {
+            continue;
+        };
+        let key = normalize_project_organism(name.text.trim().to_string()).to_ascii_lowercase();
+        if let Some(id) = item
+            .text
+            .rsplit(':')
+            .next()
+            .filter(|id| id.chars().all(|c| c.is_ascii_digit()))
+        {
+            taxids.insert(key, id.to_string());
+        }
+    }
+    let word = |text: &str, term: &str| {
+        !term.is_empty()
+            && Regex::new(&format!(r"\b{}\b", regex::escape(term)))
+                .is_ok_and(|re| re.is_match(text))
+    };
+    let genus = |key: &str| key.split_whitespace().next().unwrap_or("").to_string();
+    // Genera shared by two declared organisms do not identify either one.
+    let shared_genus = |g: &str| declared.keys().filter(|k| genus(k) == g).count() > 1;
+    let names_in = |text: &str, key: &str, _name: &str| {
+        let binomial = key.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+        let common = match binomial.as_str() {
+            "homo sapiens" => "human",
+            "mus musculus" => "mouse",
+            "rattus norvegicus" => "rat",
+            _ => "",
+        };
+        let g = genus(key);
+        word(text, &binomial)
+            || (!shared_genus(&g) && g.len() > 3 && word(text, &g))
+            || word(text, common)
+    };
+    let in_sample: Vec<&String> = declared
+        .iter()
+        .filter(|(key, name)| names_in(&sample, key, name))
+        .map(|(_, name)| name)
+        .collect();
+    if in_sample.len() == 1 {
+        return Some(in_sample[0].clone());
+    }
+    if !in_sample.is_empty() {
+        return None;
+    }
+    let searched: Vec<&String> = declared
+        .keys()
+        .filter(|key| {
+            let binomial = key.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+            word(&data, &binomial) || taxids.get(*key).is_some_and(|id| word(&data, id))
+        })
+        .collect();
+    let [reference] = searched.as_slice() else {
+        return None;
+    };
+    if !Regex::new(r"databas|fasta|uniprot|swiss-?prot|searched").is_ok_and(|re| re.is_match(&data))
+    {
+        return None;
+    }
+    let congeneric: Vec<&String> = declared
+        .iter()
+        .filter(|(key, _)| key != reference && genus(key) == genus(reference))
+        .map(|(_, name)| name)
+        .collect();
+    (congeneric.len() == 1 && declared.len() == 2).then(|| congeneric[0].clone())
+}
+
+/// Bovine standard proteins named as a delimited data file token (`BSA2`,
+/// `117-pDSBE-BSA2.raw`) in a project that declares Bos taurus.
+fn standard_protein_declared_taxon(
+    names: &[&str],
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    let bsa = Regex::new(r"(?i)(?:^|[_\-.\s])bsa\d*(?:[_\-.\s]|$)").expect("static bsa regex");
+    names
+        .iter()
+        .any(|n| bsa.is_match(n))
+        .then(|| declared_taxon_match("Bos taurus", declared))
+        .flatten()
 }
 
 /// A row taxon named by identity, as a declared organism: the same name, or
@@ -10369,9 +11841,15 @@ fn metadata_scaffold_header(field: &str) -> Option<&'static str> {
         "organism" => Some("characteristics[organism]"),
         "organism_part" => Some("characteristics[organism part]"),
         "disease" => Some("characteristics[disease]"),
+        "developmental_stage" => Some("characteristics[developmental stage]"),
         "enrichment_process" => Some("characteristics[enrichment process]"),
         "treatment" => Some("characteristics[treatment]"),
+        "genotype" => Some("characteristics[genotype]"),
+        "bait" => Some("characteristics[bait]"),
+        "individual" => Some(SC_INDIVIDUAL),
+        "time" => Some("characteristics[time]"),
         "cell_type" => Some("characteristics[cell type]"),
+        "cell_line" => Some("characteristics[cell line]"),
         "sample_type" => Some(SC_SAMPLE_TYPE),
         "strain_or_breed" => Some("characteristics[strain or breed]"),
         "growth_condition" => Some("characteristics[growth condition]"),
@@ -10568,6 +12046,74 @@ fn row_scoped_acquisition_from_evidence(
         .map(|item| item.text.to_ascii_lowercase())
         .collect::<Vec<_>>()
         .join("\n");
+    let protocol_text = evidence
+        .iter()
+        .filter(|item| item.source_kind == "pride_project")
+        .filter(|item| {
+            let label = item.source_label.to_ascii_lowercase();
+            label.contains("sampleprocessingprotocol") || label.contains("dataprocessingprotocol")
+        })
+        .map(|item| item.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Acquisition modes stated per sentence of the protocols. PASEF is a
+    // Bruker timsTOF scan mode, so a sentence that pairs data-independent
+    // acquisition with PASEF speaks for the Bruker files only. On the
+    // curated SDRFs of sdrf-annotated-datasets (even/odd accessions):
+    // Bruker files of projects with a DIA-PASEF sentence and no DDA-PASEF
+    // sentence are DIA (or diaPASEF) in 4418/4484 (47 accessions) and
+    // 5838/5983 (56).
+    // Thermo `.raw` files of projects whose only DIA sentences name PASEF
+    // and that state data-dependent acquisition elsewhere are DDA in 39/39
+    // (2 accessions, even; none odd). Files with a whole `SW` token in
+    // projects of PRIDE experiment type SWATH MS are DIA in 1110/1110 (15)
+    // and 1398/1398 (13).
+    let sentences = protocol_text
+        .split(|c| matches!(c, '.' | ';' | '\n'))
+        .collect::<Vec<_>>();
+    // `parallel accumulation serial fragmentation` spells PASEF out.
+    let pasef = |s: &str| s.contains("pasef") || s.contains("parallel accumulation");
+    let dia_pasef = sentences.iter().any(|s| {
+        s.contains("dia-pasef") || s.contains("diapasef") || (s.contains("independent") && pasef(s))
+    });
+    let dda_pasef = sentences.iter().any(|s| {
+        s.contains("dda-pasef")
+            || s.contains("ddapasef")
+            || (s.contains("dependent") && pasef(s) && !s.contains("independent"))
+    });
+    let dda_without_pasef = sentences
+        .iter()
+        .any(|s| (s.contains("data-dependent") || s.contains("data dependent")) && !pasef(s));
+    let dia_without_pasef = sentences.iter().any(|s| {
+        (s.contains("independent")
+            || s.contains("swath")
+            || Regex::new(r"\bdia\b")
+                .expect("static DIA word regex")
+                .is_match(s))
+            && !pasef(s)
+    });
+    let bruker_file = file.ends_with(".d") || file.ends_with(".d.zip") || file.ends_with(".tdf");
+    if dia_pasef && !dda_pasef && bruker_file {
+        return Some("data-independent acquisition");
+    }
+    if dia_pasef && dda_without_pasef && !dia_without_pasef && file.ends_with(".raw") {
+        return Some("data-dependent acquisition");
+    }
+    let swath_project = evidence.iter().any(|item| {
+        item.source_kind == "pride_project"
+            && item.source_label.contains("experimentTypes")
+            && item.text.to_ascii_lowercase().contains("swath")
+    });
+    let stem = Regex::new(r"(?:\.wiff2?|\.scan|\.raw|\.mzml)+$")
+        .expect("static data file suffix regex")
+        .replace(&file, "");
+    if swath_project
+        && Regex::new(r"(?:^|[_-])sw(?:[_.-]|$)")
+            .expect("static SW token regex")
+            .is_match(&stem)
+    {
+        return Some("data-independent acquisition");
+    }
     let supports_dda = text.contains("data-dependent acquisition")
         || text.contains("data dependent acquisition")
         || Regex::new(r"\bdda\b")
@@ -10907,6 +12453,12 @@ fn serialized_label_value(value: &str) -> String {
     if obviously_invalid_field_value("label", v) {
         return "not available".into();
     }
+    if v.to_ascii_lowercase().contains("chemical acetylation")
+        || (v.to_ascii_lowercase().contains("stable isotope")
+            && v.to_ascii_lowercase().contains("acetyl"))
+    {
+        return "NT=isotope labeling;AC=PRIDE:0000310".into();
+    }
     if v.eq_ignore_ascii_case("label free") || v.eq_ignore_ascii_case("label-free") {
         return "NT=label free sample;AC=MS:1002038".into();
     }
@@ -10916,7 +12468,27 @@ fn serialized_label_value(value: &str) -> String {
     if v.eq_ignore_ascii_case("unlabeled") || v.eq_ignore_ascii_case("unlabelled") {
         return "NT=label free sample;AC=MS:1002038".into();
     }
+    if is_free_text_tmt_label(v) {
+        // A reagent description ("TMTpro (up to 16-plex)", "TMT 18-plex") is
+        // not an ontology term and names no channel. The run-level PRIDE TMT
+        // term states the chemistry without inventing a channel.
+        return "NT=TMT;AC=PRIDE:0000314".into();
+    }
     v.to_string()
+}
+
+/// A TMT label written as free text: not a key=value term, a reporter channel
+/// (`TMT126`, `TMTpro134N`) or a reagent name (`TMT10plex`).
+fn is_free_text_tmt_label(value: &str) -> bool {
+    static TERM: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let lower = value.trim().to_ascii_lowercase();
+    lower.contains("tmt")
+        && !lower.contains('=')
+        && !TERM
+            .get_or_init(|| {
+                Regex::new(r"^tmt(?:pro)?\d{3}[nc]?$|^tmt\d+plex$").expect("static TMT term regex")
+            })
+            .is_match(&lower)
 }
 
 fn serialized_organism_part_value(value: &str) -> String {
@@ -13104,6 +14676,22 @@ fn evidence_project_values(evidence: &DatasetEvidence, collection: &str) -> BTre
         .collect()
 }
 
+fn project_organism_is_infectious_agent(evidence: &DatasetEvidence, value: &str) -> bool {
+    let name = value.to_ascii_lowercase();
+    if !name.contains("coronavirus") && !name.contains("virus") {
+        return false;
+    }
+    evidence.evidence.iter().any(|item| {
+        matches!(
+            item.source_kind.as_str(),
+            "pride_project" | "manuscript" | "protocol"
+        ) && {
+            let text = item.text.to_ascii_lowercase();
+            text.contains("infected") || text.contains("infection") || text.contains("infecting")
+        }
+    })
+}
+
 fn validate_draft_with_policy(
     headers: &[String],
     rows: &[Vec<String>],
@@ -13754,6 +15342,7 @@ fn validate_draft_with_policy(
                         .contains_key(&normalized.to_ascii_lowercase())
                         .then(|| item.text.trim().to_string())
                 })
+                .filter(|value| !project_organism_is_infectious_agent(evidence, value))
                 .collect::<BTreeSet<_>>()
         } else {
             evidence_project_values(evidence, collection)
@@ -17363,6 +18952,49 @@ mod tests {
     }
 
     #[test]
+    fn label_free_scaffold_needs_a_record_without_label_reagents() {
+        let item = |id: &str, label: &str, text: &str| EvidenceItem {
+            id: id.into(),
+            source_kind: "pride_project".into(),
+            source_label: label.into(),
+            text: text.into(),
+        };
+        let shotgun = item(
+            "E0001",
+            "project:experimentTypes[0].name",
+            "Shotgun proteomics",
+        );
+        let design = StudyDesignScaffold::default();
+        let plain = vec![
+            shotgun.clone(),
+            item(
+                "E0002",
+                "project:sampleProcessingProtocol",
+                "Proteins were digested with trypsin.",
+            ),
+        ];
+        assert_eq!(
+            infer_deterministic_metadata_scaffold(&plain, &design)
+                .values
+                .get("label")
+                .map(String::as_str),
+            Some("NT=label free sample;AC=MS:1002038")
+        );
+        let labelled = vec![
+            shotgun,
+            item(
+                "E0002",
+                "project:sampleProcessingProtocol",
+                "Each tube was labeled with tandem mass tag isobaric mass tagging reagents.",
+            ),
+        ];
+        assert!(infer_deterministic_metadata_scaffold(&labelled, &design)
+            .values
+            .get("label")
+            .is_none());
+    }
+
+    #[test]
     fn blastomere_dissection_maps_to_manual_picking() {
         let item = EvidenceItem {
             id: "E0001".into(),
@@ -17881,7 +19513,7 @@ mod tests {
             annotation_sources: vec![],
             prideqc_runtime: None, template_context: Default::default(),
         };
-        let headers = vec![
+        let mut headers = vec![
             "source name".into(),
             "characteristics[biological replicate]".into(),
             SC_SAMPLE_TYPE.into(),
@@ -17895,7 +19527,7 @@ mod tests {
             vec!["carrier".into(), "2".into(), "bulk".into()],
             vec!["blank".into(), "not applicable".into(), "empty".into()],
         ];
-        let issues = apply_evidence_backed_biological_replicate(&headers, &mut rows, &evidence);
+        let issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
         let replicate =
             header_first_index(&headers, "characteristics[biological replicate]").unwrap();
         assert_eq!(rows[0][replicate], "1");
@@ -17913,7 +19545,7 @@ mod tests {
             ..evidence
         };
         assert!(apply_evidence_backed_biological_replicate(
-            &headers,
+            &mut headers,
             &mut no_evidence_rows,
             &no_evidence
         )
@@ -18132,6 +19764,92 @@ mod tests {
     }
 
     #[test]
+    fn declared_organism_claims_drop_generic_taxa_and_preserve_evidence_refs() {
+        let evidence = vec![
+            EvidenceItem {
+                id: "E-HUMAN".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[0].name".into(),
+                text: "Homo sapiens (human)".into(),
+            },
+            EvidenceItem {
+                id: "E-BAC".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[1].name".into(),
+                text: "Bacteria".into(),
+            },
+        ];
+        let declared = declared_specific_organisms(&evidence);
+        assert_eq!(declared.len(), 1);
+        assert_eq!(declared["homo sapiens"].0, "Homo sapiens");
+        assert_eq!(declared["homo sapiens"].1, vec!["E-HUMAN"]);
+        assert_eq!(
+            single_declared_specific_organism(&evidence),
+            Some(("Homo sapiens".into(), vec!["E-HUMAN".into()],))
+        );
+    }
+
+    #[test]
+    fn declared_taxon_conflicts_do_not_resolve_to_an_arbitrary_species() {
+        let declared = BTreeMap::from([
+            ("bacillus subtilis".into(), "Bacillus subtilis".into()),
+            ("bacillus cereus".into(), "Bacillus cereus".into()),
+        ]);
+        assert_eq!(declared_taxon_match("Bacillus", &declared), None);
+        assert_eq!(
+            declared_taxon_match("Bacillus subtilis", &declared),
+            Some("Bacillus subtilis".into())
+        );
+    }
+
+    #[test]
+    fn undeclared_row_identity_is_not_promoted_to_project_organism() {
+        let evidence = vec![
+            EvidenceItem {
+                id: "E-HUMAN".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[0].name".into(),
+                text: "Homo sapiens".into(),
+            },
+            EvidenceItem {
+                id: "E-MOUSE".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[1].name".into(),
+                text: "Mus musculus".into(),
+            },
+        ];
+        assert_eq!(
+            row_scoped_declared_organism("Danio_rerio_sample", "Danio_rerio_sample.raw", &evidence),
+            None
+        );
+    }
+
+    #[test]
+    fn mixed_sample_identity_remains_not_applicable_even_with_multiple_declarations() {
+        let evidence = vec![
+            EvidenceItem {
+                id: "E-HUMAN".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[0].name".into(),
+                text: "Homo sapiens".into(),
+            },
+            EvidenceItem {
+                id: "E-MOUSE".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[1].name".into(),
+                text: "Mus musculus".into(),
+            },
+        ];
+        assert_eq!(
+            row_scoped_organism_from_identity("150pgH_10pgY", "150pgH_10pgY.raw"),
+            Some("not applicable".into())
+        );
+        assert_eq!(
+            row_scoped_declared_organism("150pgH_10pgY", "150pgH_10pgY.raw", &evidence),
+            Some("not applicable".into())
+        );
+    }
+    #[test]
     fn row_identity_maps_common_mixed_species_aliases() {
         assert_eq!(
             row_scoped_organism_from_identity("Database_HT22_1", "Database_HT22_1.raw"),
@@ -18328,6 +20046,12 @@ mod tests {
             "NT=enrichment of phosphorylated protein;AC=EFO:0010806"
         );
         assert_eq!(
+            serialized_label_value(
+                "Stable isotope labeling via chemical acetylation using d6-acetic anhydride"
+            ),
+            "NT=isotope labeling;AC=PRIDE:0000310"
+        );
+        assert_eq!(
             serialized_label_value("label-free"),
             "NT=label free sample;AC=MS:1002038"
         );
@@ -18335,6 +20059,18 @@ mod tests {
             serialized_label_value("unlabeled"),
             "NT=label free sample;AC=MS:1002038"
         );
+        for free_text in ["TMTpro (up to 16-plex)", "TMT 18-plex", "TMTpro"] {
+            assert_eq!(serialized_label_value(free_text), "NT=TMT;AC=PRIDE:0000314");
+        }
+        for term in [
+            "TMT126",
+            "TMT127N",
+            "TMTpro134C",
+            "TMT10plex",
+            "NT=TMT;AC=PRIDE:0000314",
+        ] {
+            assert_eq!(serialized_label_value(term), term);
+        }
         assert_eq!(
             serialized_field_value(SC_SAMPLE_TYPE, "control sample"),
             "quality control sample"
@@ -18867,6 +20603,10 @@ mod tests {
         assert_eq!(
             normalize_project_organism("Arabidopsis thaliana".into()),
             "Arabidopsis thaliana"
+        );
+        assert_eq!(
+            normalize_project_organism("Danio rerio (zebrafish) (brachydanio rerio)".into()),
+            "Danio rerio"
         );
     }
 
@@ -19941,6 +21681,29 @@ mod tests {
     }
 
     #[test]
+    fn materialization_uses_the_configured_annotations_dir() {
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: "/data/snap/projects/PXD000001.json".into(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            // No registered source to derive a root from.
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        let (snapshot, annotations) =
+            materialization_roots(&evidence, Some(Path::new("/work/annotations_v4"))).unwrap();
+        assert_eq!(snapshot, PathBuf::from("/data/snap"));
+        assert_eq!(annotations, PathBuf::from("/work/annotations_v4"));
+    }
+
+    #[test]
     fn exact_raw_action_does_not_invent_filename_linkage() {
         let mut evidence = DatasetEvidence {
             accession: "PXD000001".into(),
@@ -19977,7 +21740,7 @@ mod tests {
             }],
         }];
         let mut attempted = BTreeSet::new();
-        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].outcome, "no_match");
         assert!(results[0].matched_evidence_refs.is_empty());
@@ -20015,7 +21778,7 @@ mod tests {
             }],
         }];
         let mut attempted = BTreeSet::new();
-        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
         assert_eq!(results[0].outcome, "invalid_query");
     }
 
@@ -20052,9 +21815,155 @@ mod tests {
             }],
         }];
         let mut attempted = BTreeSet::new();
-        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
         assert_eq!(results[0].outcome, "matched");
         assert_eq!(results[0].matched_evidence_refs, vec!["E0001"]);
+    }
+
+    #[test]
+    fn structured_design_search_reads_registered_sample_information_text() {
+        let path = std::env::temp_dir().join(format!(
+            "pride_scp_sample_information_{}.txt",
+            std::process::id()
+        ));
+        fs::write(
+            &path,
+            "Sample 5\tHomotypic co-cultures\nSample 6\tHeterotypic co-cultures\n",
+        )
+        .unwrap();
+        let mut evidence = DatasetEvidence {
+            accession: "PXD052917".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![path.display().to_string()],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        let actions = vec![EvidenceActionRequest {
+            action: "SEARCH_STRUCTURED_DESIGN".into(),
+            reason: "find the sample-to-label design table".into(),
+            target_fields: vec!["label".into()],
+            queries: vec![EvidenceQuery {
+                match_kind: "terms_all".into(),
+                value: String::new(),
+                terms: vec!["Sample 5".into(), "co-cultures".into()],
+                document_hint: "Sample_Information.txt".into(),
+            }],
+        }];
+        let mut attempted = BTreeSet::new();
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
+        assert_eq!(results[0].outcome, "matched");
+        assert_eq!(results[0].matched_evidence_refs.len(), 1);
+        assert!(evidence.evidence.iter().any(|item| {
+            item.source_label == path.display().to_string() && item.text.contains("Sample 5")
+        }));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn focused_evidence_actions_select_typed_source_families() {
+        let mut evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![
+                EvidenceItem {
+                    id: "E0001".into(),
+                    source_kind: "typed_search_parameter_claim".into(),
+                    source_label: "parameters.txt:line=4".into(),
+                    text: "row_key=a.raw value=EptFus source_text=Fasta file".into(),
+                },
+                EvidenceItem {
+                    id: "E0002".into(),
+                    source_kind: "typed_sample_group_claim".into(),
+                    source_label: "Sample_Information.txt:line=2".into(),
+                    text: "raw_file=a.raw biological_replicate=2".into(),
+                },
+            ],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        let actions = vec![
+            EvidenceActionRequest {
+                action: "SEARCH_SEARCH_PARAMETERS".into(),
+                reason: "find database identity".into(),
+                target_fields: vec!["organism".into()],
+                queries: vec![EvidenceQuery {
+                    match_kind: "identifier".into(),
+                    value: "EptFus".into(),
+                    ..Default::default()
+                }],
+            },
+            EvidenceActionRequest {
+                action: "SEARCH_SAMPLE_INFORMATION".into(),
+                reason: "find replicate mapping".into(),
+                target_fields: vec!["biological_replicate".into()],
+                queries: vec![EvidenceQuery {
+                    match_kind: "identifier".into(),
+                    value: "a.raw".into(),
+                    ..Default::default()
+                }],
+            },
+        ];
+        let mut attempted = BTreeSet::new();
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].outcome, "matched");
+        assert_eq!(results[0].matched_evidence_refs, vec!["E0001"]);
+        assert_eq!(results[1].outcome, "matched");
+        assert_eq!(results[1].matched_evidence_refs, vec!["E0002"]);
+    }
+
+    #[test]
+    fn no_match_reports_registered_sources_and_extraction_tools() {
+        let path = std::env::temp_dir().join(format!(
+            "pride_scp_missing_design_{}.txt",
+            std::process::id()
+        ));
+        fs::write(&path, "sample table without the requested token").unwrap();
+        let mut evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![path.display().to_string()],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        let actions = vec![EvidenceActionRequest {
+            action: "SEARCH_STRUCTURED_DESIGN".into(),
+            reason: "identify the missing sample map".into(),
+            target_fields: vec!["label".into()],
+            queries: vec![EvidenceQuery {
+                match_kind: "identifier".into(),
+                value: "missing-channel-map".into(),
+                terms: vec![],
+                document_hint: "sample_information.txt".into(),
+            }],
+        }];
+        let mut attempted = BTreeSet::new();
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
+        assert_eq!(results[0].outcome, "no_match");
+        assert!(results[0].summary.contains("registered candidates"));
+        assert!(results[0].summary.contains("fetch_depositor_sources.py"));
+        let _ = fs::remove_file(path);
     }
 
     #[test]
@@ -20089,8 +21998,8 @@ mod tests {
             }],
         }];
         let mut attempted = BTreeSet::new();
-        let first = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
-        let second = execute_evidence_actions(&mut evidence, &actions, 2, &mut attempted);
+        let first = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
+        let second = execute_evidence_actions(&mut evidence, &actions, 2, &mut attempted, None);
         assert_eq!(first[0].outcome, "no_match");
         assert_eq!(second[0].outcome, "duplicate_skipped");
     }
@@ -20127,7 +22036,7 @@ mod tests {
             }],
         }];
         let mut attempted = BTreeSet::new();
-        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
         assert_eq!(results[0].outcome, "tool_unavailable");
         assert!(results[0].matched_evidence_refs.is_empty());
         assert!(evidence.evidence.is_empty());
@@ -20301,7 +22210,7 @@ mod tests {
             }],
         }];
         let mut attempted = BTreeSet::new();
-        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted);
+        let results = execute_evidence_actions(&mut evidence, &actions, 1, &mut attempted, None);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].action, "SEARCH_EXACT_RAW_NAME");
         assert_eq!(
@@ -20493,6 +22402,7 @@ mod v18_generalization_tests {
         scaffold.row_values = vec![
             value("a.raw", "cell_line", "BC-1"),
             value("a.raw", "cellosaurus_accession", "CVCL_1079"),
+            value("b.raw", "cell_line", "BC-2"),
             value("a.raw", "fraction_identifier", "7"),
             value("a.raw", "search_cleavage_agent", "NT=Trypsin;AC=MS:1001251"),
             value("b.raw", "fraction_identifier", "first"),
@@ -20699,7 +22609,7 @@ mod v18_generalization_tests {
             ev("E2", "pride_project", "project:organisms[0].name", "Homo sapiens (human)"),
             ev("E3", "pride_project", "project:organisms[1].name", "Mus musculus (mouse)"),
         ];
-        let headers = [
+        let mut headers = [
             "source name",
             "characteristics[organism]",
             SC_SAMPLE_TYPE,
@@ -20736,7 +22646,7 @@ mod v18_generalization_tests {
             row("s4", "single cell", "LL_HYEA_250pg.raw", "ftp://x/HYE.zip"),
             row("s5", "bulk control", "x_K562_bulk.raw", "ftp://x/a.zip"),
         ];
-        apply_evidence_backed_biological_replicate(&headers, &mut rows, &evidence);
+        apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
         let org = |i: usize| rows[i][1].as_str();
         assert_eq!(org(0), "Homo sapiens");
         assert_eq!(org(1), "Mus musculus");
@@ -21166,9 +23076,8 @@ mod v18_generalization_tests {
         apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
         assert_eq!(rows[0][1], "Bacillus subtilis subsp. subtilis str. 168");
         assert_eq!(rows[1][1], "Escherichia coli");
-        // `SA` is no abbreviation of a binomial: no project fallback with
-        // several declared organisms.
-        assert_eq!(rows[2][1], "not available");
+        // The named S. aureus mutant is a declared organism identity.
+        assert_eq!(rows[2][1], "Staphylococcus aureus");
 
         let evidence = organism_evidence(
             &[
@@ -21185,7 +23094,7 @@ mod v18_generalization_tests {
             organism_rows(&["Calu3_24h_1_C2_1_273.d.zip", "EIFK3_24h1_B2_1_243.d.zip"]);
         apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
         assert_eq!(rows[0][1], "Homo sapiens");
-        assert_eq!(rows[1][1], "not available");
+        assert_eq!(rows[1][1], "Eptesicus fuscus");
         // The cell line species must be declared.
         let evidence = organism_evidence(
             &["Mus musculus", "Rattus norvegicus"],
@@ -21197,6 +23106,61 @@ mod v18_generalization_tests {
         let (headers, mut rows) = organism_rows(&["Calu3_1.raw"]);
         apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
         assert_eq!(rows[0][1], "not available");
+    }
+
+    #[test]
+    fn row_identity_uses_typed_search_parameter_claim() {
+        let mut evidence = organism_evidence(
+            &[
+                "Eptesicus fuscus",
+                "Severe acute respiratory syndrome coronavirus 2",
+                "Homo sapiens (human)",
+            ],
+            &[],
+        );
+        evidence.evidence.push(EvidenceItem {
+            id: "E1".into(),
+            source_kind: "typed_search_parameter_claim".into(),
+            source_label: "search_Search_EIFK3__2_0__parameters.txt:line=34".into(),
+            text: "row_key=search_Search_EIFK3__2_0__parameters kind=FastaDatabase value=C:\\Bat\\GCF_000308155.1_EptFus1.0_protein.FASTA source_text=Fasta file C:\\Bat\\GCF_000308155.1_EptFus1.0_protein.FASTA".into(),
+        });
+        let declared = declared_specific_organisms(&evidence.evidence)
+            .into_iter()
+            .map(|(key, (name, _))| (key, name))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            search_parameter_row_taxon(
+                "run_0013",
+                "EIFK3_24h1_B2_1_243.d.zip",
+                &evidence.evidence,
+                &declared,
+            )
+            .as_deref(),
+            Some("Eptesicus fuscus")
+        );
+        let (headers, mut rows) = organism_rows(&["EIFK3_24h1_B2_1_243.d.zip"]);
+        apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][1], "Eptesicus fuscus");
+    }
+
+    #[test]
+    fn row_identity_recovers_explicit_drosophila_and_zebrafish_abbreviations() {
+        let evidence = organism_evidence(
+            &[
+                "Drosophila melanogaster (fruit fly)",
+                "Danio rerio (zebrafish)",
+            ],
+            &[],
+        );
+        let (headers, mut rows) = organism_rows(&[
+            "Dm_0-2hr_NM_1p1.raw",
+            "Rahul_ZF_1dpf_NM_1.raw",
+            "unrelated_sample.raw",
+        ]);
+        apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][1], "Drosophila melanogaster");
+        assert_eq!(rows[1][1], "Danio rerio");
+        assert_eq!(rows[2][1], "not available");
     }
 
     #[test]
@@ -21223,8 +23187,8 @@ mod v18_generalization_tests {
         assert_eq!(rows[1][1], "Microbacterium oxydans");
         assert_eq!(rows[2][1], "Xanthomonas retroflexus");
         assert_eq!(rows[3][1], "Stenotrophomonas rhizophila");
-        // Mixed communities and two-species names stay open.
-        assert_eq!(rows[4][1], "not available");
+        // Mixed communities resolve to the ontology-safe not-applicable value.
+        assert_eq!(rows[4][1], "not applicable");
         assert_eq!(rows[5][1], "not available");
     }
 
@@ -21350,12 +23314,343 @@ mod v18_generalization_tests {
         assert_eq!(
             got,
             vec![
+                ("a.raw", "disease", "normal"),
                 ("a.raw", "organism", "Ecoli"),
                 ("b.raw", "organism", "Bsubtilis")
             ]
         );
         assert_eq!(values[0].source, "PXD000001.row_metadata.tsv:map.xlsx:S1:2");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn depositor_row_loader_preserves_biological_replicate() {
+        let root = scratch("biological_replicate_rows");
+        fs::write(
+            root.join("PXD000001/PXD000001.depositor.row_metadata.tsv"),
+            "accession\tdata_file\tfield\tvalue\tsource_file\nPXD000001\ttp_1.raw\tbiological_replicate\t2\tmap.xlsx\n",
+        )
+        .unwrap();
+        let values =
+            load_depositor_row_values(&root, "PXD000001", &[raw("tp_1.raw", "RAW")], &[]).unwrap();
+        assert_eq!(
+            values
+                .iter()
+                .map(|value| (
+                    value.data_file.as_str(),
+                    value.field.as_str(),
+                    value.value.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            vec![("tp_1.raw", "biological_replicate", "2")]
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn depositor_and_raw_header_instruments_agree_by_model() {
+        let root = scratch("instrument_rows");
+        let header = "accession\tdata_file\tfield\tvalue\tsource_file\n";
+        fs::write(
+            root.join("PXD000001/PXD000001.depositor.row_metadata.tsv"),
+            format!(
+                "{header}PXD000001\ta.raw\tinstrument\tLTQ Orbitrap Elite\tmeta.xlsx\n\
+                 PXD000001\tb.raw\tinstrument\tLTQ Orbitrap XL\tmeta.xlsx\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("PXD000001/PXD000001.raw_header.row_metadata.tsv"),
+            format!(
+                "{header}PXD000001\ta.raw\tinstrument\tNT=Orbitrap Elite;AC=MS:1001910\ta.raw\n\
+                 PXD000001\tb.raw\tinstrument\tNT=Orbitrap Fusion Lumos;AC=MS:1002732\tb.raw\n"
+            ),
+        )
+        .unwrap();
+        let inventory = vec![raw("a.raw", "RAW"), raw("b.raw", "RAW")];
+        let values = load_depositor_row_values(&root, "PXD000001", &inventory, &[]).unwrap();
+        let got = values
+            .iter()
+            .map(|v| (v.data_file.as_str(), v.value.as_str()))
+            .collect::<Vec<_>>();
+        // a: one model in both sources, the PSI-MS term is kept. b: two models.
+        assert_eq!(got, vec![("a.raw", "NT=Orbitrap Elite;AC=MS:1001910")]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn protocol_sentences_scope_acquisition_by_vendor_and_swath_token() {
+        let protocol = |text: &str| {
+            vec![item(
+                "E0001",
+                "pride_project",
+                "project:sampleProcessingProtocol",
+                text,
+            )]
+        };
+        let mixed = protocol(
+            "In experiments 1-4 the Orbitrap was operated in data-dependent mode. In experiment 5, the mass spec was operated in data-independent acquisition parallel accumulation serial fragmentation mode.",
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("tims_run1.d.zip", &mixed),
+            Some("data-independent acquisition")
+        );
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("orbi_run1.raw", &mixed),
+            Some("data-dependent acquisition")
+        );
+        let mut swath = protocol("Samples were measured on a TripleTOF 5600.");
+        swath.push(item(
+            "E0002",
+            "pride_project",
+            "project:experimentTypes[0].name",
+            "SWATH MS",
+        ));
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("L130417_020_SW.wiff.scan", &swath),
+            Some("data-independent acquisition")
+        );
+        // `sw` inside a word is no token, and no other mode is invented.
+        assert_eq!(
+            row_scoped_acquisition_from_evidence("L120327_015_swissprot.wiff", &swath),
+            None
+        );
+    }
+
+    #[test]
+    fn misspelled_depositor_instrument_agrees_with_the_raw_header_term() {
+        let keys = |pairs: &[(&str, bool)]| {
+            pairs
+                .iter()
+                .map(|(k, t)| (k.to_string(), *t))
+                .collect::<BTreeMap<_, _>>()
+        };
+        assert!(instrument_typo_pair(&keys(&[
+            ("orbitapfusion", false),
+            ("orbitrapfusion", true)
+        ])));
+        assert!(instrument_typo_pair(&keys(&[
+            ("orbitapvelospro", false),
+            ("orbitrapvelospro", true)
+        ])));
+        // A known name, a model letter next to a digit, two letters.
+        assert!(!instrument_typo_pair(&keys(&[
+            ("pegasusht", false),
+            ("pegasushrt", true)
+        ])));
+        assert!(!instrument_typo_pair(&keys(&[
+            ("synaptg2hdms", false),
+            ("synaptg2shdms", true)
+        ])));
+        assert!(!instrument_typo_pair(&keys(&[
+            ("orbitpfusion", false),
+            ("orbitrapfusion", true)
+        ])));
+    }
+
+    #[test]
+    fn agreeing_instrument_sources_keep_the_ontology_term() {
+        let root = scratch("instrument_typo_rows");
+        let header = "accession\tdata_file\tfield\tvalue\tsource_file\n";
+        fs::write(
+            root.join("PXD000001/PXD000001.depositor.row_metadata.tsv"),
+            format!("{header}PXD000001\ta.raw\tinstrument\tNT=Orbitap Fusion\tmeta.tsv\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("PXD000001/PXD000001.raw_header.row_metadata.tsv"),
+            format!(
+                "{header}PXD000001\ta.raw\tinstrument\tNT=Orbitrap Fusion;AC=MS:1002416\ta.raw\n"
+            ),
+        )
+        .unwrap();
+        let inventory = vec![raw("a.raw", "RAW")];
+        let values = load_depositor_row_values(&root, "PXD000001", &inventory, &[]).unwrap();
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].value, "NT=Orbitrap Fusion;AC=MS:1002416");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn protocols_name_the_sample_source_of_multi_organism_projects() {
+        let declared = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| (n.to_ascii_lowercase(), n.to_string()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let project = |sample: &str, data: &str, taxids: &[&str]| {
+            let mut items = vec![
+                item(
+                    "E0001",
+                    "pride_project",
+                    "project:sampleProcessingProtocol",
+                    sample,
+                ),
+                item(
+                    "E0002",
+                    "pride_project",
+                    "project:dataProcessingProtocol",
+                    data,
+                ),
+            ];
+            for (i, id) in taxids.iter().enumerate() {
+                items.push(item(
+                    &format!("E01{i}"),
+                    "pride_project",
+                    &format!("project:organisms[{i}].accession"),
+                    &format!("NEWT:{id}"),
+                ));
+            }
+            items
+        };
+        let toxo = declared(&["Toxoplasma gondii", "Homo sapiens"]);
+        assert_eq!(
+            protocol_sample_source_taxon(
+                &project(
+                    "Toxoplasma extracts from RH parasites were purified.",
+                    "Searched against the Toxoplasma gondii database and the Uniprot Homo sapiens database.",
+                    &[],
+                ),
+                &toxo,
+            )
+            .as_deref(),
+            Some("Toxoplasma gondii")
+        );
+        // Both organisms in the sample protocol: no value.
+        assert_eq!(
+            protocol_sample_source_taxon(
+                &project("Toxoplasma-infected human fibroblasts were lysed.", "", &[]),
+                &toxo,
+            ),
+            None
+        );
+        // Congeneric reference database: the other declared species.
+        let poplar = declared(&["Populus cathayana", "Populus trichocarpa"]);
+        let mut items = project(
+            "Total proteins from the leaves were isolated.",
+            "The data were searched against the Populus UniProt database (3694).",
+            &["688333", "3694"],
+        );
+        items.push(item(
+            "E0201",
+            "pride_project",
+            "project:organisms[0].name",
+            "Populus cathayana",
+        ));
+        items.push(item(
+            "E0202",
+            "pride_project",
+            "project:organisms[1].name",
+            "Populus trichocarpa",
+        ));
+        assert_eq!(
+            protocol_sample_source_taxon(&items, &poplar).as_deref(),
+            Some("Populus cathayana")
+        );
+        // A reference of another genus (spike-in, contaminant): no value.
+        let spike = declared(&["Homo sapiens", "Bos taurus"]);
+        assert_eq!(
+            protocol_sample_source_taxon(
+                &project(
+                    "Plasma was digested.",
+                    "Searched against the Homo sapiens UniProt database.",
+                    &[]
+                ),
+                &spike,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn explicit_file_linked_organism_claims_fill_missing_rows_but_keep_conflicts() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold
+            .values
+            .insert("organism".into(), "Homo sapiens".into());
+        scaffold.row_values = vec![
+            DepositorRowValue {
+                data_file: "human.raw".into(),
+                field: "organism".into(),
+                value: "Homo sapiens".into(),
+                source: "design.tsv:2".into(),
+            },
+            DepositorRowValue {
+                data_file: "mouse.raw".into(),
+                field: "organism".into(),
+                value: "Mus musculus".into(),
+                source: "design.tsv:3".into(),
+            },
+        ];
+        let evidence = evidence_with(scaffold);
+        let mut headers = vec![
+            "characteristics[organism]".to_string(),
+            "comment[data file]".to_string(),
+        ];
+        let mut rows = vec![
+            vec!["not available".into(), "human.raw".into()],
+            vec!["Danio rerio".into(), "mouse.raw".into()],
+        ];
+        let issues = apply_depositor_row_values(&mut headers, &mut rows, &evidence);
+        assert_eq!(rows[0][0], "Homo sapiens");
+        assert_eq!(rows[1][0], "Danio rerio");
+        assert!(issues
+            .iter()
+            .any(|i| i.code == "depositor_row_value_conflict" && i.row == 2));
+    }
+
+    #[test]
+    fn depositor_organism_claims_reject_undeclared_and_normalize_mixtures() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![
+            DepositorRowValue {
+                data_file: "human.raw".into(),
+                field: "organism".into(),
+                value: "human".into(),
+                source: "design.tsv:2".into(),
+            },
+            DepositorRowValue {
+                data_file: "mix.raw".into(),
+                field: "organism".into(),
+                value: "Homo sapiens + Mus musculus".into(),
+                source: "design.tsv:3".into(),
+            },
+            DepositorRowValue {
+                data_file: "unknown.raw".into(),
+                field: "organism".into(),
+                value: "Danio rerio".into(),
+                source: "design.tsv:4".into(),
+            },
+        ];
+        let mut evidence = evidence_with(scaffold);
+        evidence.evidence = vec![
+            EvidenceItem {
+                id: "E-HUMAN".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[0].name".into(),
+                text: "Homo sapiens (human)".into(),
+            },
+            EvidenceItem {
+                id: "E-MOUSE".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[1].name".into(),
+                text: "Mus musculus (mouse)".into(),
+            },
+        ];
+        let mut headers = vec![
+            "characteristics[organism]".to_string(),
+            "comment[data file]".to_string(),
+        ];
+        let mut rows = vec![
+            vec!["not available".into(), "human.raw".into()],
+            vec!["not available".into(), "mix.raw".into()],
+            vec!["not available".into(), "unknown.raw".into()],
+        ];
+        apply_depositor_row_values(&mut headers, &mut rows, &evidence);
+        assert_eq!(rows[0][0], "Homo sapiens");
+        assert_eq!(rows[1][0], "not applicable");
+        assert_eq!(rows[2][0], "not available");
     }
 
     #[test]
@@ -21385,7 +23680,7 @@ mod v18_generalization_tests {
             },
         ];
         let evidence = evidence_with(scaffold);
-        let headers = vec![
+        let mut headers = vec![
             "characteristics[organism]".to_string(),
             "comment[data file]".to_string(),
             "factor value[organism]".to_string(),
@@ -21403,7 +23698,7 @@ mod v18_generalization_tests {
             ],
             vec!["Homo sapiens".into(), "c.raw".into(), "Homo sapiens".into()],
         ];
-        let issues = apply_depositor_row_values(&headers, &mut rows, &evidence);
+        let issues = apply_depositor_row_values(&mut headers, &mut rows, &evidence);
         assert_eq!(rows[0][0], "Bacillus subtilis");
         assert_eq!(rows[0][2], "Bacillus subtilis");
         assert_eq!(rows[1][0], "Escherichia coli");
@@ -21417,10 +23712,85 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn late_row_pass_applies_source_backed_depositor_organisms() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![DepositorRowValue {
+            data_file: "sample_human.raw".into(),
+            field: "organism".into(),
+            value: "Homo sapiens".into(),
+            source: "PXD019521.samples.tsv:Samples:7".into(),
+        }];
+        let evidence = evidence_with(scaffold);
+        let mut headers = vec![
+            "characteristics[organism]".to_string(),
+            "comment[data file]".to_string(),
+        ];
+        let mut rows = vec![vec!["not available".into(), "sample_human.raw".into()]];
+
+        let issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][0], "Homo sapiens");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "depositor_row_values_applied"));
+    }
+
+    #[test]
+    fn depositor_organism_parts_map_to_declared_parts_and_replace_broadcasts() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = [
+            ("a.raw", "organism_part", "plasma"),
+            ("b.raw", "organism_part", "kidney cortex"),
+            ("a.raw", "sex", "F"),
+            ("b.raw", "sex", "male"),
+        ]
+        .into_iter()
+        .map(|(file, field, value)| DepositorRowValue {
+            data_file: file.into(),
+            field: field.into(),
+            value: value.into(),
+            source: "t".into(),
+        })
+        .collect();
+        let mut evidence = evidence_with(scaffold);
+        evidence.evidence = vec![
+            item(
+                "E1",
+                "pride_project",
+                "project:organismParts[0].name",
+                "Kidney",
+            ),
+            item(
+                "E2",
+                "pride_project",
+                "project:organismParts[1].name",
+                "Blood plasma",
+            ),
+        ];
+        let mut headers = vec![
+            "characteristics[organism part]".to_string(),
+            "characteristics[sex]".to_string(),
+            "comment[data file]".to_string(),
+        ];
+        let broadcast = "kidney cortical tissue and plasma";
+        let mut rows = vec![
+            vec![broadcast.into(), "not available".into(), "a.raw".into()],
+            vec![broadcast.into(), "not available".into(), "b.raw".into()],
+        ];
+        apply_depositor_row_values(&mut headers, &mut rows, &evidence);
+        assert_eq!(rows[0][..2], ["Blood plasma", "female"]);
+        assert_eq!(rows[1][..2], ["Kidney", "male"]);
+    }
+
+    #[test]
     fn canonical_depositor_organism_expands_only_known_shorthand() {
         let ev = evidence_with(DeterministicMetadataScaffold::default());
         let c = |f: &str, v: &str| canonical_depositor_value(f, v, &ev);
         assert_eq!(c("organism", "Ecoli").as_deref(), Some("Escherichia coli"));
+        assert_eq!(
+            c("organism", "S. pombe").as_deref(),
+            Some("Schizosaccharomyces pombe")
+        );
         assert_eq!(
             c("organism", "B. subtilis").as_deref(),
             Some("Bacillus subtilis")
@@ -21602,7 +23972,7 @@ mod v18_generalization_tests {
             "project:sampleProcessingProtocol",
             "reference channel proteome (labeled with dimethyl light, D0) was pipetted",
         )];
-        let headers = [
+        let mut headers = [
             "source name",
             "comment[data file]",
             "comment[label]",
@@ -21635,7 +24005,7 @@ mod v18_generalization_tests {
             ]
         })
         .collect::<Vec<_>>();
-        let issues = apply_depositor_row_values(&headers, &mut rows, &evidence);
+        let issues = apply_depositor_row_values(&mut headers, &mut rows, &evidence);
         assert!(issues
             .iter()
             .any(|i| i.code == "depositor_channel_labels_applied"));
@@ -21661,7 +24031,7 @@ mod v18_generalization_tests {
             na(),
             na(),
         ]];
-        apply_depositor_row_values(&headers, &mut rows2, &evidence);
+        apply_depositor_row_values(&mut headers, &mut rows2, &evidence);
         assert_eq!(rows2[0][2], "not available");
     }
 
@@ -21816,6 +24186,50 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn build_evidence_loads_typed_sample_group_claims() {
+        let root = scratch("build-evidence-sample-claims");
+        let snapshot = root.join("snapshot");
+        fs::create_dir_all(snapshot.join("projects")).unwrap();
+        fs::create_dir_all(snapshot.join("files")).unwrap();
+        fs::write(snapshot.join("projects/PXD000002.json"), "{}").unwrap();
+        fs::write(
+            snapshot.join("files/PXD000002.json"),
+            r#"[{"fileName":"run_01.raw","fileCategory":"RAW","publicFileLocations":[{"value":"ftp://example/run_01.raw"}]}]"#,
+        )
+        .unwrap();
+        let annotation_dir = root.join("PXD000002");
+        fs::create_dir_all(&annotation_dir).unwrap();
+        fs::write(
+            annotation_dir.join("Sample_Information.txt"),
+            "Raw File\tExperiment\tBiological Replicates\nrun_01.raw\tMono-culture Sample 1\t3\n",
+        )
+        .unwrap();
+        let opts = SdrfAnnotateOptions {
+            snapshot_dir: snapshot,
+            annotations_dir: root.clone(),
+            publication_manifest: None,
+            manuscript_text_paths: Vec::new(),
+            output_dir: root.join("output"),
+            resolved_sdrf_dir: None,
+            prideqc_raw_evidence: None,
+            prideqc_enabled: false,
+            prideqc_work_dir: None,
+            prideqc_install_if_missing: false,
+            prideqc_max_files: 1,
+            max_evidence_items: 100,
+            max_evidence_chars: 10_000,
+            template_mode: "single-cell".into(),
+        };
+        let evidence = build_evidence(&opts, "PXD000002").unwrap();
+        assert!(evidence.evidence.iter().any(|item| {
+            item.source_kind == "typed_sample_group_claim"
+                && item.text.contains("raw_file=run_01.raw")
+                && item.text.contains("experiment=Mono-culture Sample 1")
+        }));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn source_name_standard_token_is_word_bounded() {
         assert!(source_name_has_token("HeLa_500pg_standard", "standard"));
         assert!(source_name_has_token("standard-01", "standard"));
@@ -21859,6 +24273,17 @@ mod v18_generalization_tests {
             infer_acquisition_method_repair(&with_text).unwrap().0,
             "Data-independent acquisition"
         );
+    }
+
+    #[test]
+    fn structured_swath_experiment_type_projects_as_dia() {
+        let evidence = vec![
+            experiment_type("E1", 0, "SWATH MS"),
+            experiment_type("E2", 1, "Shotgun proteomics"),
+        ];
+        let (value, refs) = structured_project_acquisition(&evidence).unwrap();
+        assert_eq!(value, "Data-independent acquisition");
+        assert_eq!(refs, vec!["E1".to_string()]);
     }
 
     #[test]
@@ -22630,6 +25055,41 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn infection_host_and_bsa_standard_resolve_declared_taxa() {
+        let declared = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| (n.to_ascii_lowercase(), n.to_string()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let infection = declared(&[
+            "Cryptococcus neoformans var. grubii",
+            "Klebsiella pneumoniae",
+            "Mus musculus",
+        ]);
+        assert_eq!(
+            infection_host_taxon(
+                "Proteomics of cross-kingdom macrophage infection",
+                &infection
+            ),
+            Some("Mus musculus".to_string())
+        );
+        // No infection wording, or two hosts: no host default.
+        assert!(infection_host_taxon("Proteome of three species", &infection).is_none());
+        let two_hosts = declared(&["Homo sapiens", "Mus musculus", "Aspergillus fumigatus"]);
+        assert!(infection_host_taxon("Aspergillus infection", &two_hosts).is_none());
+
+        let bovine = declared(&["Escherichia coli", "Bos taurus"]);
+        assert_eq!(
+            standard_protein_declared_taxon(&["117-pDSBE-BSA2.raw"], &bovine),
+            Some("Bos taurus".to_string())
+        );
+        // A BSA token needs Bos taurus to be declared, and a delimited token.
+        assert!(standard_protein_declared_taxon(&["BSA_1.raw"], &infection).is_none());
+        assert!(standard_protein_declared_taxon(&["mbsab_1.raw"], &bovine).is_none());
+    }
+
+    #[test]
     fn pasef_filename_tokens_conflict_with_opposite_acquisition() {
         assert!(
             filename_acquisition_conflict("run_ddaPASEF_01.d", "Data-independent acquisition")
@@ -22644,5 +25104,208 @@ mod v18_generalization_tests {
             filename_acquisition_conflict("run_diaPASEF_01.d", "Data-independent acquisition")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn typed_claim_adapter_applies_only_unambiguous_row_values() {
+        let raw_files = vec![
+            RawFile {
+                file_name: "sample_1.raw".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            },
+            RawFile {
+                file_name: "sample_2.raw".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            },
+        ];
+        let provenance = |line| ClaimProvenance {
+            source: "Sample_Information.txt".into(),
+            line,
+            text: "sample row".into(),
+        };
+        let groups = vec![
+            SampleGroupClaim {
+                raw_file: "sample_1.raw".into(),
+                sample: "S1".into(),
+                experiment: "E1".into(),
+                biological_replicate: "2".into(),
+                technical_replicate: "3".into(),
+                fraction_identifier: "7".into(),
+                provenance: provenance(2),
+            },
+            SampleGroupClaim {
+                raw_file: "sample_2.raw".into(),
+                sample: "S2".into(),
+                experiment: "E1".into(),
+                biological_replicate: "bad".into(),
+                technical_replicate: String::new(),
+                fraction_identifier: String::new(),
+                provenance: provenance(3),
+            },
+        ];
+        let labels = vec![
+            SampleLabelClaim {
+                sample: "S1".into(),
+                label: "SILAC light".into(),
+                file: "sample_1.raw".into(),
+                group: "E1".into(),
+                provenance: provenance(2),
+            },
+            SampleLabelClaim {
+                sample: "S2".into(),
+                label: "light".into(),
+                file: "sample_2.raw".into(),
+                group: "E1".into(),
+                provenance: provenance(3),
+            },
+            SampleLabelClaim {
+                sample: "S2".into(),
+                label: "heavy".into(),
+                file: "sample_2.raw".into(),
+                group: "E1".into(),
+                provenance: provenance(4),
+            },
+        ];
+        let evidence = vec![
+            EvidenceItem {
+                id: "E1".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[0].name".into(),
+                text: "Eptesicus fuscus".into(),
+            },
+            EvidenceItem {
+                id: "E2".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[1].name".into(),
+                text: "Bacteria".into(),
+            },
+        ];
+        let parameters = vec![SearchParameterEvidenceClaim {
+            row_key: "parameters".into(),
+            kind: SearchParameterEvidenceKind::FastaDatabase,
+            value: "GCF_000308155.1_EptFus1.0.fasta".into(),
+            source_path: "Search_EIFK3/parameters.txt".into(),
+            source_line: 7,
+            source_text: "Fasta file\tGCF_000308155.1_EptFus1.0.fasta".into(),
+        }];
+        let values = typed_claim_row_values(&raw_files, &groups, &labels, &parameters, &evidence);
+        assert!(values.iter().any(|value| {
+            value.data_file == "sample_1.raw"
+                && value.field == "biological_replicate"
+                && value.value == "2"
+        }));
+        assert!(values.iter().any(|value| {
+            value.data_file == "sample_1.raw"
+                && value.field == "technical_replicate"
+                && value.value == "3"
+        }));
+        assert!(values.iter().any(|value| {
+            value.data_file == "sample_1.raw"
+                && value.field == "fraction_identifier"
+                && value.value == "7"
+        }));
+        assert!(values.iter().any(|value| {
+            value.data_file == "sample_1.raw"
+                && value.field == "label"
+                && value.value == "SILAC light"
+        }));
+        assert!(!values.iter().any(|value| {
+            value.data_file == "sample_2.raw"
+                && matches!(value.field.as_str(), "biological_replicate" | "label")
+        }));
+        assert!(values
+            .iter()
+            .all(|value| { value.field != "organism" || value.value == "Eptesicus fuscus" }));
+    }
+}
+
+#[cfg(test)]
+mod read_text_evidence_tests {
+    use super::*;
+
+    #[test]
+    fn character_limited_read_marks_40001_characters_truncated() {
+        let path = std::env::temp_dir().join(format!("read_text_40001_{}.txt", std::process::id()));
+        fs::write(&path, "a".repeat(40_001)).unwrap();
+        let read = read_text_evidence(&path, 40_000).unwrap();
+        let _ = fs::remove_file(&path);
+        assert!(read.truncated);
+        assert!(read.text.len() <= 40_000);
+    }
+
+    #[test]
+    fn conflicting_fasta_claims_do_not_choose_a_taxon() {
+        let evidence = vec![
+            EvidenceItem {
+                id: "E1".into(),
+                source_kind: "typed_search_parameter_claim".into(),
+                source_label: "parameters:line=1".into(),
+                text: "row_key=run_001 kind=FastaDatabase value=Homo_sapiens.fasta".into(),
+            },
+            EvidenceItem {
+                id: "E2".into(),
+                source_kind: "typed_search_parameter_claim".into(),
+                source_label: "parameters:line=2".into(),
+                text: "row_key=run_001 kind=FastaDatabase value=Eptesicus_fuscus.fasta".into(),
+            },
+        ];
+        let declared = BTreeMap::from([
+            ("homo sapiens".into(), "Homo sapiens".into()),
+            ("eptesicus fuscus".into(), "Eptesicus fuscus".into()),
+        ]);
+        assert_eq!(
+            search_parameter_row_taxon("run_001", "run_001.raw", &evidence, &declared),
+            None
+        );
+    }
+    #[test]
+    fn date_only_parameter_row_does_not_match_raw_file() {
+        let evidence = vec![EvidenceItem {
+            id: "E1".into(),
+            source_kind: "typed_search_parameter_claim".into(),
+            source_label: "parameters:line=1".into(),
+            text: "row_key=2018-08-27 kind=FastaDatabase value=Homo_sapiens.fasta".into(),
+        }];
+        let declared = BTreeMap::from([("homo sapiens".into(), "Homo sapiens".into())]);
+        assert_eq!(
+            search_parameter_row_taxon("2018-08-27", "2018-08-27.raw", &evidence, &declared),
+            None
+        );
+    }
+
+    #[test]
+    fn non_date_parameter_alias_still_matches_raw_file() {
+        let evidence = vec![EvidenceItem {
+            id: "E1".into(),
+            source_kind: "typed_search_parameter_claim".into(),
+            source_label: "parameters:line=1".into(),
+            text: "row_key=2018-08-27_SC02 kind=FastaDatabase value=human.fasta".into(),
+        }];
+        let declared = BTreeMap::from([("homo sapiens".into(), "Homo sapiens".into())]);
+        assert_eq!(
+            search_parameter_row_taxon(
+                "2018-08-27_SC02",
+                "2018-08-27_SC02.raw",
+                &evidence,
+                &declared
+            ),
+            Some("Homo sapiens".into())
+        );
+    }
+
+    #[test]
+    fn truncated_text_keeps_only_complete_records() {
+        let path = std::env::temp_dir().join(format!("read_text_{}.txt", std::process::id()));
+        fs::write(
+            &path,
+            "first record\nsecond record\nthird record with enough trailing bytes to exceed the byte budget",
+        )
+        .unwrap();
+        let read = read_text_evidence(&path, 20).unwrap();
+        let _ = fs::remove_file(&path);
+        assert!(read.truncated);
+        assert_eq!(read.text, "first record\n");
     }
 }

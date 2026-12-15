@@ -79,16 +79,26 @@ class HttpRangeFile(io.RawIOBase):
         return len(data)
 
 
-def archive_records(files_json: Path) -> list[tuple[str, str]]:
+def archive_records(files_json: Path, selected: set[str] | None = None) -> list[tuple[str, str]]:
     data = json.loads(files_json.read_text())
     items = data if isinstance(data, list) else data.get("files") or data.get("_embedded", {}).get("files", [])
     out = []
+    # Peak list archives (`andromeda_*.rar` of MaxQuant .apl files) hold no
+    # acquisitions when the project has RAW files; RAR headers are spread
+    # through the archive, so listing a multi-GB one takes many range reads.
+    has_raw = any(
+        str((i.get("fileCategory") or {}).get("value", "")).upper() == "RAW"
+        and not str(i.get("fileName", "")).lower().endswith((".rar", ".7z", ".zip"))
+        for i in items
+    )
     for item in items:
         name = str(item.get("fileName", ""))
         if not name.lower().endswith((".rar", ".7z")):
             continue
         category = str((item.get("fileCategory") or {}).get("value", "")).upper()
         if category in {"SEARCH", "RESULT", "FASTA", "SPECTRUM_LIBRARY"}:
+            continue
+        if category == "PEAK" and has_raw and name not in (selected or set()):
             continue
         urls = [loc.get("value", "") for loc in item.get("publicFileLocations", [])]
         url = next((u for u in urls if u.startswith(("ftp://", "http://", "https://"))), "")
@@ -121,11 +131,25 @@ def main() -> int:
     args = parser.parse_args()
 
     rows: list[dict[str, str]] = []
-    for archive, url in archive_records(args.files_json):
+    # A host that refuses every range read (persistent HTTP 503 for files the
+    # HTTP mirror does not serve yet) would cost the full retry backoff for
+    # each of hundreds of archives. After this many consecutive archives that
+    # fail on the HTTP status, the rest of the project is skipped.
+    unavailable_limit = 3
+    unavailable = 0
+    for archive, url in archive_records(args.files_json, set(args.archive)):
         if args.archive and archive not in args.archive:
+            continue
+        if unavailable >= unavailable_limit:
+            print(
+                f"{args.accession}\t{archive}\tskipped\tstatus=false\tunits=0\trequests=0\thost unavailable for {unavailable} consecutive archives",
+                file=sys.stderr,
+                flush=True,
+            )
             continue
         handle = HttpRangeFile(url, remote_size(url))
         names, status, note = member_names(archive, handle)
+        unavailable = unavailable + 1 if status == "false" and "HTTP Error 5" in note else 0
         units = acquisition_units(names)
         method = "rar_headers" if archive.lower().endswith(".rar") else "7z_header"
         print(

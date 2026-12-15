@@ -3,8 +3,9 @@
 files that depositors upload.
 
 For each accession, this tool looks in the PRIDE file list for MaxQuant
-parameter files (``mqpar*.xml`` and ``summary.txt``) and for mzIdentML files
-(``*.mzid``, ``*.mzid.gz``, only the first part up to ``Inputs``). It
+parameter files (``mqpar*.xml``, ``summary.txt`` and
+``experimentalDesign(Template).txt``), pepXML and mzIdentML files
+(``*.pep.xml``, ``*.mzid``, ``*.mzid.gz``, only the first bounded part). It
 also looks inside ZIP archives of the project (for example ``txt.zip``) and
 reads only the matching members, through HTTP range requests. The files are
 stored in ``<annotations-dir>/<PXD>/sources/search_*`` and recorded in
@@ -29,6 +30,9 @@ Sources, in order of use for one data file:
   search had fixed modifications; these rows give no value.
 * mzIdentML: the enzyme of the search protocol (``EnzymeName``) for the
   input spectra files (``SpectraData``). Only the cleavage agent.
+* ``experimentalDesign(Template).txt``: the MaxQuant fraction and experiment
+  for each named raw file.
+* pepXML: the ``sample_enzyme`` and ``msms_run_summary`` raw-file mapping.
 
 The cleavage agent comes from the enzymes of the search (``enzymes`` and
 ``enzymeMode`` of mqpar.xml, ``Enzyme`` and ``Enzyme mode`` of summary.txt,
@@ -49,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import html
 import io
 import json
 import re
@@ -65,17 +70,41 @@ import extract_depositor_row_metadata as rows_tool  # noqa: E402
 
 UNIMOD_JSON = Path(__file__).resolve().parents[1] / "crates/pride-scp-sdrf/templates/unimod.json"
 PARAM_FILE = re.compile(
-    r"(?i)(?:^|/)([^/]*(?:mqpar[^/]*\.xml|summary\.txt|experimentalDesign(?:Template)?\.txt))$"
+    r"(?i)(?:^|/)([^/]*(?:mqpar[^/]*\.xml|summary\.txt|experimentalDesign(?:Template)?\.txt|parameters(?:\.txt)?|\.pdStudy))$"
 )
+SEARCH_BINARY_FILE = re.compile(r"(?i)\.(?:msf|pdresult|sne)$")
+SEARCH_BINARY_HEAD = 16 << 20
+SEARCH_BINARY_RETRY_HEAD = 64 << 20
+# Each binary head is a slow range read (16-64 MB). Projects with one search
+# file per run would read all of them; a few agreeing files are enough.
+MAX_SEARCH_BINARIES = 3
+# ProteinPilot FDR reports (`*_FDR.xlsx`). Their `Search Summary` sheet gives
+# the `Digestion` of the Paragon search. Only that sheet and the shared
+# strings up to the label are read, in range requests. On 75 curated projects
+# of sdrf-annotated-datasets with such a report, 36 reports gave a value; it
+# matched all 32 curated cleavage agents that name an enzyme (the other 4
+# references are `not applicable`). 24 older reports have no such sheet.
+PROTEINPILOT_FDR = re.compile(r"(?i)fdr\.xlsx$")
+MAX_PROTEINPILOT_REPORTS = 2
+PROTEINPILOT_SHEET_LIMIT = 32 << 20
+PROTEINPILOT_STRINGS_HEAD = 64 << 20
 # mzIdentML: the search protocol (enzymes) and the input spectra files are in
 # the first part of the file. Only this part is read.
 MZID_FILE = re.compile(r"(?i)(?:^|/)[^/]*\.mzid(?:\.gz)?$")
 MZID_HEAD_MB = 16
+PEPXML_FILE = re.compile(r"(?i)(?:^|/)[^/]*\.pep\.xml(?:\.gz)?$")
+PEPXML_HEAD_MB = 4
+# MaxQuant proteinGroups.txt: the gene symbols of the first rows tell the
+# species of each experiment (`rows_tool.gene_symbol_species`). Only the first
+# compressed bytes of the member are read.
+PROTEIN_GROUPS = re.compile(r"(?i)(?:^|[/_])proteinGroups\.txt$")
+PROTEIN_GROUPS_HEAD_MB = 2
 DATA_EXT = re.compile(r"(?i)\.(raw|wiff2?|d|mzml|mzxml)$")
 FIELD = "search_modifications"
 FRACTION_FIELD = "fraction_identifier"
 ENZYME_FIELD = "search_cleavage_agent"
 NO_FRACTION_FIELD = "maxquant_no_fraction"
+ORGANISM_FIELD = "organism"
 # MaxQuant enzyme names -> PSI-MS cleavage agent terms (MS:1001045 children).
 # ``Trypsin/P`` and ``LysC/P`` (no proline rule) give the base enzyme: the
 # curated SDRFs name the enzyme of the sample preparation, and the search
@@ -195,6 +224,61 @@ def mqpar_files(root) -> list[str]:
     return [re.split(r"[\\/]", s)[-1] for s in strings(root.find("filePaths"))]
 
 
+def mqpar_fasta_paths(text: str) -> list[str]:
+    """FASTA paths of an mqpar.xml: ``<fastaFilePath>path</fastaFilePath>``
+    (MaxQuant 1.6 and later) or ``<fastaFiles><string>path</string>`` (older)."""
+    root = mqpar_root(text)
+    if root is None:
+        return []
+    paths = []
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "fastaFilePath" and (el.text or "").strip():
+            paths.append(el.text.strip())
+        elif tag == "fastaFiles":
+            paths.extend(strings(el))
+    return paths
+
+
+def parameter_fasta_paths(text: str) -> list[str]:
+    for line in text.splitlines():
+        if line.split("\t", 1)[0].strip().lower() == "fasta file":
+            return split_names(line.split("\t", 1)[1] if "\t" in line else "")
+    return []
+
+
+def declared_organisms(project_path: Path) -> list[tuple[str, str, str]]:
+    if not project_path.exists():
+        return []
+    out = []
+    for organism in json.loads(project_path.read_text(encoding="utf-8")).get("organisms", []):
+        name = str(organism.get("name", organism.get("value", ""))).strip()
+        accession = str(organism.get("accession", ""))
+        scientific = re.sub(r"\s*\([^()]*\)\s*$", "", name).strip()
+        common = re.search(r"\(([^()]*)\)", name)
+        taxid = re.search(r"(?i)(?:NEWT|NCBITaxon):([0-9]+)", accession)
+        if name and scientific:
+            out.append((scientific, common.group(1).strip() if common else "", taxid.group(1) if taxid else ""))
+    return out
+
+
+def fasta_organism(path: str, organisms: list[tuple[str, str, str]]) -> str | None:
+    base = Path(re.split(r"[\\/]", path)[-1]).stem
+    normalized = re.sub(r"[^a-z0-9]", "", base.lower())
+    matches = set()
+    for scientific, common, taxid in organisms:
+        sci = re.sub(r"[^a-z0-9]", "", scientific.lower())
+        if sci and sci in normalized:
+            matches.add(scientific)
+            continue
+        if common and re.search(r"(?i)(?<![a-z])" + re.escape(common) + r"(?![a-z])", base.replace("_", " ")):
+            matches.add(scientific)
+            continue
+        if taxid and re.search(r"(?<![0-9])" + re.escape(taxid) + r"(?![0-9])", base):
+            matches.add(scientific)
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
 def parse_mqpar(text: str, unimod) -> dict[str, str | None]:
     """Raw file stem (lowercase) -> joined terms of its parameter group."""
     root = mqpar_root(text)
@@ -240,7 +324,11 @@ def enzyme_value(names: list[str], mode: str) -> str | None:
         return None
     terms = []
     for name in names:
-        term = MQ_ENZYMES.get(name.strip().lower())
+        raw = name.strip().lower()
+        if raw in {"no enzyme", "no-enzyme", "no_enzyme", "nonspecific", "non-specific", "non_specific", "unspecific"}:
+            term = UNSPECIFIC
+        else:
+            term = MQ_ENZYMES.get(raw)
         if term is None:
             return None
         if term not in terms:
@@ -312,6 +400,34 @@ def parse_summary_fractions(text: str) -> dict[str, str]:
     }
 
 
+def parse_summary_experiment_fraction_values(text: str) -> dict[str, str]:
+    """Raw file -> fraction when the summary experiment ends in that number.
+
+    Some MaxQuant raw names are opaque identifiers such as ``PTSS3801SN13963``
+    and do not expose the fraction token.  A summary row still contains an
+    explicit ``Fraction`` and an experiment such as ``PFA_EXP3_1``.  Requiring
+    the experiment's final numeric token to equal the fraction keeps this
+    fallback source-backed instead of treating every summary fraction as a
+    filename match.
+    """
+    reader = csv.DictReader(io.StringIO(text), delimiter="\t")
+    fields = set(reader.fieldnames or [])
+    if not {"Raw file", "Experiment", "Fraction"} <= fields:
+        return {}
+    out: dict[str, str] = {}
+    for row in reader:
+        raw = (row.get("Raw file") or "").strip()
+        experiment = (row.get("Experiment") or "").strip()
+        fraction = (row.get("Fraction") or "").strip()
+        if not raw or raw.lower() == "total" or not experiment or not fraction.isdigit():
+            continue
+        value = int(fraction)
+        match = re.search(r"(?:^|[_\-. ])0*(\d+)$", experiment)
+        if value > 0 and value < 32767 and match and int(match.group(1)) == value:
+            out[raw.lower()] = str(value)
+    return out
+
+
 def parse_summary_fraction_values(text: str) -> dict[str, str]:
     """Raw file (lowercase) -> valid fraction, with or without Experiment."""
     reader = csv.DictReader(io.StringIO(text), delimiter="\t")
@@ -375,8 +491,11 @@ def parse_mzid(text: str) -> tuple[str | None, list[str]]:
     from the first part of an mzIdentML file.
 
     The enzyme is the PSI-MS term of ``EnzymeName``. ``semiSpecific`` does not
-    change the term. Two or more enzymes follow ``enzyme_value``. An enzyme
-    without a PSI-MS term gives no value (the spectra files are still
+    change the term. Mascot writes the name as a user parameter only
+    (``<userParam name="Enzyme" value="Trypsin"/>``); a user parameter name
+    (or the value of a parameter named ``Enzyme``) in the MaxQuant enzyme
+    table gives that term. Two or more enzymes follow ``enzyme_value``. An
+    enzyme without a known term gives no value (the spectra files are still
     returned, so that the project-wide value does not fill them).
     """
     end = re.search(r"</(?:\w+:)?AnalysisProtocolCollection>", text)
@@ -389,9 +508,22 @@ def parse_mzid(text: str) -> tuple[str | None, list[str]]:
         ]
         names = [(a.group(1), n.group(1)) for a, n in params if a and n]
         term = sample_enzyme(f"NT={names[0][1]};AC={names[0][0]}") if names else None
+        if term is None:
+            name_block = re.search(r"(?s)<(?:\w+:)?EnzymeName\b.*?</(?:\w+:)?EnzymeName>", enzyme)
+            users = []
+            for tag in re.findall(r"<(?:\w+:)?userParam\b[^>]*>", name_block.group(0) if name_block else ""):
+                name = re.search(r'name="([^"]+)"', tag)
+                value = re.search(r'value="([^"]*)"', tag)
+                if name and name.group(1).strip().lower() == "enzyme":
+                    users.append(value.group(1) if value else "")
+                elif name:
+                    users.append(name.group(1))
+            if len(users) == 1 and users[0].strip().lower() in MQ_ENZYMES:
+                term = MQ_ENZYMES[users[0].strip().lower()]
         if term not in terms:
             terms.append(term)
-    if re.search(r"<(?:\w+:)?NoEnzyme\b", protocol) or re.search(r'accession="MS:1001091"', protocol):
+    no_enzyme = re.compile(r'(?is)<(?:\w+:)?EnzymeName\b.*?</(?:\w+:)?EnzymeName>')
+    if any(re.search(r'(?i)name="(?:no[ _-]?enzyme|nonspecific|non[ _-]?specific|unspecific)"', block.group(0)) for block in no_enzyme.finditer(protocol)):
         terms = [UNSPECIFIC]
     spectra = [
         DATA_EXT.sub("", re.split(r"[\\/]", loc)[-1]).lower()
@@ -404,6 +536,224 @@ def parse_mzid(text: str) -> tuple[str | None, list[str]]:
         return terms[0], spectra
     trypsin = next((t for t in terms if t and t.startswith("NT=Trypsin")), None)
     return trypsin, spectra
+
+
+def parse_pepxml(text: str) -> dict[str, str | None]:
+    """Raw-file stem to sample enzyme from a pepXML search result.
+
+    pepXML stores the searched file in ``msms_run_summary/@base_name`` and
+    the digestion enzyme in ``sample_enzyme/@name``.  Keep this mapping
+    separate for each run so one archive containing several searches cannot
+    silently spread one enzyme across unrelated files.
+    """
+    out: dict[str, str | None] = {}
+    starts = list(
+        re.finditer(r"(?is)<(?:\w+:)?msms_run_summary\b(?P<attrs>[^>]*)>", text)
+    )
+    for index, match in enumerate(starts):
+        base = re.search(r'\bbase_name\s*=\s*["\']([^"\']+)', match.group("attrs"))
+        if not base:
+            continue
+        body_end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+        name = re.search(
+            r'(?is)<(?:\w+:)?sample_enzyme\b[^>]*\bname\s*=\s*["\']([^"\']+)',
+            text[match.end() : body_end],
+        )
+        enzyme = enzyme_value([name.group(1)], "") if name else None
+        stem = DATA_EXT.sub("", re.split(r"[\\/]", base.group(1))[-1]).lower()
+        if stem in out and out[stem] != enzyme:
+            out[stem] = None
+        else:
+            out[stem] = enzyme
+    return out
+
+
+def _binary_text(data: bytes) -> str:
+    """Printable text from binary search files, including UTF-16 Spectronaut."""
+    parts = [data.decode("utf-8", errors="ignore"), data.decode("utf-16le", errors="ignore")]
+    return "\n".join(parts)
+
+
+def parse_pd_binary(data: bytes) -> str | None:
+    """Extract only an explicit Proteome Discoverer enzyme parameter.
+
+    The `.msf`/`.pdResult` SQLite files also contain an Enzymes table listing
+    every supported enzyme. That table is deliberately ignored. Only a
+    processing-node parameter value is accepted.
+    """
+    text = _binary_text(data)
+    candidates = []
+    names = r"Trypsin/P|Trypsin|Lys-C/P|Lys-C|LysC/P|LysC|Chymotrypsin|Glu-C|GluC|Asp-N|AspN|Arg-C|ArgC|Lys-N|LysN|PepsinA"
+    for match in re.finditer(r"(?is)Enzyme\s+Name(.{0,240})", text):
+        found = re.search(rf"(?i)(?:^|[^A-Za-z])({names})\s*\((?:Full|Partial|Specific)", match.group(1))
+        if found:
+            candidates.append(found.group(1))
+    for match in re.finditer(r"(?is)Enzyme\s*:\s*([A-Za-z][A-Za-z0-9+/ -]*?)\s*\[(?:Full|Partial|Specific)\]", text):
+        candidates.append(match.group(1).strip())
+    terms = []
+    for name in candidates:
+        if name.strip().lower() == "trypsin/p":
+            terms.append("NT=Trypsin/P;AC=MS:1001313")
+        else:
+            terms.append(enzyme_value([name], ""))
+    terms = [term for term in terms if term]
+    return terms[0] if len(set(terms)) == 1 else None
+
+
+def parse_sne_binary(data: bytes) -> str | None:
+    """Extract the explicit Spectronaut VALUES enzyme, not CHOICES."""
+    text = _binary_text(data)
+    values = re.findall(r"(?is)VALUES\s*\{\s*([^{}]+?)\s*\}", text)
+    terms = [enzyme_value([value.strip()], "") for value in values]
+    terms = [term for term in terms if term]
+    return terms[0] if len(set(terms)) == 1 else None
+
+
+def parse_binary_search(data: bytes, name: str) -> str | None:
+    lower = name.lower()
+    if lower.endswith(".sne"):
+        return parse_sne_binary(data)
+    if lower.endswith((".msf", ".pdresult")):
+        return parse_pd_binary(data)
+    return None
+
+
+def proteinpilot_summary_rows(sheet: str, strings: list[str]) -> list[tuple[str, str]]:
+    """(label, value) pairs of the ProteinPilot `Search Summary` sheet: a text
+    cell and the text cell to its right in the same row. ``strings`` are the
+    shared strings; a label whose shared string is not in ``strings`` is
+    skipped."""
+    cells: dict[int, dict[str, str]] = {}
+    for match in re.finditer(r"<c r=\"([A-Z]+)(\d+)\"([^>]*?)(?:/>|>(.*?)</c>)", sheet, re.S):
+        col, row, attrs, body = match.group(1), int(match.group(2)), match.group(3), match.group(4) or ""
+        value = re.search(r"<v>([^<]*)</v>", body)
+        inline = re.search(r"<is>(.*?)</is>", body, re.S)
+        if 't="s"' in attrs and value:
+            index = int(value.group(1))
+            if index >= len(strings):
+                continue
+            text = strings[index]
+        elif 't="str"' in attrs and value:
+            text = html.unescape(value.group(1))
+        elif 't="inlineStr"' in attrs and inline:
+            text = html.unescape(re.sub(r"<[^>]+>", "", inline.group(1)))
+        else:
+            continue
+        cells.setdefault(row, {})[col] = text.strip()
+    pairs = []
+    for row in sorted(cells):
+        cols = sorted(cells[row], key=lambda c: (len(c), c))
+        for left, right in zip(cols, cols[1:]):
+            if len(left) == len(right) == 1 and ord(right) == ord(left) + 1:
+                pairs.append((cells[row][left], cells[row][right]))
+    return pairs
+
+
+def parse_proteinpilot_summary(text: str) -> str | None:
+    """Cleavage agent of the `Digestion` row of a ProteinPilot search summary
+    (`label<TAB>value` lines). One row with a known enzyme name gives the
+    value; no row, an unknown name or two different rows give none."""
+    values = {
+        value.strip()
+        for label, value in (line.split("\t", 1) for line in text.splitlines() if "\t" in line)
+        if label.strip().lower() == "digestion" and value.strip()
+    }
+    if len(values) != 1:
+        return None
+    return enzyme_value([next(iter(values))], "")
+
+
+def read_proteinpilot_summary(url: str, size: int) -> bytes:
+    """`label<TAB>value` lines of the `Search Summary` sheet of a ProteinPilot
+    FDR report, read from the ZIP central directory in range requests."""
+    found = archives.central_directory(url, size)
+    if found is None:
+        raise ValueError("no ZIP central directory")
+    cd, p, members = found[0], 0, {}
+    while p + 46 <= len(cd) and cd[p:p + 4] == b"PK\x01\x02":
+        method = struct.unpack("<H", cd[p + 10:p + 12])[0]
+        csize, usize = struct.unpack("<II", cd[p + 20:p + 28])
+        nlen, elen, clen = struct.unpack("<HHH", cd[p + 28:p + 34])
+        offset = struct.unpack("<I", cd[p + 42:p + 46])[0]
+        members[cd[p + 46:p + 46 + nlen].decode("utf-8", "replace")] = (method, csize, usize, offset)
+        p += 46 + nlen + elen + clen
+
+    def member(name: str, limit: int) -> bytes:
+        method, csize, usize, offset = members[name]
+        if usize > limit or method not in (0, 8):
+            raise ValueError(f"{name} is too large or not deflated")
+        return read_member(url, method, csize, offset, limit)
+
+    workbook = member("xl/workbook.xml", 1 << 20).decode("utf-8", "replace")
+    rels = member("xl/_rels/workbook.xml.rels", 1 << 20).decode("utf-8", "replace")
+    sheet_id = re.search(r'<sheet [^>]*name="Search Summary"[^>]*r:id="([^"]+)"', workbook)
+    if not sheet_id:
+        raise ValueError("no Search Summary sheet")
+    target = None
+    for rel in re.findall(r"<Relationship [^>]*>", rels):
+        if re.search(rf'Id="{re.escape(sheet_id.group(1))}"', rel):
+            target = re.search(r'Target="([^"]+)"', rel)
+    if not target:
+        raise ValueError("no Search Summary target")
+    path = target.group(1).lstrip("/")
+    path = path if path.startswith("xl/") else f"xl/{path}"
+    sheet = member(path, PROTEINPILOT_SHEET_LIMIT).decode("utf-8", "replace")
+    needed = [int(i) for i in re.findall(r'<c [^>]*t="s"[^>]*><v>(\d+)</v>', sheet)]
+    strings: list[str] = []
+    if needed and "xl/sharedStrings.xml" in members:
+        method, csize, _, offset = members["xl/sharedStrings.xml"]
+        header = archives.fetch(url, offset, 30)
+        if header[:4] != b"PK\x03\x04":
+            raise ValueError("no local file header")
+        nlen, elen = struct.unpack("<HH", header[26:30])
+        data = archives.fetch(url, offset + 30 + nlen + elen, min(csize, PROTEINPILOT_STRINGS_HEAD))
+        # Shared strings are often one line; a cut <si> at the end is dropped.
+        head = data if method == 0 else zlib.decompressobj(-15).decompress(data, 4 * PROTEINPILOT_STRINGS_HEAD)
+        strings = [
+            html.unescape(re.sub(r"<[^>]+>", "", item))
+            for item in re.findall(r"<si>(.*?)</si>", head.decode("utf-8", "replace"), re.S)
+        ]
+    pairs = proteinpilot_summary_rows(sheet, strings)
+    return "".join(f"{label}\t{value}\n" for label, value in pairs).encode()
+
+
+# Proteome Discoverer cleavage specificity -> MaxQuant-style enzyme mode.
+PD_SPECIFICITY = {
+    "specificatbothends": "specific",
+    "specificatoneend": "semispecific",
+    "specificatnterminalend": "semispecific",
+    "specificatcterminalend": "semispecific",
+    "nonspecific": "unspecific",
+    "unspecific": "unspecific",
+}
+
+
+def parse_pdstudy(text: str) -> dict[str, str | None]:
+    """Raw-file stem to cleavage agent from a Proteome Discoverer study.
+
+    A ``.pdStudy`` file is XML that embeds its processing workflows as
+    escaped XML, with ``<Enzyme Name=... CleavageSpecificity=...>`` for each
+    search node, and names its raw files by path. One enzyme with one known
+    specificity across all workflows gives the value for every raw file of
+    the study. Several enzymes or an unknown specificity give no value.
+    """
+    body = html.unescape(text)
+    enzymes = set()
+    for tag in re.findall(r"<Enzyme\b[^>]*>", body):
+        name = re.search(r'\bName="([^"]+)"', tag)
+        spec = re.search(r'\bCleavageSpecificity="([^"]+)"', tag)
+        if name:
+            enzymes.add((name.group(1), PD_SPECIFICITY.get((spec.group(1) if spec else "").lower(), "?")))
+    stems = {
+        DATA_EXT.sub("", re.split(r"[\\/>]", path)[-1].strip()).lower()
+        for path in re.findall(r"[^\"<\r\n]+?\.raw\b", body, re.I)
+    }
+    stems.discard("")
+    enzyme = None
+    if len(enzymes) == 1:
+        name, mode = next(iter(enzymes))
+        enzyme = enzyme_value([name], mode) if mode != "?" else None
+    return {stem: enzyme for stem in stems}
 
 
 def name_numbers(stem: str) -> set[str]:
@@ -542,6 +892,8 @@ def zip_members(url: str, size: int, limit: int) -> list[tuple[str, int, int, in
         in_range = csize <= limit and offset + csize <= size
         if PARAM_FILE.search(name) and usize <= limit and in_range and method in (0, 8):
             out.append((name, method, csize, offset))
+        elif PROTEIN_GROUPS.search(name) and offset + csize <= size and method in (0, 8):
+            out.append((name, method, csize, offset))
         p += 46 + nlen + elen + clen
     return out
 
@@ -558,6 +910,21 @@ def read_member(url: str, method: int, csize: int, offset: int, limit: int) -> b
     if len(out) > limit:
         raise ValueError("member is larger than the limit")
     return out
+
+
+def read_member_head(url: str, method: int, csize: int, offset: int, head: int, limit: int) -> bytes:
+    """The first lines of a member: at most ``head`` compressed bytes,
+    inflated to at most ``limit`` bytes and cut after the last full line."""
+    header = archives.fetch(url, offset, 30)
+    if header[:4] != b"PK\x03\x04":
+        raise ValueError("no local file header")
+    nlen, elen = struct.unpack("<HH", header[26:30])
+    data = archives.fetch(url, offset + 30 + nlen + elen, min(csize, head))
+    out = data[:limit] if method == 0 else zlib.decompressobj(-15).decompress(data, limit)
+    end = out.rfind(b"\n")
+    if end <= 0:
+        raise ValueError("no full line")
+    return out[: end + 1]
 
 
 def read_mzid_head(url: str, size: int, gz: bool, limit: int) -> bytes:
@@ -602,17 +969,52 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         manifest = []
         zips = 0
         mzids = 0
+        pepxmls = 0
+        binaries = 0
+        reports = 0
         for item in items:
             name = str(item.get("fileName", ""))
             size = int(item.get("fileSizeBytes") or 0)
             url = file_url(item)
             if not url:
                 continue
-            if MZID_FILE.search(name) and mzids < args.max_mzid:
+            if SEARCH_BINARY_FILE.search(name):
+                if binaries >= MAX_SEARCH_BINARIES:
+                    continue
+                binaries += 1
+                local = src_dir / f"search_{depositor.safe_name(name)}"
+                body, status = depositor.download_range(url, SEARCH_BINARY_HEAD)
+                if body is not None and parse_binary_search(body, name) is None:
+                    retry, retry_status = depositor.download_range(url, SEARCH_BINARY_RETRY_HEAD)
+                    if retry is not None:
+                        body, status = retry, retry_status
+                if body is not None:
+                    local.write_bytes(body)
+                manifest.append({"url": url, "member": "", "file": local.name if body is not None else "", "status": status})
+            elif PROTEINPILOT_FDR.search(name) and reports < MAX_PROTEINPILOT_REPORTS:
+                reports += 1
+                local = src_dir / f"search_{depositor.safe_name(name)}.ppsummary.txt"
+                try:
+                    local.write_bytes(read_proteinpilot_summary(url, size or archives.remote_size(url)))
+                    status = "ok"
+                except Exception as err:  # recorded, not fatal
+                    status = f"error:{type(err).__name__}:{err}"
+                manifest.append({"url": url, "member": "", "file": local.name if status == "ok" else "", "status": status})
+            elif MZID_FILE.search(name) and mzids < args.max_mzid:
                 mzids += 1
                 local = src_dir / f"search_{depositor.safe_name(re.sub(r'(?i)\.gz$', '', name))}"
                 try:
                     body = read_mzid_head(url, size, name.lower().endswith(".gz"), MZID_HEAD_MB << 20)
+                    local.write_bytes(body)
+                    status = "ok"
+                except Exception as err:  # recorded, not fatal
+                    status = f"error:{type(err).__name__}:{err}"
+                manifest.append({"url": url, "member": "", "file": local.name if status == "ok" else "", "status": status})
+            elif PEPXML_FILE.search(name) and pepxmls < args.max_pepxml:
+                pepxmls += 1
+                local = src_dir / f"search_{depositor.safe_name(re.sub(r'(?i)\.gz$', '', name))}"
+                try:
+                    body = read_mzid_head(url, size, name.lower().endswith(".gz"), PEPXML_HEAD_MB << 20)
                     local.write_bytes(body)
                     status = "ok"
                 except Exception as err:  # recorded, not fatal
@@ -633,13 +1035,30 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                     continue
                 # The index makes the local name unique; the base name of the
                 # member stays at the end, so that its suffix gives the kind.
+                # An archive with thousands of per-run parameter files
+                # (PXD061710: one DIAParameters.txt per run in 350 GB ZIPs)
+                # is read only up to --max-members; files of the members not
+                # read get no value (fail closed).
+                max_members = getattr(args, "max_members", 100)
+                groups = [m for m in members if PROTEIN_GROUPS.search(m[0])][:10]
+                members = [m for m in members if not PROTEIN_GROUPS.search(m[0])]
+                truncated_search_members = False
+                if len(members) > max_members:
+                    truncated_search_members = True
+                    manifest.append({"url": url, "member": "", "file": "", "status": f"truncated:{len(members)}>{max_members}"})
+                    members = members[:max_members]
+                members += groups
                 for index, (mname, method, csize, offset) in enumerate(members):
                     local = src_dir / (
                         f"search_{depositor.safe_name(Path(name).stem)[:60]}__{zips}_{index}__"
                         f"{depositor.safe_name(mname.rsplit('/', 1)[-1])}"
                     )
                     try:
-                        local.write_bytes(read_member(url, method, csize, offset, limit))
+                        if PROTEIN_GROUPS.search(mname):
+                            body = read_member_head(url, method, csize, offset, PROTEIN_GROUPS_HEAD_MB << 20, 8 * limit)
+                        else:
+                            body = read_member(url, method, csize, offset, limit)
+                        local.write_bytes(body)
                         status = "ok"
                     except Exception as err:
                         status = f"error:{type(err).__name__}:{err}"
@@ -648,7 +1067,7 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
             writer = csv.DictWriter(handle, fieldnames=["url", "member", "file", "status"], delimiter="\t", lineterminator="\n")
             writer.writeheader()
             writer.writerows(manifest)
-    return extract_accession(accession, files_path, root / accession)
+    return extract_accession(accession, files_path, root / accession, snapshot / "projects" / f"{accession}.json")
 
 
 def manifest_sources(src_dir: Path) -> list[Path]:
@@ -662,7 +1081,7 @@ def manifest_sources(src_dir: Path) -> list[Path]:
     return [src_dir / n for n in sorted(names) if (src_dir / n).is_file()]
 
 
-def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
+def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_path: Path | None = None) -> dict:
     unimod = unimod_table()
     known = rows_tool.inventory(files_path)
     for member in depositor.archive_member_names(acc_dir):
@@ -677,14 +1096,27 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     mqpar_fraction_values: dict[str, dict[str, str]] = {}
     summary_fraction_values: dict[str, dict[str, str]] = {}
     qualified_summary_fraction_values: dict[str, dict[str, str]] = {}
+    trusted_summary_fraction_files: set[str] = set()
     # Data files that MaxQuant searched without fractions (summary.txt).
     unfractionated: dict[str, dict[str, str]] = {}
     all_sets: set[str | None] = set()
     # Cleavage agents per source kind (0: mqpar.xml, 1: summary.txt, 2: mzIdentML).
-    enzymes_by_kind: list[dict[str, dict[str, str]]] = [{}, {}, {}]
+    enzymes_by_kind: list[dict[str, dict[str, str]]] = [{}, {}, {}, {}]
     all_enzymes: set[str | None] = set()
     # Data files that a search file names, with or without a readable enzyme.
     searched: set[str] = set()
+    organism_by_file: dict[str, dict[str, str]] = {}
+    organisms = declared_organisms(project_path or files_path.parent / "projects" / f"{accession}.json")
+    manifest_urls = {}
+    manifest_members = {}
+    truncated_search_members = False
+    manifest_path = acc_dir / "sources" / "search_manifest.tsv"
+    if manifest_path.exists():
+        with manifest_path.open(newline="", encoding="utf-8") as handle:
+            manifest_rows = list(csv.DictReader(handle, delimiter="\t"))
+        manifest_urls = {r.get("file", ""): r.get("url", "") for r in manifest_rows}
+        manifest_members = {r.get("file", ""): r.get("member", "") or "" for r in manifest_rows}
+        truncated_search_members = any(r.get("status", "").startswith("truncated:") for r in manifest_rows)
 
     def add_enzymes(kind: int, per_file: dict[str, str | None], source: str) -> None:
         all_enzymes.update(per_file.values())
@@ -699,9 +1131,30 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     for path in manifest_sources(acc_dir / "sources"):
         text = path.read_text(encoding="utf-8", errors="replace")
         lower = path.name.lower()
+        # mqpar.xml names its FASTA files and its raw files together. The
+        # parameters.txt + summary.txt pair of one archive is joined below.
+        if organisms and lower.endswith(".xml"):
+            matched = {value for value in (fasta_organism(f, organisms) for f in mqpar_fasta_paths(text)) if value}
+            if len(matched) == 1:
+                for stem in parse_mqpar(text, unimod):
+                    for data_file in by_stem.get(stem, []):
+                        organism_by_file.setdefault(data_file, {})[next(iter(matched))] = path.name
         if lower.endswith(".mzid"):
             enzyme, spectra = parse_mzid(text)
             add_enzymes(2, {stem: enzyme for stem in spectra} or {"": enzyme}, path.name)
+            continue
+        if lower.endswith(".pep.xml"):
+            add_enzymes(2, parse_pepxml(text), path.name)
+            continue
+        if lower.endswith(".pdstudy"):
+            add_enzymes(2, parse_pdstudy(text), path.name)
+            continue
+        if lower.endswith(".ppsummary.txt"):
+            add_enzymes(3, {"": parse_proteinpilot_summary(text)}, path.name)
+            continue
+        if lower.endswith((".msf", ".pdresult", ".sne")):
+            value = parse_binary_search(path.read_bytes(), path.name)
+            add_enzymes(3, {"": value}, path.name)
             continue
         if lower.endswith(".xml"):
             kind, per_file = 0, parse_mqpar(text, unimod)
@@ -721,6 +1174,10 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
                 qualified_summary_fraction_values.setdefault(stem, {})[value] = path.name
                 for data_file in by_stem.get(stem, []):
                     fractions.setdefault(data_file, {})[value] = path.name
+            for stem, value in parse_summary_experiment_fraction_values(text).items():
+                for data_file in by_stem.get(stem, []):
+                    fractions.setdefault(data_file, {})[value] = path.name
+                    trusted_summary_fraction_files.add(data_file)
             for stem in parse_summary_unfractionated(text):
                 for data_file in by_stem.get(stem, []):
                     unfractionated.setdefault(data_file, {"1": path.name})
@@ -735,6 +1192,135 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
         for stem, value in per_file.items():
             for data_file in by_stem.get(stem, []):
                 by_kind[kind].setdefault(data_file, {})[value or ""] = path.name
+    if organisms:
+        sources = manifest_sources(acc_dir / "sources")
+        for parameter in sources:
+            if not parameter.name.lower().endswith("parameters.txt"):
+                continue
+            url = manifest_urls.get(parameter.name, "")
+            matches = {fasta_organism(f, organisms) for f in parameter_fasta_paths(parameter.read_text(encoding="utf-8", errors="replace"))}
+            matches.discard(None)
+            summaries = [p for p in sources if p.name.lower().endswith("summary.txt") and manifest_urls.get(p.name, "") == url]
+            if len(matches) != 1 or not summaries:
+                continue
+            # One archive can hold several searches (`ACE_0154_parameters.txt`
+            # with `ACE_0154_summary.txt`, `ACE_0172_parameters.txt` with
+            # `ACE_0172_summary.txt`). The summary of a parameters file is the
+            # member with the same path up to `summary.txt`; an archive with
+            # one parameters file and one summary pairs them.
+            member = manifest_members.get(parameter.name, "")
+            twin = re.sub(r"(?i)parameters\.txt$", "summary.txt", member) if member else ""
+            paired = [p for p in summaries if twin and manifest_members.get(p.name, "") == twin]
+            parameters_here = [
+                p for p in sources if p.name.lower().endswith("parameters.txt") and manifest_urls.get(p.name, "") == url
+            ]
+            if not paired and len(summaries) == 1 and len(parameters_here) == 1:
+                paired = summaries
+            if len(paired) != 1:
+                continue
+            reader = csv.DictReader(paired[0].open(encoding="utf-8", errors="replace"), delimiter="\t")
+            stems = [(row.get("Raw file") or "").strip().lower() for row in reader]
+            for stem in stems:
+                data_files = by_stem.get(stem, [])
+                if not data_files and stem:
+                    # A deposited name may extend the searched name
+                    # (`9_2` searched, `9_2_highB.raw` deposited). Accept one
+                    # extension that no other searched name claims.
+                    candidates = [key for key in by_stem if key.startswith(stem + "_") and key not in stems]
+                    if len(candidates) == 1:
+                        data_files = by_stem[candidates[0]]
+                for data_file in data_files:
+                    organism_by_file.setdefault(data_file, {})[next(iter(matches))] = url or parameter.name
+        # proteinGroups.txt of a MaxQuant search: the experiment columns
+        # (`Intensity <experiment>`, else `LFQ intensity <experiment>`) give
+        # the proteins that each experiment identified; summary.txt of the
+        # same folder maps experiments to raw files. Contaminant and reverse
+        # rows are left out. PXD025745: `HUMAN_Perm1_mouse.fasta` names two
+        # organisms, the identified symbols are human.
+        organism_by_genes: dict[str, dict[str, str]] = {}
+        for groups_file in sources:
+            if not PROTEIN_GROUPS.search(groups_file.name):
+                continue
+            member = manifest_members.get(groups_file.name, "")
+            url = manifest_urls.get(groups_file.name, "")
+            twin = re.sub(r"(?i)proteinGroups\.txt$", "summary.txt", member) if member else ""
+            paired = [
+                p for p in sources
+                if p.name.lower().endswith("summary.txt") and twin
+                and manifest_members.get(p.name, "") == twin and manifest_urls.get(p.name, "") == url
+            ]
+            if len(paired) != 1:
+                continue
+            experiments: dict[str, list[str]] = {}
+            with paired[0].open(encoding="utf-8", errors="replace") as handle:
+                for row in csv.DictReader(handle, delimiter="\t"):
+                    raw = (row.get("Raw file") or "").strip().lower()
+                    if raw and raw != "total":
+                        experiments.setdefault((row.get("Experiment") or "").strip(), []).append(raw)
+            with groups_file.open(encoding="utf-8", errors="replace") as handle:
+                table = list(csv.reader(handle, delimiter="\t"))
+            if len(table) < 2:
+                continue
+            head = table[0]
+            col = {name: i for i, name in enumerate(head)}
+            gene = col.get("Gene names")
+            if gene is None:
+                continue
+            flags = [col[n] for n in ("Potential contaminant", "Contaminant", "Reverse") if n in col]
+            body = [r for r in table[1:] if len(r) == len(head) and not any(r[i].strip() == "+" for i in flags)]
+            declared_names = [o[0] for o in organisms]
+            for experiment, stems in experiments.items():
+                column = None
+                for name in ((f"Intensity {experiment}", f"LFQ intensity {experiment}") if experiment else ("Intensity",)):
+                    if name in col:
+                        column = col[name]
+                        break
+                if column is None:
+                    continue
+                symbols = [r[gene] for r in body if r[gene].strip() and rows_tool.positive(r[column])]
+                species = rows_tool.gene_symbol_species(symbols, declared_names)
+                if not species:
+                    continue
+                for stem in stems:
+                    for data_file in by_stem.get(stem, []):
+                        organism_by_genes.setdefault(data_file, {})[species] = (
+                            f"{url or groups_file.name} proteinGroups.txt gene symbols ({len(symbols)} proteins)"
+                        )
+        # The identified proteins outrank the FASTA file name, which can name
+        # a second organism for one added sequence (PXD025745:
+        # `HUMANc_Perm1Mouse_new.fasta` is the human proteome plus mouse
+        # PERM1, and the runs identify human proteins).
+        for data_file, found in organism_by_genes.items():
+            if len(found) == 1:
+                organism_by_file[data_file] = dict(found)
+        # A run that no search names (`9_2_highB.raw` next to the searched
+        # `9_2.raw`) takes the organism of its file-name family when every
+        # searched file of that family (at least 10) has the same one. The
+        # family is the first name token with digits masked (`9` and `40`
+        # give `#`, `T17` gives `T#`).
+        family = lambda name: re.sub(r"\d+", "#", Path(name).name.split("_", 1)[0])
+        by_family: dict[str, dict[str, int]] = {}
+        for data_file, found in organism_by_file.items():
+            if len(found) == 1:
+                counts = by_family.setdefault(family(data_file), {})
+                value = next(iter(found))
+                counts[value] = counts.get(value, 0) + 1
+        conflicted_families = {
+            family(data_file)
+            for data_file, found in organism_by_file.items()
+            if len(found) > 1
+        }
+        if len({v for counts in by_family.values() for v in counts}) > 1:
+            for names in by_stem.values():
+                for data_file in names:
+                    counts = by_family.get(family(data_file), {})
+                    if data_file in organism_by_file or family(data_file) in conflicted_families or len(counts) != 1:
+                        continue
+                    value, support = next(iter(counts.items()))
+                    if support >= 10:
+                        organism_by_file[data_file] = {
+                            value: f"file-name family '{family(data_file)}_' ({support} searched files, one organism)"
+                        }
     for stem in set(mqpar_fraction_values) & set(summary_fraction_values):
         mqpar_values = mqpar_fraction_values[stem]
         summary_values = summary_fraction_values[stem]
@@ -778,9 +1364,9 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     # files, even accessions) and 0.976 (8197, odd). Per source, even/odd:
     # mqpar.xml 0.98/0.92, summary.txt 0.97/1.0, mzIdentML 0.88/0.97, one
     # value for the project 0.97/1.0.
-    enzymes = {**enzymes_by_kind[2], **enzymes_by_kind[1], **enzymes_by_kind[0]}
+    enzymes = {**enzymes_by_kind[3], **enzymes_by_kind[2], **enzymes_by_kind[1], **enzymes_by_kind[0]}
     named_enzymes = {value for value in all_enzymes if value}
-    if len(named_enzymes) == 1:
+    if len(named_enzymes) == 1 and not truncated_search_members:
         only = next(iter(named_enzymes))
         for names in by_stem.values():
             for data_file in names:
@@ -792,13 +1378,18 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path) -> dict:
     fractions = {
         data_file: found
         for data_file, found in fractions.items()
-        if len(found) == 1 and named_fraction(data_file, next(iter(found)))
+        if len(found) == 1
+        and (
+            named_fraction(data_file, next(iter(found)))
+            or data_file in trusted_summary_fraction_files
+        )
     }
     fields = (
         (FIELD, values),
         (FRACTION_FIELD, fractions),
         (ENZYME_FIELD, enzymes),
         (NO_FRACTION_FIELD, unfractionated),
+        (ORGANISM_FIELD, organism_by_file),
     )
     for field, per_file in fields:
         for data_file, found in sorted(per_file.items()):
@@ -833,7 +1424,9 @@ def main() -> int:
     parser.add_argument("--annotations-dir", required=True, type=Path)
     parser.add_argument("--max-member-mb", type=int, default=5, help="largest parameter file to read")
     parser.add_argument("--max-zips", type=int, default=30, help="ZIP archives to look into, per accession")
+    parser.add_argument("--max-members", type=int, default=100, help="parameter files to read, per ZIP archive")
     parser.add_argument("--max-mzid", type=int, default=10, help="mzIdentML files to read, per accession")
+    parser.add_argument("--max-pepxml", type=int, default=10, help="pepXML files to read, per accession")
     parser.add_argument("--reuse", action="store_true", help="do not download again when sources/search_manifest.tsv exists")
     args = parser.parse_args()
     accessions = [a.strip().upper() for a in args.accessions_file.read_text().split() if a.strip()]

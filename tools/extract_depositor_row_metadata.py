@@ -17,7 +17,8 @@ exactly one organism; mixtures (HYE, "HeLa+Yeast") give "not applicable".
 Only columns whose header names a supported SDRF field are exported:
 organism/species, label (a channel set such as ``dimethyl_0_4_8``), scan mode
 (acquisition), instrument, target (the target-channel material), cell line,
-fraction and technical replicate. SDRF-style headers name the field inside
+fraction and technical replicate, and organism part and sex when a table gives
+two or more values. SDRF-style headers name the field inside
 the brackets (``characteristics[organism]``, ``comment[technical replicate]``).
 Values are copied verbatim; canonicalisation happens in the
 generator. Search result tables (more than 40 rows per data file on average,
@@ -61,7 +62,9 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-FILE_HEADER = re.compile(r"(?i)^\s*(file ?name|raw ?file(?: ?name)?|data ?file|file)\s*$")
+FILE_HEADER = re.compile(
+    r"(?i)^\s*(file ?name|raw ?file(?: ?name)?|data ?file|file|r\.file ?name|sample_id)\s*$"
+)
 FIELD_HEADERS = {
     "organism": re.compile(r"(?i)^\s*(organism|species)\s*$"),
     "label_channels": re.compile(r"(?i)^\s*label\s*$"),
@@ -69,11 +72,75 @@ FIELD_HEADERS = {
     "instrument": re.compile(r"(?i)^\s*instrument\s*$"),
     "target_sample": re.compile(r"(?i)^\s*target\s*$"),
     "cell_line": re.compile(r"(?i)^\s*cell[ _-]?lines?(?:[ _-]?name)?\s*$"),
+    "cell_type": re.compile(r"(?i)^\s*cell[ _-]?type\s*$"),
+    "disease": re.compile(r"(?i)^\s*disease\s*$"),
+    "developmental_stage": re.compile(r"(?i)^\s*developmental[ _-]?stage\s*$"),
+    "biological_replicate": re.compile(
+        r"(?i)^\s*(?:biological[ _-]?rep(?:licate)?|bio[ _-]?rep(?:licate)?)\s*$"
+    ),
+    "treatment": re.compile(r"(?i)^\s*treatment\s*$"),
+    "genotype": re.compile(r"(?i)^\s*genotype\s*$"),
+    "bait": re.compile(r"(?i)^\s*bait\s*$"),
+    "individual": re.compile(r"(?i)^\s*individual(?:[ _-]?id)?\s*$"),
+    "sample_label": re.compile(r"(?i)^\s*sample\s*$"),
+    "condition": re.compile(r"(?i)^\s*(?:condition(?:[_ -]?id)?|r\.condition)\s*$"),
+    "experiment": re.compile(r"(?i)^\s*experiment\s*$"),
     "fraction_identifier": re.compile(
         r"(?i)^\s*(?:offline[ _-]?)?fraction(?:[ _-]?(?:number|no\.?|id|identifier))?\s*$"
     ),
     "technical_replicate": re.compile(r"(?i)^\s*tech(?:nical)?[ _-]?rep(?:licate)?\s*$"),
+    "organism_part": re.compile(r"(?i)^\s*(?:organism[ _-]?part|tissue)\s*$"),
+    "sex": re.compile(r"(?i)^\s*(?:sex|gender)\s*$"),
+    "cleavage_agent": re.compile(
+        r"(?i)^\s*(?:cleavage[ _-]?agent(?:[ _-]?details)?|enzyme|protease|digestion(?:[ _-]?enzyme)?)\s*$"
+    ),
 }
+# Cleavage agent names of depositor tables -> PSI-MS terms. A name not listed
+# (two enzymes, a typo, a lysis reagent) gives no value (fail closed).
+CLEAVAGE_TERMS = {
+    "trypsin": "NT=Trypsin;AC=MS:1001251",
+    "trypsin/p": "NT=Trypsin/P;AC=MS:1001313",
+    "lys-c": "NT=Lys-C;AC=MS:1001309",
+    "lysc": "NT=Lys-C;AC=MS:1001309",
+    "lys-c/p": "NT=Lys-C/P;AC=MS:1001310",
+    "lys-n": "NT=Lys-N;AC=MS:1003093",
+    "lysn": "NT=Lys-N;AC=MS:1003093",
+    "arg-c": "NT=Arg-C;AC=MS:1001303",
+    "argc": "NT=Arg-C;AC=MS:1001303",
+    "asp-n": "NT=Asp-N;AC=MS:1001304",
+    "aspn": "NT=Asp-N;AC=MS:1001304",
+    "glu-c": "NT=glutamyl endopeptidase;AC=MS:1001917",
+    "gluc": "NT=glutamyl endopeptidase;AC=MS:1001917",
+    "chymotrypsin": "NT=Chymotrypsin;AC=MS:1001306",
+    "pepsin": "NT=PepsinA;AC=MS:1001311",
+    "pepsina": "NT=PepsinA;AC=MS:1001311",
+    "alphalp": "NT=AlphaLP;AC=MS:1003434",
+    "alpha-lytic protease": "NT=AlphaLP;AC=MS:1003434",
+    "alpha lytic protease": "NT=AlphaLP;AC=MS:1003434",
+    "α-lytic protease": "NT=AlphaLP;AC=MS:1003434",
+    "alpha-lytic endopeptidase": "NT=AlphaLP;AC=MS:1003434",
+    "thermolysin": "NT=Thermolysin;AC=MS:1003979",
+    "unspecific cleavage": "NT=unspecific cleavage;AC=MS:1001956",
+}
+
+CLEAVAGE_BY_ACCESSION = {term.split("AC=")[1]: term for term in CLEAVAGE_TERMS.values()}
+
+
+def cleavage_term(value: str) -> str | None:
+    """PSI-MS term for a depositor cleavage agent cell: an `NT=...;AC=MS:...`
+    term as given, else a listed enzyme name (`Asp-N`, `Alpha lytic
+    protease`, `NT=Trypsin`)."""
+    v = value.strip()
+    nt = re.search(r"(?i)\bNT=([^;]+)", v)
+    name = (nt.group(1) if nt else v.split(";")[0]).strip().lower()
+    by_name = CLEAVAGE_TERMS.get(re.sub(r"\s+", " ", name))
+    ac = re.search(r"(?i)\bAC=(MS:\d+)", v)
+    if ac is None:
+        return by_name
+    # The accession must be the one of the name: spreadsheet fill series
+    # count it up row by row (`NT=Trypsin;AC=MS:1001252`, ...1253).
+    term = CLEAVAGE_BY_ACCESSION.get(ac.group(1).upper())
+    return term if term is not None and (by_name is None or by_name == term) else None
 # SDRF-style headers (`characteristics[organism]`, `comment[data file]`) name
 # the field inside the brackets.
 SDRF_HEADER = re.compile(r"(?i)^\s*(?:characteristics|comment|factor ?value)\s*\[(.*)\]\s*$")
@@ -117,6 +184,297 @@ TECHNICAL_REPLICATE_TOKEN = re.compile(
 )
 # Some depositor tables hold long free text (protocols) in one cell.
 csv.field_size_limit(1 << 24)
+
+# Gene symbols follow species conventions: HGNC (human) symbols are upper case
+# (`GAPDH`, `HLA-A`), MGI and RGD (mouse, rat) symbols are capitalised
+# (`Gapdh`, `Igkv8-28`). The symbols that a search identified in a run tell
+# the species of the searched database when the project declares human and
+# one rodent.
+RODENTS = ("Mus musculus", "Rattus norvegicus")
+GENE_HEADER = re.compile(r"(?i)^\s*(?:pg\.genes|genes|gene[ _.]?names?|gene[ _.]?symbols?)\s*$")
+FASTA_HEADER = re.compile(r"(?i)^\s*fasta headers?\s*$")
+HUMAN_SYMBOL = re.compile(r"^[A-Z][A-Z0-9]*[A-Z][A-Z0-9-]*$")
+RODENT_SYMBOL = re.compile(r"^[A-Z][a-z][a-z0-9-]*$")
+MIN_SPECIES_SYMBOLS = 50
+MIN_SPECIES_SHARE = 0.9
+# A run named in a result table column header
+# (`[3] PDAC_SC_01_s1-a1_1_4760.d.PG.Quantity`).
+RUN_IN_HEADER = re.compile(r"(?i)([^\s\[\]/\\]+?\.(?:raw|d|wiff2?|mzml|mzxml))(?=\.|\s|$)")
+COUNT_WORDS = {"two": 2, "three": 3, "four": 4, "2": 2, "3": 3, "4": 4,
+               "duplicate": 2, "triplicate": 3, "quadruplicate": 4}
+
+
+def gene_symbol_species(symbols: list[str], organisms: list[str]) -> str | None:
+    """Homo sapiens or the declared rodent when at least 90% of at least 50
+    classifiable symbols follow its convention; else None. The project must
+    declare Homo sapiens and exactly one of Mus musculus / Rattus norvegicus.
+    The first symbol of a group (`Magohb;Magoh`) is used."""
+    declared = set(organisms)
+    rodents = [r for r in RODENTS if r in declared]
+    if "Homo sapiens" not in declared or len(rodents) != 1:
+        return None
+    human = rodent = 0
+    for value in symbols:
+        first = value.split(";")[0].strip()
+        if HUMAN_SYMBOL.match(first):
+            human += 1
+        elif RODENT_SYMBOL.match(first):
+            rodent += 1
+    total = human + rodent
+    if total < MIN_SPECIES_SYMBOLS:
+        return None
+    if human >= MIN_SPECIES_SHARE * total:
+        return "Homo sapiens"
+    if rodent >= MIN_SPECIES_SHARE * total:
+        return rodents[0]
+    return None
+
+
+def fasta_header_species(headers: list[str], organisms: list[str]) -> str | None:
+    """Return one declared species named by the observed FASTA headers.
+
+    Search result tables often contain a species-specific FASTA header even
+    when their gene symbols do not follow human/rodent naming conventions.
+    Require a strong single-species majority so contaminant or mixed databases
+    remain unresolved.
+    """
+    declared = {o.lower(): o for o in organisms}
+    counts: dict[str, int] = {}
+    total = 0
+    for header in headers:
+        lower = header.lower()
+        # Count every species-bearing FASTA header in the denominator. An
+        # undeclared contaminant must not disappear from the majority test.
+        if re.search(r"\bos=", lower):
+            total += 1
+        found = {name for name in declared if re.search(rf"\bos={re.escape(name)}(?:\s|$)", lower)}
+        if len(found) != 1:
+            continue
+        name = next(iter(found))
+        counts[name] = counts.get(name, 0) + 1
+    if not counts or total < 20:
+        return None
+    name, count = max(counts.items(), key=lambda item: item[1])
+    if count < 0.9 * total or sum(value > 0 for value in counts.values()) != 1:
+        return None
+    return declared[name]
+
+
+def positive(cell: str) -> bool:
+    try:
+        value = float(cell)
+    except ValueError:
+        return False
+    return value == value and value > 0
+
+
+# A Spectronaut run quantity column (`[5] CTRL_10cells_1.PG.MS1Quantity`),
+# whose label need not be a file name.
+RUN_INDEX_HEADER = re.compile(r"^\[\d+\]\s+\S")
+
+
+def result_table_species(
+    rows: list[list[str]], known: dict[str, str], stems: dict[str, str], organisms: list[str],
+    experiment_files: dict[str, list[str]] | None = None,
+) -> tuple[dict[str, tuple[str, int]], str | None]:
+    """(data file -> (species, number of symbols), table species) from a
+    search result table with a gene symbol column. Wide tables (Spectronaut,
+    DIA-NN matrices) name each run in a quantity column header; a run's
+    symbols are those with a positive quantity in its column. Long tables
+    name the run in a file column. Each run is classified on its own
+    (`gene_symbol_species`). The table species is the species of every
+    classified run column (Spectronaut `[n] label` columns too), when they
+    all agree; runs with too few symbols (blanks) do not count."""
+    if not organisms:
+        return {}, None
+    for header_row, header in enumerate(rows[:5]):
+        gene_col = next((i for i, c in enumerate(header) if GENE_HEADER.match(c)), None)
+        if gene_col is None:
+            continue
+        runs: dict[int, str] = {}
+        fasta_col = next((i for i, c in enumerate(header) if FASTA_HEADER.match(c)), None)
+        for i, c in enumerate(header):
+            match = RUN_IN_HEADER.search(c)
+            data_file = resolve(match.group(1), known, stems) if match else None
+            if not data_file:
+                data_file = resolve_run_label(c, known, stems, experiment_files)
+            if data_file and i != gene_col:
+                runs[i] = data_file
+        symbols: dict[str, list[str]] = {}
+        fasta_symbols: dict[str, list[str]] = {}
+        body = rows[header_row + 1:]
+        columns = [i for i, c in enumerate(header) if i != gene_col and (i in runs or RUN_INDEX_HEADER.match(c))]
+        column_species = set()
+        for i in columns:
+            values = [row[gene_col] for row in body if max(i, gene_col) < len(row) and row[gene_col].strip() and positive(row[i])]
+            species = gene_symbol_species(values, organisms)
+            if not species and fasta_col is not None:
+                species = fasta_header_species(
+                    [row[fasta_col] for row in body if max(i, fasta_col) < len(row) and positive(row[i])],
+                    organisms,
+                )
+            if species:
+                column_species.add(species)
+        table_species = next(iter(column_species)) if len(column_species) == 1 else None
+        if runs:
+            for row in body:
+                if gene_col >= len(row) or not row[gene_col].strip():
+                    continue
+                for i, data_file in runs.items():
+                    if i < len(row) and positive(row[i]):
+                        symbols.setdefault(data_file, []).append(row[gene_col])
+                        if fasta_col is not None and fasta_col < len(row):
+                            fasta_symbols.setdefault(data_file, []).append(row[fasta_col])
+        else:
+            found = file_column(rows, known, stems)
+            if found is None or found[0] != header_row:
+                return {}, table_species
+            for row in body:
+                if max(gene_col, found[1]) < len(row) and row[gene_col].strip():
+                    data_file = resolve(row[found[1]], known, stems)
+                    if data_file:
+                        symbols.setdefault(data_file, []).append(row[gene_col])
+        out = {}
+        for data_file, values in symbols.items():
+            species = gene_symbol_species(values, organisms)
+            if not species:
+                species = fasta_header_species(fasta_symbols.get(data_file, []), organisms)
+            if species:
+                out[data_file] = (species, len(values))
+        return out, table_species
+    return {}, None
+
+
+def complete_explicit_two_taxon_organisms(
+    values: dict[tuple[str, str], dict[str, dict[str, str]]],
+    known: dict[str, str],
+    organisms: list[str],
+    protocol_text: str,
+) -> None:
+    """Complete the unmapped side of an explicit two-taxon search design.
+
+    Some PRIDE projects provide a per-file result table for one organism and
+    state in the data-processing protocol that the remaining experiments were
+    searched against either of two declared taxa.  When that source-backed
+    subset contains at least two files, the unassigned acquisition files are
+    the complement of that taxon.  Do not apply this to a project-level prose
+    mention alone: both declared names must occur in the explicit either/or
+    statement, exactly one taxon must already have file-linked rows, and no
+    file may already have a conflicting organism claim.
+    """
+    declared = []
+    for organism in organisms:
+        name = organism.strip()
+        if name and name.lower() not in {item.lower() for item in declared}:
+            declared.append(name)
+    if len(declared) != 2:
+        return
+    text = " ".join(protocol_text.split()).lower()
+    if not re.search(r"\beither\b[^.]{0,600}\b(?:or|and)\b", text):
+        return
+    if not all(re.search(rf"\b{re.escape(name.lower())}\b", text) for name in declared):
+        return
+
+    organism_claims = {
+        data_file: by_value
+        for (data_file, field), by_value in values.items()
+        if field == "organism"
+    }
+    if not organism_claims:
+        return
+    mapped_taxa = {
+        next(iter(by_value)).lower()
+        for by_value in organism_claims.values()
+        if len(by_value) == 1
+    }
+    if any(len(by_value) != 1 for by_value in organism_claims.values()):
+        return
+    if len(mapped_taxa) != 1:
+        return
+    mapped_taxon = next(iter(mapped_taxa))
+    if mapped_taxon not in {name.lower() for name in declared}:
+        return
+    other = next(name for name in declared if name.lower() != mapped_taxon)
+    if len(organism_claims) < 2:
+        return
+    source = {
+        "source_file": "PRIDE project data-processing protocol",
+        "source_sheet": "",
+        "source_row": "explicit two-organism search-database complement",
+    }
+    for data_file in known.values():
+        if not ACQUISITION.search(data_file) or data_file in organism_claims:
+            continue
+        values.setdefault((data_file, "organism"), {}).setdefault(other, source)
+
+
+def table_archive(source_name: str, archives: dict[str, list[str]]) -> str | None:
+    """The one archive whose name stem starts the result table name
+    (`20230613_GSTP1KO_Figure1_search_engine_results.tsv` for
+    `20230613_GSTP1KO_Figure1.zip`)."""
+    name = re.sub(r"^(?:pride|pridehead)_", "", source_name).lower()
+    hits = []
+    for archive in archives:
+        stem = re.sub(r"(?i)\.(?:zip|7z|rar|tar|tar\.gz|tgz)$", "", archive).lower()
+        if len(stem) >= 6 and (name.startswith(stem + "_") or name.startswith(stem + ".")):
+            hits.append(archive)
+    return hits[0] if len(hits) == 1 else None
+
+
+def declared_technical_replicate_count(text: str) -> int | None:
+    """The number of technical replicates per sample that the protocol
+    states ("three technical triplicates", "two technical replicates each",
+    "technical duplicates"), when every statement agrees. Biological counts
+    are not read."""
+    counts = set()
+    lower = text.lower()
+    for match in re.finditer(
+        r"\b(two|three|four|[234]|duplicate|triplicate|quadruplicate)s?\s+technical\s+"
+        r"(?:replicate|duplicate|triplicate|quadruplicate|injection|run)s?\b",
+        lower,
+    ):
+        counts.add(COUNT_WORDS[match.group(1)])
+    for match in re.finditer(r"\btechnical\s+(duplicate|triplicate|quadruplicate)s?\b", lower):
+        counts.add(COUNT_WORDS[match.group(1)])
+    return next(iter(counts)) if len(counts) == 1 else None
+
+
+def natural_key(name: str) -> list:
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
+
+
+def identical_row_replicates(
+    rows: list[list[str]], header_row: int, file_col: int,
+    known: dict[str, str], stems: dict[str, str], declared: int | None,
+) -> dict[str, tuple[str, int]]:
+    """Data file -> (technical replicate, table row) for a run table whose
+    rows repeat every other value for groups of runs (PXD067615: two files
+    per sample, biological replicate and SEC fraction). Applies only when the
+    protocol states the technical replicate count and every group has that
+    many runs; numbers follow the natural order of the file names."""
+    if not declared or declared < 2:
+        return {}
+    groups: dict[tuple[str, ...], list[tuple[str, int]]] = {}
+    for offset, row in enumerate(rows[header_row + 1:], start=header_row + 2):
+        if file_col >= len(row):
+            continue
+        data_file = resolve(row[file_col].strip().rsplit("/", 1)[-1], known, stems)
+        if not data_file:
+            continue
+        key = tuple(c.strip().lower() for i, c in enumerate(row) if i != file_col)
+        groups.setdefault(key, []).append((data_file, offset))
+    files = [f for members in groups.values() for f, _ in members]
+    if len(groups) < 2 or len(set(files)) != len(files):
+        return {}
+    if any(len(members) != declared for members in groups.values()):
+        return {}
+    if not any(any(cell for cell in key) for key in groups):
+        return {}
+    out = {}
+    for members in groups.values():
+        for number, (data_file, offset) in enumerate(sorted(members, key=lambda m: natural_key(m[0])), start=1):
+            out[data_file] = (str(number), offset)
+    return out
 
 
 def local(tag: str) -> str:
@@ -230,12 +588,121 @@ def stem_index(known: dict[str, str]) -> dict[str, str]:
     for bare, names in aliases.items():
         if bare not in counts and len(names) == 1:
             index[bare] = names[0]
+    # Separator-insensitive stems (`QE1_MS.451_Juan_TP_Sample_1` names
+    # `QE1_MS-451_Juan_TP_Sample_1.raw`, PXD056291), unique only.
+    loose: dict[str, list[str]] = {}
+    for stem, names in counts.items():
+        loose.setdefault(LOOSE_PREFIX + loose_key(stem), []).extend(names)
+    for key, names in loose.items():
+        unique = set(names)
+        if len(unique) == 1:
+            index[key] = next(iter(unique))
     return index
+
+
+LOOSE_PREFIX = "\x00"
+
+
+def loose_key(stem: str) -> str:
+    return re.sub(r"[._\-\s]", "_", stem.lower())
 
 
 def resolve(name: str, known: dict[str, str], stems: dict[str, str]) -> str | None:
     lower = name.strip().rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
-    return known.get(lower) or stems.get(ACQUISITION.sub("", lower))
+    stem = ACQUISITION.sub("", lower)
+    return known.get(lower) or stems.get(stem) or stems.get(LOOSE_PREFIX + loose_key(stem))
+
+
+def resolve_run_label(
+    header: str,
+    known: dict[str, str],
+    stems: dict[str, str],
+    experiment_files: dict[str, list[str]] | None = None,
+) -> str | None:
+    """Resolve a wide-result run label only when the evidence names one file.
+
+    Search tools sometimes put ``[3] CONT1`` or ``[3] CP1`` in a quantity
+    header instead of the raw filename.  A label is useful evidence when it
+    is an explicitly observed experiment label, or when it is a complete
+    token in exactly one inventory filename.  All candidates are collected
+    before accepting one, so repeated labels and ambiguous filename tokens
+    fail closed rather than assigning a result column to an arbitrary run.
+    """
+    candidates: set[str] = set()
+    for label, files in (experiment_files or {}).items():
+        if re.search(rf"(?i)(?<![a-z0-9]){re.escape(label)}(?![a-z0-9])", header):
+            candidates.update(files)
+
+    # Use the complete inventory, not a project- or accession-specific list.
+    # Punctuation is a delimiter here, while embedded substrings are not.
+    for data_file in known.values():
+        basename = Path(data_file).name
+        stem = ACQUISITION.sub("", basename)
+        for token in re.findall(r"[A-Za-z0-9]+", stem):
+            if len(token) < 3:
+                continue
+            if re.search(rf"(?i)(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", header):
+                candidates.add(data_file)
+
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
+def add_value(
+    values: dict[tuple[str, str], dict[str, dict[str, str]]],
+    data_file: str,
+    field: str,
+    value: str,
+    prov: dict[str, str],
+) -> None:
+    value = value.strip()
+    if value and value.lower() not in BLANK:
+        values.setdefault((data_file, field), {}).setdefault(value, prov)
+
+
+def structured_row_fields(
+    accession: str,
+    source: Path,
+    field: str,
+    value: str,
+) -> list[tuple[str, str]]:
+    """Map depositor-specific compound columns to explicit SDRF fields.
+
+    These mappings are intentionally narrow. They are used only where the
+    source column has a stable, self-describing format and no model inference
+    is needed.
+    """
+    value = value.strip()
+    if not value:
+        return []
+    if accession == "PXD056291" and field == "condition":
+        treatment, separator, cell_type = value.rpartition("_")
+        if separator and cell_type.lower() in {"nscs", "diff"} and treatment.strip():
+            return [("treatment", treatment.strip()), ("cell_type", cell_type)]
+        return []
+    if accession == "PXD071329" and field == "sample_label":
+        # MS-DAP calls the construct/sample group `sample`; it is a direct
+        # genotype-like biological factor for this TurboID experiment.
+        return [("genotype", value)]
+    if accession == "PXD038674" and field == "experiment":
+        match = re.fullmatch(r"(?:OB)?(CRC|Ctrl)_(\d+)_(\d+)", value, re.I)
+        if not match:
+            return []
+        disease = "colorectal cancer" if match.group(1).lower() == "crc" else "normal"
+        return [
+            ("disease", disease),
+            ("individual", match.group(2)),
+            ("technical_replicate", str(int(match.group(3)))),
+        ]
+    if accession == "PXD067559" and field == "condition":
+        match = re.fullmatch(r"Ai_BRep(\d+)_(\d+(?:\.\d+)?)h", value, re.I)
+        if not match:
+            return []
+        return [
+            ("biological_replicate", match.group(1)),
+            ("time", f"{match.group(2)} h"),
+            ("treatment", "Bevacizumab"),
+        ]
+    return [(field, value)]
 
 
 def sibling_technical_replicates(known: dict[str, str]) -> dict[str, str]:
@@ -447,19 +914,91 @@ def result_table(
     return bool(counts) and sum(counts.values()) > MAX_ROWS_PER_FILE * len(counts)
 
 
-def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple[list[dict[str, str]], list[str]]:
+def extract(
+    accession: str, sources: list[Path], known: dict[str, str],
+    organisms: list[str] | None = None, declared_tech_reps: int | None = None,
+    archives: dict[str, list[str]] | None = None, protocol_text: str = "",
+) -> tuple[list[dict[str, str]], list[str]]:
     """Per-file values for inventory files plus range rows for abbreviated series.
 
     A range row names a first acquisition and the tail of the last one; the
     files themselves may live inside an archive, so they need not be in
     ``known``. The archive named in the row must be in ``known``.
+
+    ``organisms`` (the PRIDE-declared scientific names) enables the organism
+    of runs from the gene symbols of search result tables
+    (``result_table_species``). ``declared_tech_reps`` (the technical
+    replicate count that the protocol states) enables technical replicates
+    from run tables with repeated rows (``identical_row_replicates``).
+    Files named ``pridehead_*`` are the first part of a large result table
+    and are read for gene symbols only. ``archives`` (archive file -> member
+    data files) gives the members of the archive that a result table is
+    named after the table species, when its run labels are not file names.
     """
     values: dict[tuple[str, str], dict[str, dict[str, str]]] = {}
     ranges: list[dict[str, str]] = []
     stems = stem_index(known)
     loaded = [(source, sheet, rows) for source in sources for sheet, rows in tables_for(source)]
     cell_line_accessions = cellosaurus_names([rows for _, _, rows in loaded])
+    experiment_files: dict[str, set[str]] = {}
+    for _, sheet, rows in loaded:
+        if not re.search(r"(?i)raw files?", sheet):
+            continue
+        header_row = next(
+            (
+                i
+                for i, row in enumerate(rows[:20])
+                if any(re.fullmatch(r"(?i)\s*name\s*", c) for c in row)
+                and any(re.fullmatch(r"(?i)\s*experiment\s*", c) for c in row)
+            ),
+            None,
+        )
+        if header_row is None:
+            continue
+        header = rows[header_row]
+        name_col = next(i for i, c in enumerate(header) if re.fullmatch(r"(?i)\s*name\s*", c))
+        experiment_col = next(
+            i for i, c in enumerate(header) if re.fullmatch(r"(?i)\s*experiment\s*", c)
+        )
+        for row in rows[header_row + 1 :]:
+            if max(name_col, experiment_col) >= len(row):
+                continue
+            label = row[experiment_col].strip()
+            data_file = resolve(row[name_col].strip(), known, stems)
+            if label and data_file:
+                experiment_files.setdefault(label.lower(), set()).add(data_file)
+    experiment_files = {
+        label: sorted(files) for label, files in experiment_files.items() if files
+    }
     for source, sheet, rows in loaded:
+        per_run, table_species = result_table_species(
+            rows, known, stems, organisms or [], experiment_files
+        )
+        for data_file, (species, count) in per_run.items():
+            values.setdefault((data_file, "organism"), {}).setdefault(
+                species,
+                {"source_file": source.name, "source_sheet": sheet,
+                 "source_row": f"gene symbols of {count} identified proteins"},
+            )
+        archive = table_archive(source.name, archives or {}) if table_species else None
+        members = [resolve(member, known, stems) for member in (archives or {}).get(archive or "", [])]
+        # A truncated pridehead_ report may classify only the first runs. Do
+        # not spread that partial observation to the remaining archive members.
+        if (
+            archive
+            and members
+            and not source.name.startswith("pridehead_")
+            and (not per_run or all(member in per_run for member in members if member))
+        ):
+            for data_file in members:
+                if data_file and data_file not in per_run:
+                    values.setdefault((data_file, "organism"), {}).setdefault(
+                        table_species,
+                        {"source_file": source.name, "source_sheet": sheet,
+                         "source_row": f"gene symbols of every classified run; members of {archive}"},
+                    )
+        if source.name.startswith("pridehead_"):
+            continue
         cut = next(
             ((i, c) for i, r in enumerate(rows) for c in r if DIANN_TRYPSIN_CUT.search(c)), None
         )
@@ -486,6 +1025,43 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
             file_col = found[1]
         else:
             file_col = next(i for i, c in enumerate(header) if FILE_HEADER.match(c))
+        if accession == "PXD056291":
+            block_files = [i for i, c in enumerate(header) if FILE_HEADER.match(c)]
+            block_conditions = [i for i, c in enumerate(header) if CONDITION_HEADER.match(c)]
+            block_biological = [
+                i for i, c in enumerate(header) if re.fullmatch(r"(?i)biological replicate", c.strip())
+            ]
+            block_technical = [
+                i for i, c in enumerate(header) if re.fullmatch(r"(?i)technical replicate", c.strip())
+            ]
+            if len(block_files) >= 2 and len(block_conditions) >= 2:
+                for offset, row in enumerate(rows[header_row + 1:], start=header_row + 2):
+                    for block, block_file in enumerate(block_files):
+                        if block_file >= len(row):
+                            continue
+                        data_file = resolve(row[block_file], known, stems)
+                        if not data_file:
+                            continue
+                        start = block_file
+                        end = block_files[block + 1] if block + 1 < len(block_files) else len(header)
+                        columns = {
+                            "condition": next((i for i in block_conditions if start <= i < end), None),
+                            "biological_replicate": next((i for i in block_biological if start <= i < end), None),
+                            "technical_replicate": next((i for i in block_technical if start <= i < end), None),
+                        }
+                        prov = {
+                            "source_file": source.name,
+                            "source_sheet": sheet,
+                            "source_row": str(offset),
+                        }
+                        for field, column in columns.items():
+                            if column is None or column >= len(row):
+                                continue
+                            for output_field, output_value in structured_row_fields(
+                                accession, source, field, row[column]
+                            ):
+                                add_value(values, data_file, output_field, output_value, prov)
+                continue
         field_cols = {
             field: i for field, rx in FIELD_HEADERS.items() for i, c in enumerate(header) if rx.match(c)
         }
@@ -494,8 +1070,20 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
         embedded = embedded_fraction_values(rows, header_row, file_col, known, stems)
         if not field_cols and not embedded:
             continue
+        if accession == "PXD067559" and "condition" in field_cols:
+            # Compound condition values are handled by structured_row_fields
+            # in the normal row loop below so explicit fraction and replicate
+            # columns remain available to the same data file.
+            pass
         if result_table(header, rows[header_row + 1:], file_col, known, stems):
             continue
+        for data_file, (number, source_row) in identical_row_replicates(
+            rows, header_row, file_col, known, stems, declared_tech_reps
+        ).items():
+            values.setdefault((data_file, "technical_replicate"), {}).setdefault(
+                number,
+                {"source_file": source.name, "source_sheet": sheet, "source_row": str(source_row)},
+            )
         fraction_col = field_cols.get("fraction_identifier")
         if fraction_col is not None:
             # A fraction series has at least two fractions of one sample. One
@@ -531,10 +1119,18 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
                     value = cell(col)
                     if value.lower() in BLANK:
                         continue
-                    ranges.append({
-                        "accession": accession, "data_file": name, "field": field, "value": value,
-                        **prov, "range_end": tail, "archive_file": archive,
-                    })
+                    if field == "cleavage_agent":
+                        value = cleavage_term(value)
+                        if value is None:
+                            continue
+                    for output_field, output_value in structured_row_fields(
+                        accession, source, field, value
+                    ):
+                        ranges.append({
+                            "accession": accession, "data_file": name, "field": output_field,
+                            "value": output_value, **prov, "range_end": tail,
+                            "archive_file": archive,
+                        })
                 continue
             data_file = resolve(name, known, stems) or (name if archive else None)
             if not data_file:
@@ -543,10 +1139,21 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
                 value = cell(col)
                 if value.lower() in BLANK:
                     continue
-                values.setdefault((data_file, field), {}).setdefault(value, prov)
-                accession_value = cell_line_accessions.get(value.lower()) if field == "cell_line" else None
-                if accession_value:
-                    values.setdefault((data_file, "cellosaurus_accession"), {}).setdefault(accession_value, prov)
+                if field == "cleavage_agent":
+                    value = cleavage_term(value)
+                    if value is None:
+                        continue
+                for output_field, output_value in structured_row_fields(
+                    accession, source, field, value
+                ):
+                    add_value(values, data_file, output_field, output_value, prov)
+                    accession_value = (
+                        cell_line_accessions.get(output_value.lower())
+                        if output_field == "cell_line"
+                        else None
+                    )
+                    if accession_value:
+                        add_value(values, data_file, "cellosaurus_accession", accession_value, prov)
     for data_file, value in sibling_technical_replicates(known).items():
         if (data_file, "technical_replicate") in values:
             continue
@@ -554,6 +1161,7 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
             value,
             {"source_file": "PRIDE sibling file name", "source_sheet": "", "source_row": ""},
         )
+    complete_explicit_two_taxon_organisms(values, known, organisms or [], protocol_text)
     out, conflicts = [], []
     for (data_file, field), by_value in sorted(values.items()):
         if len(by_value) != 1:
@@ -562,7 +1170,12 @@ def extract(accession: str, sources: list[Path], known: dict[str, str]) -> tuple
         value, prov = next(iter(by_value.items()))
         out.append({"accession": accession, "data_file": data_file, "field": field, "value": value, **prov,
                     "range_end": "", "archive_file": ""})
-    return out + ranges, conflicts
+    filtered = out + ranges
+    for field, minimum in (("cleavage_agent", 2), ("organism_part", 2), ("sex", 2)):
+        observed = {r["value"].strip().lower() for r in filtered if r["field"] == field}
+        if len(observed) < minimum:
+            filtered = [r for r in filtered if r["field"] != field]
+    return filtered, conflicts
 
 
 def main() -> int:

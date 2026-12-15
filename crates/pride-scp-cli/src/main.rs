@@ -8,10 +8,10 @@ use pride_scp_index::{
 };
 use pride_scp_sdrf::{
     audit_sdrf_sources, discover_sdrf_designs, rerun_sdrf_late_passes, resolve_sdrf_sources,
-    run_scientific_sdrf_agent,
+    run_design_legends, run_scientific_sdrf_agent,
     template_detection::{detect_templates, detection_file_strings, TemplateDetectionInput},
-    SdrfAuditOptions, SdrfDesignDiscoveryOptions, SdrfResolveOptions, SdrfScientificAgentOptions,
-    DEFAULT_OLLAMA_URL as DEFAULT_SDRF_OLLAMA_URL,
+    SdrfAuditOptions, SdrfDesignDiscoveryOptions, SdrfDesignLegendOptions, SdrfResolveOptions,
+    SdrfScientificAgentOptions, DEFAULT_OLLAMA_URL as DEFAULT_SDRF_OLLAMA_URL,
 };
 use std::path::PathBuf;
 use std::time::Instant;
@@ -227,6 +227,38 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Design legend step on its own: ask the model what the depositor's run
+    /// labels (`<PXD>.run_labels.tsv`) mean and write
+    /// `<output>/<PXD>.design_legend.json` plus the gated per-run values.
+    SdrfDesignLegend {
+        #[arg(long = "accession")]
+        accessions: Vec<String>,
+        #[arg(long)]
+        accessions_file: Option<PathBuf>,
+        #[arg(long, default_value = "data/snapshot")]
+        snapshot: PathBuf,
+        #[arg(long)]
+        annotations_dir: PathBuf,
+        #[arg(long)]
+        publication_manifest: Option<PathBuf>,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, default_value = DEFAULT_SDRF_OLLAMA_URL)]
+        ollama_url: String,
+        #[arg(long, default_value = "qwen3.6:27b-t0")]
+        model: String,
+        #[arg(long, default_value_t = 900)]
+        timeout: u64,
+        /// Write the prompts only.
+        #[arg(long)]
+        dry_run: bool,
+        /// Re-apply the gates to the legends already in --output (no model call).
+        #[arg(long, conflicts_with = "dry_run")]
+        resolve_only: bool,
+        /// Ontology label TSV from tools/export_ontology_labels.py.
+        #[arg(long)]
+        ontology_labels: Option<PathBuf>,
+    },
     /// Run a persistent scientific-agent harness that reconstructs study design before SDRF rows are compiled.
     SdrfAgent {
         #[arg(long = "accession")]
@@ -298,6 +330,37 @@ enum Command {
         /// comma-separated list (for example `ms-proteomics,human`) is used as given.
         #[arg(long, default_value = "single-cell")]
         templates: String,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Validate a corpus with two independent parse_sdrf installations and
+    /// write a hash manifest, validation reports, audit copy, and optional archive.
+    SdrfReleaseGate {
+        /// Directory containing generated `*.sdrf.tsv` files. Subdirectories are searched.
+        #[arg(long)]
+        sdrf_dir: PathBuf,
+        #[arg(long = "accession")]
+        accessions: Vec<String>,
+        #[arg(long)]
+        accessions_file: Option<PathBuf>,
+        /// Current/primary parse_sdrf installation.
+        #[arg(long)]
+        validator_main: PathBuf,
+        /// Compatibility parse_sdrf installation, for example 0.1.6.
+        #[arg(long)]
+        validator_016: PathBuf,
+        #[arg(long, default_value = "ms-proteomics")]
+        template: String,
+        /// Destination package directory.
+        #[arg(long)]
+        output: PathBuf,
+        /// Optional scientific-agent audit TSV to copy into the package.
+        #[arg(long)]
+        semantic_audit: Option<PathBuf>,
+        /// Optional tar.gz path outside the package directory.
+        #[arg(long)]
+        archive: Option<PathBuf>,
+        /// Replace an existing non-empty package directory.
         #[arg(long)]
         force: bool,
     },
@@ -567,6 +630,50 @@ async fn main() -> Result<()> {
             .await?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
+        Command::SdrfDesignLegend {
+            mut accessions,
+            accessions_file,
+            snapshot,
+            annotations_dir,
+            publication_manifest,
+            output,
+            ollama_url,
+            model,
+            timeout,
+            dry_run,
+            resolve_only,
+            ontology_labels,
+        } => {
+            if let Some(path) = accessions_file {
+                accessions.extend(
+                    std::fs::read_to_string(path)?
+                        .lines()
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty() && !l.starts_with('#')),
+                );
+            }
+            let summary = run_design_legends(&SdrfDesignLegendOptions {
+                snapshot_dir: snapshot,
+                annotations_dir,
+                publication_manifest,
+                accessions,
+                output_dir: output,
+                ollama_url,
+                model,
+                timeout_seconds: timeout,
+                dry_run,
+                resolve_only,
+                ontology_labels,
+            })
+            .await?;
+            println!("{}", serde_json::to_string(&summary)?);
+            if !summary.failed.is_empty() {
+                anyhow::bail!(
+                    "design legend failed for {} accession(s)",
+                    summary.failed.len()
+                );
+            }
+        }
         Command::SdrfAgent {
             accessions,
             accessions_file,
@@ -598,13 +705,14 @@ async fn main() -> Result<()> {
             force,
         } => {
             log::info!(
-                "command=sdrf-agent snapshot={} output={} model={} turns={} actions={} validators={}",
+                "command=sdrf-agent snapshot={} output={} model={} turns={} actions={} validators={} templates={}",
                 snapshot.display(),
                 output.display(),
                 model,
                 max_agent_turns,
                 max_tool_actions,
-                max_validator_cycles
+                max_validator_cycles,
+                templates
             );
             let summary = run_scientific_sdrf_agent(SdrfScientificAgentOptions {
                 snapshot_dir: snapshot,
@@ -640,6 +748,39 @@ async fn main() -> Result<()> {
                 progress,
             })
             .await?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        Command::SdrfReleaseGate {
+            sdrf_dir,
+            accessions,
+            accessions_file,
+            validator_main,
+            validator_016,
+            template,
+            output,
+            semantic_audit,
+            archive,
+            force,
+        } => {
+            log::info!(
+                "command=sdrf-release-gate sdrf_dir={} output={} template={}",
+                sdrf_dir.display(),
+                output.display(),
+                template
+            );
+            let summary =
+                pride_scp_sdrf::run_sdrf_release_gate(&pride_scp_sdrf::SdrfReleaseGateOptions {
+                    sdrf_dir,
+                    accessions,
+                    accessions_file,
+                    validator_main,
+                    validator_016,
+                    template,
+                    output_dir: output,
+                    semantic_audit,
+                    archive,
+                    force,
+                })?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
     }

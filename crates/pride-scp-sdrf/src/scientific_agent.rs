@@ -992,6 +992,8 @@ struct ScientificTask {
     #[serde(default)]
     search_blocked: bool,
     #[serde(default)]
+    search_followup_available: bool,
+    #[serde(default)]
     evidence_actions_since_edit: usize,
     #[serde(default)]
     material_edits: usize,
@@ -1267,6 +1269,12 @@ fn scientific_agent_schema(
         "EXPAND_EVIDENCE_CONTEXT",
         "LOOKUP_KG_TERM",
         "COMPARE_CONFLICTING_EVIDENCE",
+        "MATERIALIZE_DEPOSITOR_SOURCES",
+        "MATERIALIZE_SEARCH_SOURCES",
+        "SEARCH_SEARCH_PARAMETERS",
+        "SEARCH_SAMPLE_INFORMATION",
+        "SEARCH_RAW_HEADERS",
+        "SEARCH_ARCHIVE_LISTINGS",
     ];
     if allow_prideqc {
         search_action_names.push("RUN_PRIDEQC_TMT_REPORTER_EVIDENCE");
@@ -1590,6 +1598,7 @@ fn build_scientific_tasks(
             evidence_reads: Vec::new(),
             decision_required: false,
             search_blocked: false,
+            search_followup_available: false,
             evidence_actions_since_edit: 0,
             material_edits: 0,
             consecutive_no_progress_edits: 0,
@@ -1640,6 +1649,7 @@ fn build_scientific_tasks(
                     evidence_reads: Vec::new(),
                     decision_required: false,
                     search_blocked: false,
+                    search_followup_available: false,
                     evidence_actions_since_edit: 0,
                     material_edits: 0,
                     consecutive_no_progress_edits: 0,
@@ -1763,6 +1773,7 @@ fn load_readiness_tasks(
             evidence_reads: Vec::new(),
             decision_required: false,
             search_blocked: false,
+            search_followup_available: false,
             evidence_actions_since_edit: 0,
             material_edits: 0,
             consecutive_no_progress_edits: 0,
@@ -1857,6 +1868,7 @@ fn automatic_readiness_tasks(
                 evidence_reads: Vec::new(),
                 decision_required: false,
                 search_blocked: false,
+                search_followup_available: false,
                 evidence_actions_since_edit: 0,
                 material_edits: 0,
                 consecutive_no_progress_edits: 0,
@@ -2252,7 +2264,7 @@ CURRENT COMMAND POLICY: {read_policy}\n\
 - RELEASE VALIDATION RULE: every candidate is checked by both the internal Rust validator and the configured external parse_sdrf template and OLS validators. Treat external error messages in the validation history as authoritative release blockers. A locally valid candidate is not complete while any external validator run fails.\n\
 - task_id must exactly equal the ACTIVE TASK id. Rust derives task status and chooses when compilation/validation is useful. You do NOT request compile/finish or mark validator-backed tasks resolved.\n\
 - read_evidence: use when an existing promising E#### excerpt is insufficient. Rust reads a larger bounded window from only registered trusted sources and returns it on the next turn.\n\
-  - search_evidence: use only when focused candidates plus already-read context do not answer the task. It searches registered/trusted publication, supplement, structured-design, repository metadata, exact-RAW-name, KG, or conflict-evidence sources only; it is NOT arbitrary web browsing.\n\
+  - search_evidence: use only when focused candidates plus already-read context do not answer the task. It searches registered/trusted publication, supplement, structured-design, repository metadata, exact-RAW-name, KG, or conflict-evidence sources only; registered annotation .txt/.tsv/.csv files are valid structured-design sources. Prefer focused actions when the task needs a specific source family: SEARCH_SEARCH_PARAMETERS for parameters.txt, FASTA/database, pepXML, and evidence tables; SEARCH_SAMPLE_INFORMATION for sample or experiment tables; SEARCH_RAW_HEADERS for RAW/mzML instrument or run-header evidence; SEARCH_ARCHIVE_LISTINGS for archive member inventories. For organism or search-method gaps, query deposited `parameters.txt`, FASTA/database names, pepXML, evidence tables, and sample-information files explicitly by basename or phrase. Rust may expose `typed_search_parameter_claim`, `typed_sample_group_claim`, and `typed_sample_label_claim` entries with exact source provenance. Treat these as source facts to combine with protocol context, never as permission to guess an SDRF value without an exact row/file match. If a search returns no_match, treat that as an evidence-acquisition gap: use a different query/document_hint or request MATERIALIZE_DEPOSITOR_SOURCES for depositor/sample tables or MATERIALIZE_SEARCH_SOURCES for MaxQuant/search-engine files. Those actions run only the bounded repository tools on the current accession, refresh trusted source paths, and return results for a new query. It is NOT arbitrary web browsing.\n\
   {prideqc_contract}\n\
   - {edit_contract}\n\
 - {escalation_contract}\n\n\
@@ -6945,6 +6957,7 @@ fn execute_scientific_agent_actions(
     actions: &[AgentEvidenceAction],
     turn: usize,
     attempted: &mut BTreeSet<String>,
+    annotations_dir: Option<&Path>,
 ) -> Vec<EvidenceActionResult> {
     let mut out = Vec::new();
     for action in actions {
@@ -6976,6 +6989,7 @@ fn execute_scientific_agent_actions(
             &[request],
             turn,
             attempted,
+            annotations_dir,
         ));
     }
     out
@@ -7072,7 +7086,7 @@ fn active_task_command_permissions(state: &ScientificWorkspaceState) -> (bool, b
         && task.evidence_actions_since_edit >= SCIENTIFIC_AGENT_STUDY_STRUCTURE_EVIDENCE_CHECKPOINT;
     (
         !task.decision_required,
-        !task.search_blocked && !structure_checkpoint,
+        !task.search_blocked && !structure_checkpoint || task.search_followup_available,
     )
 }
 
@@ -8912,6 +8926,18 @@ fn adjudicate_workspace_claim(
     {
         return adjudicate_semantic_fidelity_factor_acquisition_claim(evidence, claim);
     }
+    if claim.concept_type == "organism" && lists_multiple_taxa(&claim.value) {
+        // An organism value that names one sample-source taxon and marks the
+        // others as database, contaminant, reference or host is adjudicated
+        // as that one taxon, not rejected as prose.
+        if let Some(taxon) = sample_source_taxon(&claim.value) {
+            let narrowed = ScientificClaim {
+                value: taxon,
+                ..claim.clone()
+            };
+            return adjudicate_claim(evidence, &narrowed);
+        }
+    }
     adjudicate_claim(evidence, claim)
 }
 
@@ -8931,12 +8957,96 @@ fn adjudication_record(
     }
 }
 
+/// An organism claim scoped to the only branch of the workspace, where that
+/// branch links no RAW files, describes every row: there is no other branch
+/// and no file subset it could be limited to. Without this the claim masks
+/// the project value and is applied to no row. A project organism claim, or
+/// a branch with linked files, keeps the normal path.
+fn sole_branch_organism_as_project(
+    evidence: &DatasetEvidence,
+    state: &ScientificWorkspaceState,
+) -> Option<ScientificWorkspaceState> {
+    let [branch] = state.branches.as_slice() else {
+        return None;
+    };
+    // A branch-only organism claim cannot be promoted to a project taxon when
+    // repository rows exist without an explicit row-scoped applicability link.
+    if !evidence.raw_files.is_empty() {
+        return None;
+    }
+    let organism = |claim: &ScientificClaim| claim.concept_type == "organism";
+    if !branch.linked_raw_files.is_empty()
+        || !branch.row_selectors.is_empty()
+        || state
+            .claims
+            .iter()
+            .any(|claim| organism(claim) && claim.scope == "project")
+    {
+        return None;
+    }
+    let mut lifted = state.clone();
+    let mut changed = false;
+    for claim in &mut lifted.claims {
+        if organism(claim) && claim.scope == "branch" && claim.branch_id == branch.id {
+            if !matches!(
+                adjudicate_workspace_claim(evidence, state, claim),
+                ClaimAdjudication::Canonical { .. } | ClaimAdjudication::SupportedConcept { .. }
+            ) {
+                return None;
+            }
+            claim.scope = "project".into();
+            claim.branch_id = "project".into();
+            changed = true;
+        }
+    }
+    changed.then_some(lifted)
+}
+
+/// The sample-source taxon of an organism value that names several taxa but
+/// marks all except one as a search database, contaminant set, reference,
+/// host or metadata-only listing, for example "Toxoplasma gondii (biological
+/// sample); Homo sapiens used only as contaminant database". `None` unless
+/// exactly one named taxon is left.
+fn sample_source_taxon(value: &str) -> Option<String> {
+    static BINOMIAL: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let binomial = BINOMIAL
+        .get_or_init(|| Regex::new(r"\b([A-Z][a-z]+ [a-z]{3,})\b").expect("static binomial regex"));
+    let non_source = Regex::new(
+        r"(?i)databas|contaminant|\bsearch|\bfasta\b|reference\s+(?:genome|database|proteome|search)|listed in (?:the )?metadata|spike|\bstandard\b|\bhost\b(?:\s+(?:used|included|listed)\s+(?:only\s+)?as\s+(?:a\s+)?(?:contaminant|database|reference|search|metadata|non[- ]?sample))",
+    )
+    .expect("static non-source regex");
+    let mut sources = Vec::new();
+    let mut named = 0usize;
+    for part in value
+        .replace(" and ", ";")
+        .replace(" + ", ";")
+        .replace(',', ";")
+        .split(';')
+    {
+        let Some(taxon) = binomial.captures(part).map(|c| c[1].to_string()) else {
+            continue;
+        };
+        named += 1;
+        if !non_source.is_match(part) && !sources.contains(&taxon) {
+            sources.push(taxon);
+        }
+    }
+    (named > 1 && sources.len() == 1).then(|| sources.remove(0))
+}
+
 /// True when an organism value names more than one taxon ("A, B", "A and B", "A; B").
 fn lists_multiple_taxa(value: &str) -> bool {
     let normalized = value
         .replace(" and ", ",")
         .replace(';', ",")
         .replace(" + ", ",");
+    if normalized
+        .split(',')
+        .any(|part| part.to_ascii_lowercase().contains("candidatus "))
+        && normalized.matches(',').count() >= 1
+    {
+        return true;
+    }
     normalized
         .split(',')
         .filter(|part| {
@@ -9309,6 +9419,11 @@ fn apply_scientific_overlay(
         }
         let Some((value, refs)) = canonical_workspace_claim_value(evidence, state, claim) else {
             continue;
+        };
+        let value = if field == "organism" && lists_multiple_taxa(&value) {
+            sample_source_taxon(&value).unwrap_or(value)
+        } else {
+            value
         };
         if field == "organism" && lists_multiple_taxa(&value) {
             // A project-wide claim naming several species (e.g. a mixed-proteome
@@ -10949,7 +11064,13 @@ fn compile_workspace_with_trusted_partial_sdrf(
     apply_dynamic_semantic_bootstrap(&mut proposal, evidence, &mut issues);
     harden_factor_isolation_project_baseline(&mut proposal, state, &mut issues);
     harden_factor_acquisition_project_baseline(&mut proposal, state, &mut issues);
-    apply_scientific_overlay(&mut proposal, evidence, state, &mut issues);
+    let overlay_state = sole_branch_organism_as_project(evidence, state);
+    apply_scientific_overlay(
+        &mut proposal,
+        evidence,
+        overlay_state.as_ref().unwrap_or(state),
+        &mut issues,
+    );
     issues.extend(apply_publication_compatibility_normalization(&mut proposal));
     if let Some(issue) = sanitize_nonindividual_semantic_proposal(&mut proposal) {
         deterministic_repairs.push(issue.code.clone());
@@ -11111,7 +11232,9 @@ fn compile_workspace_with_trusted_partial_sdrf(
     }
 
     issues.extend(crate::apply_depositor_row_values(
-        &headers, &mut rows, evidence,
+        &mut headers,
+        &mut rows,
+        evidence,
     ));
 
     issues.extend(apply_branch_row_selector_isolation_projection(
@@ -11155,7 +11278,7 @@ fn compile_workspace_with_trusted_partial_sdrf(
     ));
 
     let biological_replicate_issues =
-        crate::apply_evidence_backed_biological_replicate(&headers, &mut rows, evidence);
+        crate::apply_evidence_backed_biological_replicate(&mut headers, &mut rows, evidence);
     deterministic_repairs.extend(
         biological_replicate_issues
             .iter()
@@ -11198,6 +11321,19 @@ fn compile_workspace_with_trusted_partial_sdrf(
         adjudications,
         fingerprint,
     })
+}
+
+/// External validator issues of the last externally validated draft.
+fn carried_external_issues(compiled: Option<&CompiledWorkspace>) -> Vec<ValidationIssue> {
+    compiled
+        .map(|c| {
+            c.issues
+                .iter()
+                .filter(|issue| issue.code.starts_with("external_validator"))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn external_validator_field(message: &str) -> Option<&'static str> {
@@ -11247,6 +11383,92 @@ fn external_validator_issue(message: &str, row: usize) -> ValidationIssue {
             .unwrap_or_else(|| "external_validator".into()),
         message: message.trim().to_string(),
     }
+}
+
+fn external_validator_unresolved_value(message: &str) -> Option<&'static str> {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("'not available'") {
+        Some("not available")
+    } else if lower.contains("'not applicable'") {
+        Some("not applicable")
+    } else {
+        None
+    }
+}
+
+fn expand_external_validator_issue(
+    candidate: &Path,
+    issue: &ValidationIssue,
+) -> Vec<ValidationIssue> {
+    if issue.row != 0 || external_validator_unresolved_value(&issue.message).is_none() {
+        return vec![issue.clone()];
+    }
+    let Some(field) = external_validator_field(&issue.message) else {
+        return vec![issue.clone()];
+    };
+    let mut reader = match ReaderBuilder::new()
+        .delimiter(b'\t')
+        .has_headers(true)
+        .flexible(true)
+        .from_path(candidate)
+    {
+        Ok(reader) => reader,
+        Err(_) => return vec![issue.clone()],
+    };
+    let headers = match reader.headers() {
+        Ok(headers) => headers.iter().map(str::trim).collect::<Vec<_>>(),
+        Err(_) => return vec![issue.clone()],
+    };
+    let target_header = field_existing_header(field).unwrap_or(field);
+    let Some(target_col) = headers.iter().position(|header| *header == target_header) else {
+        return vec![issue.clone()];
+    };
+    let data_file_col = headers
+        .iter()
+        .position(|header| *header == "comment[data file]");
+    let unresolved = external_validator_unresolved_value(&issue.message).unwrap();
+    let mut expanded = Vec::new();
+    for (index, record) in reader.records().enumerate() {
+        let Ok(record) = record else {
+            continue;
+        };
+        let fields = record.iter().map(str::trim).collect::<Vec<_>>();
+        let Some(value) = fields.get(target_col) else {
+            continue;
+        };
+        if !value.eq_ignore_ascii_case(unresolved) {
+            continue;
+        }
+        let row = index + 1;
+        let data_file = data_file_col
+            .and_then(|column| fields.get(column).copied())
+            .unwrap_or("<unknown data file>");
+        let mut enriched = issue.clone();
+        enriched.row = row;
+        enriched.message = format!(
+            "{}; row={} data_file={} current_value={}",
+            issue.message.trim(),
+            row,
+            data_file,
+            value
+        );
+        expanded.push(enriched);
+    }
+    if expanded.is_empty() {
+        vec![issue.clone()]
+    } else {
+        expanded
+    }
+}
+
+fn deduplicate_validation_issues(issues: &mut Vec<ValidationIssue>) {
+    let mut seen = BTreeSet::new();
+    issues.retain(|issue| {
+        seen.insert(format!(
+            "{}\t{}\t{}\t{}",
+            issue.level, issue.code, issue.row, issue.message
+        ))
+    });
 }
 
 fn external_validator_messages(run: &ExternalValidatorRun) -> Vec<String> {
@@ -11360,18 +11582,17 @@ async fn run_external_validation(
         }
         let messages = external_validator_messages(&run);
         let had_messages = !messages.is_empty();
-        let row = messages
-            .iter()
-            .find_map(|message| {
-                Regex::new(r"\brows?\s*:\s*(\d+)")
-                    .ok()
-                    .and_then(|regex| regex.captures(message))
-                    .and_then(|captures| captures.get(1))
-                    .and_then(|match_| match_.as_str().parse::<usize>().ok())
-            })
-            .unwrap_or(0);
         for message in messages {
-            report.issues.push(external_validator_issue(&message, row));
+            let row = Regex::new(r"\brows?\s*:\s*(\d+)")
+                .ok()
+                .and_then(|regex| regex.captures(&message))
+                .and_then(|captures| captures.get(1))
+                .and_then(|match_| match_.as_str().parse::<usize>().ok())
+                .unwrap_or(0);
+            let issue = external_validator_issue(&message, row);
+            report
+                .issues
+                .extend(expand_external_validator_issue(candidate, &issue));
         }
         if !run.error.is_empty() {
             report.issues.push(ValidationIssue {
@@ -11400,6 +11621,8 @@ async fn run_external_validation(
         }
         report.runs.push(run);
     }
+
+    deduplicate_validation_issues(&mut report.issues);
 
     report.passed = report
         .runs
@@ -11598,6 +11821,22 @@ fn push_harness_feedback(
     pending_feedback.push(message);
 }
 
+/// Feedback for supported claims that the compiler did not write to rows.
+/// The adjudication alone reports such a claim as supported, so without this
+/// message the agent repeats the same edit.
+fn withheld_claim_feedback(issues: &[ValidationIssue]) -> Vec<String> {
+    issues
+        .iter()
+        .filter(|issue| issue.code == "scientific_agent_multi_taxon_project_organism_withheld")
+        .map(|issue| {
+            format!(
+                "CLAIM WITHHELD: {}. Each row takes one NCBI taxon. Give each species to the branch or rows whose samples come from it, or, when one species is the sample source and another is only the search database, reference genome or host, record only the sample-source species. Do not repeat the combined value.",
+                issue.message
+            )
+        })
+        .collect()
+}
+
 fn record_adjudication_snapshot(
     trace: &mut ScientificAgentTrace,
     evidence: &DatasetEvidence,
@@ -11761,6 +12000,12 @@ fn search_actions_for_command(
         "EXPAND_EVIDENCE_CONTEXT",
         "LOOKUP_KG_TERM",
         "COMPARE_CONFLICTING_EVIDENCE",
+        "MATERIALIZE_DEPOSITOR_SOURCES",
+        "MATERIALIZE_SEARCH_SOURCES",
+        "SEARCH_SEARCH_PARAMETERS",
+        "SEARCH_SAMPLE_INFORMATION",
+        "SEARCH_RAW_HEADERS",
+        "SEARCH_ARCHIVE_LISTINGS",
     ]
     .into_iter()
     .collect::<BTreeSet<_>>();
@@ -11829,6 +12074,29 @@ async fn run_one_scientific_agent(
     accession: &str,
 ) -> Result<ScientificAgentResultRow> {
     let (mut evidence, explicit_mappings) = load_agent_inputs(opts, accession)?;
+    // Design legend: what the depositor's run labels mean (one model call;
+    // stored in the evidence so replays apply it without the model). Opt-in
+    // (`PRIDE_SCP_DESIGN_LEGEND=1`) until it is measured on curated SDRFs.
+    if evidence.template_context.uses_template_columns()
+        && evidence.template_context.design_legend.is_none()
+        && std::env::var("PRIDE_SCP_DESIGN_LEGEND").is_ok_and(|v| v == "1")
+    {
+        let runs: Vec<String> = evidence
+            .raw_files
+            .iter()
+            .map(|f| f.file_name.clone())
+            .collect();
+        evidence.template_context.design_legend = crate::design_legend::call_design_legend(
+            &opts.ollama_url,
+            &opts.model,
+            opts.timeout_seconds,
+            accession,
+            &evidence.template_context,
+            &evidence.evidence,
+            &runs,
+        )
+        .await;
+    }
     let trusted_partial_sdrf =
         trusted_partial_sdrf_candidate(opts.resolved_sdrf_dir.as_deref(), accession, &evidence);
     let (workspace_dir, draft_path, review_path, audit_path, evidence_path) =
@@ -12093,6 +12361,7 @@ async fn run_one_scientific_agent(
                         &[read_action],
                         turn,
                         &mut attempted,
+                        Some(&opts.annotations_dir),
                     );
                     let executed_actions = evidence_action_count(&round_results);
                     trace.tool_actions_completed += executed_actions;
@@ -12200,17 +12469,26 @@ async fn run_one_scientific_agent(
                         trace.states.push(state.clone());
                         continue;
                     }
+                    if let Some(task) = state.tasks.iter_mut().find(|task| task.id == *task_id) {
+                        task.search_followup_available = false;
+                    }
+                    let evidence_count_before = evidence.evidence.len();
                     let round_results = execute_scientific_agent_actions(
                         &mut evidence,
                         &executable,
                         turn,
                         &mut attempted,
+                        Some(&opts.annotations_dir),
                     );
                     let executed_actions = evidence_action_count(&round_results);
                     let produced_new_evidence = round_results.iter().any(|result| {
                         result.outcome == "matched" && !result.matched_evidence_refs.is_empty()
                     });
+                    let materialized_sources = evidence.evidence.len() > evidence_count_before;
                     trace.tool_actions_completed += executed_actions;
+                    if let Some(task) = state.tasks.iter_mut().find(|task| task.id == *task_id) {
+                        task.search_followup_available = materialized_sources;
+                    }
                     set_task_decision_required(&mut state, task_id, !produced_new_evidence);
                     set_task_search_blocked(&mut state, task_id, !produced_new_evidence);
                     if executed_actions > 0
@@ -12602,17 +12880,34 @@ async fn run_one_scientific_agent(
                         workspace_dir.join("adjudication_history.json"),
                         serde_json::to_string_pretty(&trace.adjudication_history)?,
                     )?;
+                    for message in withheld_claim_feedback(&compiled_now.issues) {
+                        push_harness_feedback(
+                            &mut trace.harness_feedback,
+                            &mut pending_harness_feedback,
+                            format!("turn {turn} {message}"),
+                        );
+                    }
                     finalize_readiness_task_after_edit(
                         &mut state,
                         &edit.task_id,
                         &compiled_now.adjudications,
                     );
-                    refresh_scientific_tasks(&evidence, &mut state, &compiled_now.issues);
+                    // The compile above ran only local checks. External validator
+                    // errors from the last validated draft stay authoritative until
+                    // the next external validation, so validator tasks are not
+                    // closed as resolved by a check that cannot see them.
+                    let mut refresh_issues = compiled_now.issues.clone();
+                    refresh_issues.extend(carried_external_issues(compiled.as_ref()));
+                    refresh_scientific_tasks(&evidence, &mut state, &refresh_issues);
 
                     if let (Some(field), Some(previous)) =
                         (edited_field.as_ref(), previous_field_outcome.as_ref())
                     {
-                        let current = field_task_outcome_fingerprint(&compiled_now, field);
+                        let mut fingerprint_compiled = compiled_now.clone();
+                        fingerprint_compiled
+                            .issues
+                            .extend(carried_external_issues(compiled.as_ref()));
+                        let current = field_task_outcome_fingerprint(&fingerprint_compiled, field);
                         let no_progress = record_field_edit_outcome(
                             &mut state,
                             &edit.task_id,
@@ -12784,6 +13079,7 @@ async fn run_one_scientific_agent(
     )
     .await;
     replace_external_validation_issues(&mut compiled, &final_external);
+    refresh_scientific_tasks(&evidence, &mut state, &compiled.issues);
     trace.final_external_validation = Some(final_external.clone());
     fs::write(
         workspace_dir.join("external_validation.final.json"),
@@ -13072,6 +13368,101 @@ mod tests {
         assert!(!lists_multiple_taxa("Homo sapiens"));
         assert!(!lists_multiple_taxa("Escherichia coli K-12, strain MG1655"));
         assert!(!lists_multiple_taxa("not available"));
+        let issue = |code: &str| {
+            ValidationIssue {
+            level: "warning".into(),
+            code: code.into(),
+            row: 0,
+            column: "characteristics[organism]".into(),
+            message: "project organism claim 'Populus cathayana and Populus trichocarpa' lists several taxa".into(),
+        }
+        };
+        let feedback = withheld_claim_feedback(&[
+            issue("scientific_agent_multi_taxon_project_organism_withheld"),
+            issue("local_warning"),
+        ]);
+        assert_eq!(feedback.len(), 1);
+        assert!(
+            feedback[0].starts_with("CLAIM WITHHELD: project organism claim 'Populus cathayana")
+        );
+    }
+
+    #[test]
+    fn annotated_multi_taxon_value_resolves_to_sample_source() {
+        assert_eq!(
+            sample_source_taxon(
+                "Toxoplasma gondii (biological sample); Homo sapiens used only as contaminant database"
+            )
+            .as_deref(),
+            Some("Toxoplasma gondii")
+        );
+        assert_eq!(
+            sample_source_taxon("Mus musculus and Bos taurus (BSA spike-in standard)").as_deref(),
+            Some("Mus musculus")
+        );
+        for value in [
+            "Populus trichocarpa (database search organism) and Populus cathayana (listed in metadata)",
+            "Homo sapiens and Mus musculus",
+            "Homo sapiens",
+        ] {
+            assert_eq!(sample_source_taxon(value), None, "{value}");
+        }
+        assert_eq!(
+            sample_source_taxon(
+                "Homo sapiens reference biological sample and Mus musculus search database"
+            )
+            .as_deref(),
+            Some("Homo sapiens")
+        );
+        assert_eq!(
+            sample_source_taxon(
+                "Homo sapiens host used only as a contaminant database and Mus musculus"
+            )
+            .as_deref(),
+            Some("Mus musculus")
+        );
+    }
+
+    #[test]
+    fn sole_unlinked_branch_organism_claim_applies_project_wide() {
+        let mut state = ScientificWorkspaceState::default();
+        state.branches.push(AgentBranch {
+            id: "leaf".into(),
+            ..Default::default()
+        });
+        state
+            .claims
+            .push(claim("organism", "Populus trichocarpa", "branch", "leaf"));
+        state
+            .claims
+            .push(claim("cleavage_agent", "trypsin", "branch", "leaf"));
+        let evidence = evidence_with(
+            vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "test".into(),
+                source_label: "test organism".into(),
+                text: "Populus trichocarpa".into(),
+            }],
+            Vec::new(),
+        );
+        let lifted = sole_branch_organism_as_project(&evidence, &state).expect("lifted");
+        assert_eq!(lifted.claims[0].scope, "project");
+        assert_eq!(lifted.claims[1].scope, "branch");
+        let mut linked = state.clone();
+        linked.branches[0].linked_raw_files = vec!["a.raw".into()];
+        assert!(sole_branch_organism_as_project(&evidence, &linked).is_none());
+        let mut two = state.clone();
+        two.branches.push(AgentBranch {
+            id: "root".into(),
+            ..Default::default()
+        });
+        assert!(sole_branch_organism_as_project(&evidence, &two).is_none());
+        let mut selected = state;
+        selected.branches[0].row_selectors.push(AgentRowSelector {
+            field: "characteristics[organism]".into(),
+            value: "Populus trichocarpa".into(),
+        });
+        assert!(sole_branch_organism_as_project(&evidence, &selected).is_none());
     }
 
     #[test]
@@ -19757,6 +20148,58 @@ mod tests {
     }
 
     #[test]
+    fn local_only_compile_keeps_external_validator_tasks_open() {
+        let evidence = evidence_with(Vec::new(), vec!["runA.raw"]);
+        let external = ValidationIssue {
+            level: "error".into(),
+            code: "external_validator_technical_replicate".into(),
+            row: 1,
+            column: "comment[technical replicate]".into(),
+            message: "ERROR: technical replicate requires an actual value".into(),
+        };
+        let mut state = ScientificWorkspaceState::default();
+        refresh_scientific_tasks(&evidence, &mut state, &[external.clone()]);
+        let validated = CompiledWorkspace {
+            proposal: SdrfProposal::default(),
+            headers: Vec::new(),
+            rows: Vec::new(),
+            generation_mode: String::new(),
+            issues: vec![external],
+            deterministic_repairs: Vec::new(),
+            adjudications: Vec::new(),
+            fingerprint: String::new(),
+        };
+
+        // A later local-only compile cannot see external errors; carrying the
+        // last external issues keeps the task open and active.
+        refresh_scientific_tasks(
+            &evidence,
+            &mut state,
+            &carried_external_issues(Some(&validated)),
+        );
+        let task = state
+            .tasks
+            .iter()
+            .find(|task| task.id == "task:technical_replicate")
+            .unwrap();
+        assert_ne!(task.status, "resolved");
+        assert_eq!(state.active_task_id, "task:technical_replicate");
+
+        // Without the carried issues the same refresh closes it, which is the
+        // false resolution this guards against.
+        refresh_scientific_tasks(&evidence, &mut state, &[]);
+        assert_eq!(
+            state
+                .tasks
+                .iter()
+                .find(|task| task.id == "task:technical_replicate")
+                .unwrap()
+                .status,
+            "resolved"
+        );
+    }
+
+    #[test]
     fn uncertain_relation_keeps_structure_task_as_first_turn_gate() {
         let mut evidence = evidence_with(Vec::new(), vec!["runA.raw"]);
         evidence.study_design.relation_mode_hint = "uncertain".into();
@@ -20130,6 +20573,18 @@ mod tests {
             }
             _ => evidence,
         };
+        let mut evidence = evidence;
+        if let Ok(dir) = std::env::var("REPLAY_LEGEND_DIR") {
+            // An explicit override must apply: a missing or malformed legend
+            // fails the replay instead of silently keeping the saved one.
+            let path = Path::new(&dir).join(format!("{}.design_legend.json", evidence.accession));
+            let text = fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("REPLAY_LEGEND_DIR {}: {err}", path.display()));
+            evidence.template_context.design_legend = Some(
+                serde_json::from_str(&text)
+                    .unwrap_or_else(|err| panic!("REPLAY_LEGEND_DIR {}: {err}", path.display())),
+            );
+        }
         let state: ScientificWorkspaceState =
             serde_json::from_str(&fs::read_to_string(st).unwrap()).unwrap();
         let mappings = match std::env::var("REPLAY_MAPPINGS") {
@@ -20179,5 +20634,44 @@ mod tests {
             compiled.rows.len(),
             errors
         );
+    }
+
+    #[test]
+    fn focused_search_actions_are_executable_and_followup_permission_is_bounded() {
+        let evidence = evidence_with(Vec::new(), Vec::new());
+        let actions = [
+            "SEARCH_SEARCH_PARAMETERS",
+            "SEARCH_SAMPLE_INFORMATION",
+            "SEARCH_RAW_HEADERS",
+            "SEARCH_ARCHIVE_LISTINGS",
+        ]
+        .into_iter()
+        .map(|action| AgentEvidenceAction {
+            action: action.into(),
+            reason: "focused evidence search".into(),
+            target_concepts: Vec::new(),
+            queries: vec![EvidenceQuery {
+                match_kind: "phrase".into(),
+                value: "focused query".into(),
+                terms: Vec::new(),
+                document_hint: String::new(),
+            }],
+            evidence_refs: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+        assert_eq!(search_actions_for_command(&evidence, &actions).len(), 4);
+
+        let mut state = ScientificWorkspaceState::default();
+        state.tasks.push(ScientificTask {
+            id: "task:test".into(),
+            decision_required: true,
+            search_blocked: true,
+            search_followup_available: true,
+            ..Default::default()
+        });
+        state.active_task_id = "task:test".into();
+        assert_eq!(active_task_command_permissions(&state), (false, true));
+        state.tasks[0].search_followup_available = false;
+        assert_eq!(active_task_command_permissions(&state), (false, false));
     }
 }

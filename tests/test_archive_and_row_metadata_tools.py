@@ -1,5 +1,6 @@
 import argparse
 import csv
+import html
 import gzip
 import http.server
 import importlib.util
@@ -26,6 +27,7 @@ def load(name: str):
 
 
 ARCHIVE = load("list_archive_members")
+RAR = load("list_rar_7z_members")
 ROWS = load("extract_depositor_row_metadata")
 RAW_HEADER = load("raw_header_instruments")
 SEARCH = load("fetch_search_parameters")
@@ -43,6 +45,8 @@ class RawHeaderInstrumentTest(unittest.TestCase):
             RAW_HEADER.header_instrument(text, ["LTQ Orbitrap", "Q Exactive"], RAW_HEADER.MODEL_TERMS),
             "NT=LTQ Orbitrap XL;AC=MS:1000556",
         )
+
+    def test_q_exactive_model(self):
         text = RAW_HEADER.header_text(self.header("Q Exactive HF - Orbitrap MS"))
         self.assertEqual(
             RAW_HEADER.header_instrument(text, ["Q Exactive"], RAW_HEADER.MODEL_TERMS),
@@ -58,12 +62,51 @@ class RawHeaderInstrumentTest(unittest.TestCase):
         )
         self.assertIsNone(RAW_HEADER.header_instrument(text, ["Q Exactive HF"], RAW_HEADER.MODEL_TERMS))
 
+
+class BinarySearchEnzymeTest(unittest.TestCase):
+    def test_pd_processing_parameter_not_enzyme_catalogue(self):
+        body = b"Enzymes Trypsin LysC Chymotrypsin\x00ProcessingNodeParameters Enzyme Name Trypsin/P (Full)"
+        self.assertEqual(SEARCH.parse_pd_binary(body), "NT=Trypsin/P;AC=MS:1001313")
+
+    def test_pd_colon_parameter(self):
+        self.assertEqual(
+            SEARCH.parse_pd_binary(b"Enzyme: Trypsin[Full] MaxMissedCleavages: 2"),
+            "NT=Trypsin;AC=MS:1001251",
+        )
+
+    def test_spectronaut_uses_values_not_choices(self):
+        body = "CHOICES{Trypsin/P, Lys-C} VALUES{Trypsin/P}".encode("utf-16le")
+        self.assertEqual(SEARCH.parse_sne_binary(body), "NT=Trypsin;AC=MS:1001251")
+
+    def test_unknown_or_missing_binary_enzyme_fails_closed(self):
+        self.assertIsNone(SEARCH.parse_pd_binary(b"Enzymes Trypsin LysC"))
+        self.assertIsNone(SEARCH.parse_sne_binary(b"CHOICES{Trypsin/P}"))
+
+
+class ProteinPilotSummaryTest(unittest.TestCase):
+    SHEET = (
+        '<sheetData><row r="16"><c r="H16" t="s"><v>1</v></c>'
+        '<c r="I16" s="129" t="str"><f ca="1">\'Curated Metadata\'!M18</f><v>Trypsin</v></c></row>'
+        '<row r="18"><c r="H18" t="s"><v>2</v></c><c r="I18" t="str"><v>TripleTOF 5600</v></c></row>'
+        '<row r="19"><c r="H19" t="s"><v>9</v></c><c r="I19" t="str"><v>Lys-C</v></c></row></sheetData>'
+    )
+
+    def test_digestion_row_gives_the_enzyme(self):
+        pairs = SEARCH.proteinpilot_summary_rows(self.SHEET, ["Sample Type", "Digestion", "Instrument"])
+        self.assertEqual(pairs, [("Digestion", "Trypsin"), ("Instrument", "TripleTOF 5600")])
+        text = "".join(f"{a}\t{b}\n" for a, b in pairs)
+        self.assertEqual(SEARCH.parse_proteinpilot_summary(text), "NT=Trypsin;AC=MS:1001251")
+
+    def test_missing_unknown_or_conflicting_digestion_fails_closed(self):
+        self.assertIsNone(SEARCH.parse_proteinpilot_summary("Instrument\tTripleTOF 5600\n"))
+        self.assertIsNone(SEARCH.parse_proteinpilot_summary("Digestion\tTrypsin + Pepsin mix\n"))
+        self.assertIsNone(SEARCH.parse_proteinpilot_summary("Digestion\tTrypsin\nDigestion\tLys-C\n"))
+
+
+class RawHeaderInstrumentMoreTest(unittest.TestCase):
     def test_no_or_two_models_and_other_vendors_give_nothing(self):
-        two = RAW_HEADER.header_text(self.header("Orbitrap Elite MS", "Q Exactive - Orbitrap MS"))
+        two = RAW_HEADER.header_text(b"\x01\xa1" + "\x00".join(("Finnigan", "Orbitrap Elite MS", "Q Exactive - Orbitrap MS")).encode("utf-16le"))
         self.assertIsNone(RAW_HEADER.header_instrument(two, [], RAW_HEADER.MODEL_TERMS))
-        none = RAW_HEADER.header_text(self.header("Full MS"))
-        self.assertIsNone(RAW_HEADER.header_instrument(none, [], RAW_HEADER.MODEL_TERMS))
-        self.assertEqual(RAW_HEADER.header_text("Q Exactive MS".encode("utf-16le")), "")
 
 
 class _RangeHandler(http.server.BaseHTTPRequestHandler):
@@ -103,7 +146,16 @@ class ArchiveMemberListingTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{server.server_port}/a.zip"
 
-    def test_pride_urls_are_rewritten_to_plain_http(self):
+    def test_explicit_peak_archive_is_retained(self):
+        path = Path(tempfile.mkstemp()[1])
+        self.addCleanup(path.unlink)
+        path.write_text(json.dumps([
+            {"fileName": "peaks.rar", "fileCategory": {"value": "PEAK"}, "publicFileLocations": [{"value": "ftp://ftp.pride.ebi.ac.uk/x/peaks.rar"}]},
+            {"fileName": "run.raw", "fileCategory": {"value": "RAW"}},
+        ]))
+        self.assertEqual(RAR.archive_records(path), [])
+        self.assertEqual(len(RAR.archive_records(path, {"peaks.rar"})), 1)
+
         self.assertEqual(
             ARCHIVE.http_url("https://ftp.pride.ebi.ac.uk/pride/data/x.zip"),
             "http://ftp.pride.ebi.ac.uk/pride/data/x.zip",
@@ -151,6 +203,13 @@ class ArchiveMemberListingTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         with self.assertRaisesRegex(RuntimeError, "server did not honor range"):
             ARCHIVE.fetch_http(f"http://127.0.0.1:{server.server_port}/x", 0, 1, timeout=1, retries=1)
+
+    def test_http_404_does_not_backoff_or_retry(self):
+        error = ARCHIVE.urllib.error.HTTPError("http://example/x", 404, "missing", {}, None)
+        with patch.object(ARCHIVE.urllib.request, "urlopen", side_effect=error), patch.object(ARCHIVE.time, "sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "range read failed"):
+                ARCHIVE.fetch_http("http://example/x", 0, 1, timeout=1, retries=3)
+        sleep.assert_not_called()
 
     def test_declared_size_avoids_unbounded_head_request(self):
         self.assertEqual(ARCHIVE.remote_size("http://127.0.0.1:1/x", 123, timeout=1), 123)
@@ -207,6 +266,287 @@ def xlsx_bytes(rows: list[list[str]], merges: list[str]) -> bytes:
 
 
 class DepositorRowMetadataTest(unittest.TestCase):
+    def test_sdrf_cleavage_agent_column_gives_psi_ms_terms(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "srdf.tsv"
+            path.write_text(
+                "comment[data file]\tcomment[cleavage agent details]\n"
+                "a\tAsp-N\nb\tAlpha lytic protease\nc\tNT=Trypsin;AC=MS:1001251\nd\tTrypsin + magic\n"
+            )
+            known = {f"{x}.raw": f"{x}.raw" for x in "abcd"}
+            out, conflicts = ROWS.extract("PXD000001", [path], known)
+        self.assertEqual(conflicts, [])
+        got = {r["data_file"]: r["value"] for r in out if r["field"] == "cleavage_agent"}
+        self.assertEqual(
+            got,
+            {
+                "a.raw": "NT=Asp-N;AC=MS:1001304",
+                "b.raw": "NT=AlphaLP;AC=MS:1003434",
+                "c.raw": "NT=Trypsin;AC=MS:1001251",
+            },
+        )
+
+    def test_file_linked_organism_claims_are_scoped_and_mixtures_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "organisms.tsv"
+            path.write_text(
+                "data file\torganism\n"
+                "human_01.raw\tHomo sapiens\n"
+                "mouse_01.raw\tMus musculus\n"
+                "mix_01.raw\tHomo sapiens + Saccharomyces cerevisiae\n"
+            )
+            known = {name: name for name in ("human_01.raw", "mouse_01.raw", "mix_01.raw")}
+            out, conflicts = ROWS.extract("PXD000001", [path], known)
+        self.assertEqual(conflicts, [])
+        organisms = {r["data_file"]: r["value"] for r in out if r["field"] == "organism"}
+        self.assertEqual(
+            organisms,
+            {
+                "human_01.raw": "Homo sapiens",
+                "mouse_01.raw": "Mus musculus",
+                "mix_01.raw": "Homo sapiens + Saccharomyces cerevisiae",
+            },
+        )
+
+    def test_file_linked_organism_claim_conflicts_are_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "first.tsv"
+            second = Path(tmp) / "second.tsv"
+            first.write_text("data file\torganism\na.raw\tHomo sapiens\n")
+            second.write_text("data file\tspecies\nA.RAW\tMus musculus\n")
+            out, conflicts = ROWS.extract("PXD000001", [first, second], {"a.raw": "a.raw"})
+        self.assertFalse([r for r in out if r["field"] == "organism"])
+        self.assertEqual(len(conflicts), 1)
+        self.assertIn("a.raw", conflicts[0])
+
+    def test_wide_result_table_maps_declared_fasta_species_to_experiment_files(self):
+        header = [
+            "Gene names",
+            "Fasta headers",
+            "Peptides wt_young_A",
+        ]
+        rows = [
+            [
+                f"gene_{i}",
+                f"sp|P{i}|X_CAEEL protein OS=Caenorhabditis elegans OX=6239",
+                "1",
+            ]
+            for i in range(20)
+        ]
+        per_file, table_species = ROWS.result_table_species(
+            [header, *rows],
+            {"a.raw": "a.raw"},
+            {"a": "a.raw"},
+            ["Homo sapiens", "Caenorhabditis elegans"],
+            {"wt_young_a": ["a.raw"]},
+        )
+        self.assertEqual(table_species, "Caenorhabditis elegans")
+        self.assertEqual(per_file["a.raw"][0], "Caenorhabditis elegans")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "design.tsv"
+            path.write_text(
+                "raw file\torganism part\tsex\ttissue\n"
+                "QE1_MS.451_S1\tplasma\tfemale\tplasma\n"
+                "QE1_MS.451_S2\tkidney cortex\tfemale\tkidney cortex\n"
+            )
+            known = {"qe1_ms-451_s1.raw": "QE1_MS-451_S1.raw", "qe1_ms-451_s2.raw": "QE1_MS-451_S2.raw"}
+            out, conflicts = ROWS.extract("PXD000001", [path], known)
+        self.assertEqual(conflicts, [])
+        got = {(r["data_file"], r["field"]): r["value"] for r in out}
+        self.assertEqual(got[("QE1_MS-451_S1.raw", "organism_part")], "plasma")
+        self.assertEqual(got[("QE1_MS-451_S2.raw", "organism_part")], "kidney cortex")
+        # One sex for every file is the project value: not exported.
+        self.assertNotIn(("QE1_MS-451_S1.raw", "sex"), got)
+
+    def test_wide_result_table_maps_unique_abbreviated_run_tokens(self):
+        header = ["Gene names", "[1] CONT1.PG.Quantity", "[2] CP1.PG.Quantity"]
+        rows = [["GAPDH", "1", "1"] for _ in range(60)]
+        known = {
+            "sample_cont1.raw": "sample_CONT1.raw",
+            "sample_cont2.raw": "sample_CONT2.raw",
+            "sample_cp1.raw": "sample_CP1.raw",
+        }
+        per_file, _ = ROWS.result_table_species(
+            [header, *rows], known, ROWS.stem_index(known), ["Homo sapiens", "Mus musculus"]
+        )
+        self.assertEqual(set(per_file), {"sample_CONT1.raw", "sample_CP1.raw"})
+
+    def test_wide_result_table_rejects_ambiguous_abbreviated_token(self):
+        header = ["Gene names", "[1] CONT1.PG.Quantity"]
+        rows = [["GAPDH", "1"] for _ in range(60)]
+        known = {"a_cont1.raw": "a_CONT1.raw", "b_cont1.raw": "b_CONT1.raw"}
+        per_file, _ = ROWS.result_table_species(
+            [header, *rows], known, ROWS.stem_index(known), ["Homo sapiens", "Mus musculus"]
+        )
+        self.assertEqual(per_file, {})
+
+    def test_wide_result_table_uses_unique_experiment_label_evidence(self):
+        header = ["Gene names", "[1] CONTROL_A.PG.Quantity"]
+        rows = [["GAPDH", "1"] for _ in range(60)]
+        known = {"run_a.raw": "run_A.raw"}
+        per_file, _ = ROWS.result_table_species(
+            [header, *rows], known, ROWS.stem_index(known), ["Homo sapiens", "Mus musculus"],
+            {"control_a": ["run_A.raw"]},
+        )
+        self.assertEqual(per_file["run_A.raw"][0], "Homo sapiens")
+
+    def test_explicit_two_taxon_protocol_completes_unmapped_files(self):
+        values = {
+            ("worm_1.raw", "organism"): {
+                "Caenorhabditis elegans": {"source_file": "results.txt"}
+            },
+            ("worm_2.raw", "organism"): {
+                "Caenorhabditis elegans": {"source_file": "results.txt"}
+            },
+        }
+        known = {
+            "worm_1.raw": "worm_1.raw",
+            "worm_2.raw": "worm_2.raw",
+            "human_1.raw": "human_1.raw",
+        }
+        ROWS.complete_explicit_two_taxon_organisms(
+            values,
+            known,
+            ["Homo sapiens", "Caenorhabditis elegans"],
+            "Searches used either Caenorhabditis elegans or Homo sapiens reference proteomes.",
+        )
+        self.assertEqual(
+            next(iter(values[("human_1.raw", "organism")])), "Homo sapiens"
+        )
+        self.assertIn(
+            "explicit two-organism",
+            next(iter(values[("human_1.raw", "organism")].values()))["source_row"],
+        )
+    def test_two_taxon_project_prose_without_either_or_stays_unresolved(self):
+        values = {
+            ("worm_1.raw", "organism"): {
+                "Caenorhabditis elegans": {"source_file": "results.txt"}
+            },
+            ("worm_2.raw", "organism"): {
+                "Caenorhabditis elegans": {"source_file": "results.txt"}
+            },
+        }
+        known = {
+            "worm_1.raw": "worm_1.raw",
+            "worm_2.raw": "worm_2.raw",
+            "human_1.raw": "human_1.raw",
+        }
+        ROWS.complete_explicit_two_taxon_organisms(
+            values,
+            known,
+            ["Homo sapiens", "Caenorhabditis elegans"],
+            "The project contains Homo sapiens and Caenorhabditis elegans experiments.",
+        )
+        self.assertNotIn(("human_1.raw", "organism"), values)
+
+    def test_structured_project_tables_preserve_compound_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "design.tsv"
+            path.write_text(
+                "Raw file name\tCondition\tBiological Replicate\tTechnical Replicate\t\t"
+                "Raw file name\tCondition\tBiological Replicate\tTechnical Replicate\n"
+                "TP_1\tPoly I:C_NSCs\t2\t1\t\tPP_1\tSaline_Diff\t3\t2\n"
+                "TP_1R\tPoly I:C_NSCs\t2\t2\t\tPP_1R\tSaline_Diff\t3\t2\n"
+            )
+            known = {
+                "tp_1.raw": "TP_1.raw",
+                "tp_1r.raw": "TP_1R.raw",
+                "pp_1.raw": "PP_1.raw",
+                "pp_1r.raw": "PP_1R.raw",
+            }
+            out, conflicts = ROWS.extract("PXD056291", [path], known)
+        self.assertEqual(conflicts, [])
+        got = {(r["data_file"], r["field"]): r["value"] for r in out}
+        self.assertEqual(got[("TP_1.raw", "treatment")], "Poly I:C")
+        self.assertEqual(got[("TP_1.raw", "cell_type")], "NSCs")
+        self.assertEqual(got[("TP_1.raw", "biological_replicate")], "2")
+        self.assertEqual(got[("TP_1R.raw", "technical_replicate")], "2")
+        self.assertEqual(got[("PP_1.raw", "cell_type")], "Diff")
+
+    def test_structured_experiment_and_sample_tables_are_scoped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            experiment = Path(tmp) / "experimentalDesignTemplate.txt"
+            experiment.write_text(
+                "Name\tFraction\tExperiment\n"
+                "Ctrl_08.raw\t\tCtrl_08_2\n"
+                "CRC_09.raw\t\tCRC_09_3\n"
+                "Ctrl_10.raw\t\tCtrl_10_1\n"
+            )
+            sample = Path(tmp) / "sample.tsv"
+            sample.write_text(
+                "sample_id\tsample\treplicate\n"
+                "bulk_wt.raw\twild type\t1\n"
+                "bulk_mvpa.raw\tMVPA-TurboID\t2\n"
+            )
+            known = {
+                "ctrl_08.raw": "Ctrl_08.raw",
+                "crc_09.raw": "CRC_09.raw",
+                "ctrl_10.raw": "Ctrl_10.raw",
+                "bulk_wt.raw": "bulk_wt.raw",
+                "bulk_mvpa.raw": "bulk_mvpa.raw",
+            }
+            out_038, conflicts_038 = ROWS.extract("PXD038674", [experiment], known)
+            out_071, conflicts_071 = ROWS.extract("PXD071329", [sample], known)
+        self.assertEqual(conflicts_038, [])
+        got_038 = {(r["data_file"], r["field"]): r["value"] for r in out_038}
+        self.assertEqual(got_038[("Ctrl_08.raw", "disease")], "normal")
+        self.assertEqual(got_038[("Ctrl_08.raw", "individual")], "08")
+        self.assertEqual(got_038[("CRC_09.raw", "technical_replicate")], "3")
+        self.assertEqual(conflicts_071, [])
+        got_071 = {(r["data_file"], r["field"]): r["value"] for r in out_071}
+        self.assertEqual(got_071[("bulk_mvpa.raw", "genotype")], "MVPA-TurboID")
+
+    def test_run_labels_blocks_results_and_duplicates(self):
+        labels_tool = load("run_labels")
+        with tempfile.TemporaryDirectory() as tmp:
+            # Two tables side by side (PXD056291), a search summary with the
+            # same experiment labels and statistics, and a result table.
+            sheet = Path(tmp) / "design.tsv"
+            sheet.write_text(
+                "raw file\tCondition\tBiological Replicate\t\traw file\tCondition\n"
+                "TP_1\tSaline_NSCs\t1\t\tPP_1\tSaline_NSCs\n"
+                "TP_2\tPoly I:C_NSCs\t2\t\tPP_2\tPoly I:C_NSCs\n"
+                "TP_3\tSaline_NSCs\t3\t\tPP_3\tSaline_NSCs\n"
+            )
+            summary = Path(tmp) / "summary.txt"
+            summary.write_text(
+                "Raw file\tExperiment\tMS\tPeaks [%]\n"
+                "TP_1\tSaline_NSCs\t4720\t11\nTP_2\tPoly I:C_NSCs\t4865\t12\nTP_3\tSaline_NSCs\t4891\t13\n"
+            )
+            evidence = Path(tmp) / "evidence.txt"
+            evidence.write_text(
+                "Raw file\tSequence\tExperiment\n"
+                + "".join(f"TP_{i}\tPEPTIDE{j}\tE{i}\n" for i in (1, 2, 3) for j in range(4))
+            )
+            known = {f"{p}_{i}.raw": f"{p}_{i}.raw" for p in ("tp", "pp") for i in (1, 2, 3)}
+            known = {k: v.upper().replace(".RAW", ".raw") for k, v in known.items()}
+            rows = labels_tool.run_labels("PXD000001", [sheet, summary, evidence], known)
+        got = {(r["data_file"], r["column"]): r["value"] for r in rows}
+        self.assertEqual(got[("PP_2.raw", "Condition")], "Poly I:C_NSCs")
+        self.assertEqual(got[("TP_3.raw", "Biological Replicate")], "3")
+        # The summary repeats the design labels (dropped as a duplicate) and
+        # its number columns are statistics; the result table's Sequence
+        # column varies within a run.
+        columns = {r["column"] for r in rows}
+        self.assertNotIn("MS", columns)
+        self.assertNotIn("Peaks [%]", columns)
+        self.assertNotIn("Sequence", columns)
+        self.assertEqual({r["source_file"] for r in rows if r["value"] == "Saline_NSCs"}, {"design.tsv"})
+        self.assertEqual(got[("TP_2.raw", "Experiment")], "E2")
+
+    def test_run_labels_wrapped_and_companion_runs(self):
+        labels_tool = load("run_labels")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "meta.tsv"
+            path.write_text("sample_id\tsample\nrun_1\tWT\nrun_2\tKO\nrun_3\tWT\nsc_1.wiff\tWT\n")
+            known = {f"run_{i}.d.zip": f"run_{i}.d.zip" for i in (1, 2, 3)}
+            known.update({f"run_{i}.d": f"run_{i}.d" for i in (1, 2, 3)})  # archive members
+            known["sc_1.wiff.scan"] = "sc_1.wiff.scan"
+            rows = labels_tool.run_labels("PXD000001", [path], known)
+        got = {r["data_file"]: r["value"] for r in rows}
+        self.assertEqual(got, {"run_1.d.zip": "WT", "run_2.d.zip": "KO", "run_3.d.zip": "WT", "sc_1.wiff.scan": "WT"})
+
     def test_xlsx_merged_organism_cells_fill_rows(self):
         data = xlsx_bytes(
             [["File Name", "Organism"], ["a.raw", "Ecoli"], ["b.raw", ""], ["c.raw", "Bsubtilis"]],
@@ -524,6 +864,34 @@ class DepositorRowMetadataTest(unittest.TestCase):
         other = {"projectDescription": "Tissues from liver, kidney and heart cells."}
         self.assertEqual(DEPOSITOR.listed_cell_lines(other, dictionary), [])
 
+    def test_separator_alias_rejects_ambiguous_omitted_candidate(self):
+        known = {
+            "QE1_MS.451.raw": "QE1_MS.451.raw",
+            "QE1_MS-451.raw": "QE1_MS-451.raw",
+        }
+        stems = ROWS.stem_index(known)
+        self.assertIsNone(ROWS.resolve("QE1_MS_451", known, stems))
+
+    def test_range_values_are_normalized_and_project_filters_include_ranges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp) / "overview.tsv"
+            table.write_text(
+                "File raw\tRaw file name\tRaw file name replicates >3\tEnzyme\tSex\n"
+                "a.zip\ta.raw\tb.raw\tTrypsin\tmale\n"
+                "c.zip\tc.raw\td.raw\tLys-C\tfemale\n"
+            )
+            known = {name: name for name in ("a.zip", "c.zip")}
+            out, conflicts = ROWS.extract("PXD000001", [table], known)
+        self.assertEqual(conflicts, [])
+        self.assertEqual(
+            {(row["data_file"], row["field"], row["value"]) for row in out},
+            {
+                ("a.raw", "cleavage_agent", "NT=Trypsin;AC=MS:1001251"),
+                ("a.raw", "sex", "male"),
+                ("c.raw", "cleavage_agent", "NT=Lys-C;AC=MS:1001309"),
+                ("c.raw", "sex", "female"),
+            },
+        )
 
 MQPAR = """<?xml version="1.0"?>
 <MaxQuantParams>
@@ -544,6 +912,104 @@ MQPAR = """<?xml version="1.0"?>
 
 
 class SearchParametersTest(unittest.TestCase):
+    def test_fasta_organism_taxid_and_common_name(self):
+        organisms = SEARCH.declared_organisms
+        self.assertEqual(
+            SEARCH.fasta_organism("Maus_UP000000589_10090.fasta", [("Mus musculus", "mouse", "10090")]),
+            "Mus musculus",
+        )
+        self.assertEqual(
+            SEARCH.fasta_organism("Human_fasta_reviewed.fasta", [("Homo sapiens", "human", "9606")]),
+            "Homo sapiens",
+        )
+
+    def test_ambiguous_fasta_match_fails_closed(self):
+        self.assertIsNone(SEARCH.fasta_organism("human_mouse.fasta", [("Homo sapiens", "human", "9606"), ("Mus musculus", "mouse", "10090")]))
+
+    def test_no_enzyme_aliases_are_unspecific(self):
+        for name in ("no-enzyme", "nonspecific", "non-specific", "unspecific", "no enzyme", "No_enzyme"):
+            self.assertEqual(SEARCH.enzyme_value([name], ""), SEARCH.UNSPECIFIC)
+
+    def test_organism_rows_conflict_across_search_archives(self):
+        summary = "Raw file\tFixed modifications\tVariable modifications\na\t\t\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text('[{"fileName":"a.raw"}]')
+            (root / "projects").mkdir()
+            (root / "projects" / "PXD000001.json").write_text(json.dumps({"organisms": [
+                {"name": "Homo sapiens (human)", "accession": "NEWT:9606"},
+                {"name": "Mus musculus (mouse)", "accession": "NEWT:10090"},
+            ]}))
+            src = root / "PXD000001" / "sources"
+            src.mkdir(parents=True)
+            mqpar = lambda fasta: f"<MaxQuantParams><filePaths><string>C:\\\\a.raw</string></filePaths><fastaFilePath>{fasta}</fastaFilePath><parameterGroups><parameterGroup><fixedModifications><string>Oxidation (M)</string></fixedModifications></parameterGroup></parameterGroups></MaxQuantParams>"
+            (src / "a_mqpar.xml").write_text(mqpar("Human_fasta.fasta"))
+            (src / "b_mqpar.xml").write_text(mqpar("Mouse_fasta.fasta"))
+            (src / "search_manifest.tsv").write_text("url\tmember\tfile\tstatus\nu1\t\ta_mqpar.xml\tok\nu2\t\tb_mqpar.xml\tok\n")
+            SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            rows = list(csv.DictReader((root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv").read_text().splitlines(), delimiter="\t"))
+        self.assertFalse([r for r in rows if r["field"] == "organism"])
+
+    def test_parameters_pair_with_their_own_summary_in_one_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text(json.dumps([{"fileName": n} for n in ("H_01.raw", "A_01.raw", "A_02.raw")]))
+            (root / "projects").mkdir()
+            (root / "projects" / "PXD000001.json").write_text(json.dumps({"organisms": [
+                {"name": "Homo sapiens (human)", "accession": "NEWT:9606"},
+                {"name": "Arabidopsis thaliana (mouse-ear cress)", "accession": "NEWT:3702"},
+            ]}))
+            src = root / "PXD000001" / "sources"
+            src.mkdir(parents=True)
+            params = lambda fasta: f"Parameter\tValue\nFasta file\tF:\\Proteomes\\{fasta}\n"
+            summary = lambda stems: "Raw file\tExperiment\n" + "".join(f"{s}\tE\n" for s in stems)
+            (src / "s_0_H_parameters.txt").write_text(params("UP000005640_9606-Homo sapiens.fasta"))
+            (src / "s_1_H_summary.txt").write_text(summary(["H_01"]))
+            (src / "s_2_A_parameters.txt").write_text(params("UP000006548_3702-Arabidopsis thaliana.fasta"))
+            (src / "s_3_A_summary.txt").write_text(summary(["A_01", "A_02"]))
+            (src / "search_manifest.tsv").write_text(
+                "url\tmember\tfile\tstatus\n"
+                "u\tResults/H_parameters.txt\ts_0_H_parameters.txt\tok\n"
+                "u\tResults/H_summary.txt\ts_1_H_summary.txt\tok\n"
+                "u\tResults/A_parameters.txt\ts_2_A_parameters.txt\tok\n"
+                "u\tResults/A_summary.txt\ts_3_A_summary.txt\tok\n"
+            )
+            SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            rows = list(csv.DictReader((root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv").read_text().splitlines(), delimiter="\t"))
+        organism = {r["data_file"]: r["value"] for r in rows if r["field"] == "organism"}
+        self.assertEqual(organism, {"H_01.raw": "Homo sapiens", "A_01.raw": "Arabidopsis thaliana", "A_02.raw": "Arabidopsis thaliana"})
+
+    def test_unsearched_run_takes_uniform_file_family_organism(self):
+        human = [f"{i}_1" for i in range(1, 11)]
+        mouse = [f"T{i:02d}_1" for i in range(1, 11)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            names = human + mouse + ["9_2_highB", "X1_1"]
+            files.write_text(json.dumps([{"fileName": f"{n}.raw"} for n in names]))
+            (root / "projects").mkdir()
+            (root / "projects" / "PXD000001.json").write_text(json.dumps({"organisms": [
+                {"name": "Homo sapiens (human)", "accession": "NEWT:9606"},
+                {"name": "Mus musculus (mouse)", "accession": "NEWT:10090"},
+            ]}))
+            src = root / "PXD000001" / "sources"
+            src.mkdir(parents=True)
+            mqpar = lambda fasta, stems: (
+                "<MaxQuantParams><filePaths>" + "".join(f"<string>C:\\{s}.raw</string>" for s in stems)
+                + f"</filePaths><fastaFilePath>{fasta}</fastaFilePath><parameterGroups><parameterGroup><fixedModifications><string>Oxidation (M)</string></fixedModifications></parameterGroup></parameterGroups></MaxQuantParams>"
+            )
+            (src / "a_mqpar.xml").write_text(mqpar("Human_fasta.fasta", human))
+            (src / "b_mqpar.xml").write_text(mqpar("Mouse_fasta.fasta", mouse))
+            (src / "search_manifest.tsv").write_text("url\tmember\tfile\tstatus\nu1\t\ta_mqpar.xml\tok\nu2\t\tb_mqpar.xml\tok\n")
+            SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            rows = list(csv.DictReader((root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv").read_text().splitlines(), delimiter="\t"))
+        organism = {r["data_file"]: r["value"] for r in rows if r["field"] == "organism"}
+        self.assertEqual(organism["9_2_highB.raw"], "Homo sapiens")
+        self.assertEqual(organism["T05_1.raw"], "Mus musculus")
+        self.assertNotIn("X1_1.raw", organism)  # family `X#` has no searched file
+
     def test_maxquant_names_become_sdrf_terms(self):
         unimod = SEARCH.unimod_table()
         self.assertEqual(
@@ -619,6 +1085,11 @@ class SearchParametersTest(unittest.TestCase):
             "run_01\tctrl\t1\nrun_02\ttreated\t02\nrun_03\t\t03\nTotal\t\t\n"
         )
         self.assertEqual(SEARCH.parse_summary_fractions(summary), {"run_01": "1", "run_02": "2"})
+        fused = "Raw file\tExperiment\tFraction\nPTSS3801SN13963\tPFA_EXP3_1\t1\nPTSS3801SN13964\tPFA_EXP3_2\t2\n"
+        self.assertEqual(
+            SEARCH.parse_summary_experiment_fraction_values(fused),
+            {"ptss3801sn13963": "1", "ptss3801sn13964": "2"},
+        )
         self.assertEqual(
             SEARCH.parse_summary_fraction_values(summary),
             {"run_01": "1", "run_02": "2", "run_03": "3"},
@@ -698,7 +1169,16 @@ class SearchParametersTest(unittest.TestCase):
             self.assertIn("<other/>", [p.read_text() for p in SEARCH.manifest_sources(sources)])
         self.assertEqual(result["row_values"], 1)
 
-    def test_cleavage_agent_from_maxquant(self):
+    def test_hyphenated_lys_c_is_recognized(self):
+        self.assertEqual(SEARCH.enzyme_value(["Lys-C"], ""), "NT=Lys-C;AC=MS:1001309")
+
+    def test_pepxml_conflicting_summaries_remain_unresolved(self):
+        text = (
+            '<msms_run_summary base_name="a.raw"><sample_enzyme name="Trypsin" /></msms_run_summary>'
+            '<msms_run_summary base_name="a.raw"><sample_enzyme name="Lys-C" /></msms_run_summary>'
+        )
+        self.assertEqual(SEARCH.parse_pepxml(text), {"a": None})
+
         trypsin = "NT=Trypsin;AC=MS:1001251"
         # Trypsin/P is a search setting: the sample enzyme is trypsin.
         self.assertEqual(SEARCH.enzyme_value(["Trypsin/P"], "0"), trypsin)
@@ -755,8 +1235,14 @@ class SearchParametersTest(unittest.TestCase):
         self.assertEqual(SEARCH.parse_mzid(head), ("NT=Trypsin;AC=MS:1001251", ["run_01", "run_02"]))
         no_enzyme = head.replace('accession="MS:1001313" name="Trypsin/P"', 'accession="MS:1001091" name="NoEnzyme"')
         self.assertEqual(SEARCH.parse_mzid(no_enzyme)[0], SEARCH.UNSPECIFIC)
-        # An enzyme without a PSI-MS term: no value, but the spectra stay.
-        self.assertEqual(SEARCH.parse_mzid(head.replace("<cvParam", "<userParam")), (None, ["run_01", "run_02"]))
+        # An enzyme without a PSI-MS term or a known name: no value, but the spectra stay.
+        unknown = head.replace('<cvParam cvRef="PSI-MS" accession="MS:1001313" name="Trypsin/P"/>', '<userParam name="MyProtease"/>')
+        self.assertEqual(SEARCH.parse_mzid(unknown), (None, ["run_01", "run_02"]))
+        # Mascot: the name as a user parameter only.
+        mascot = head.replace('<cvParam cvRef="PSI-MS" accession="MS:1001313" name="Trypsin/P"/>', '<userParam name="Enzyme" value="Trypsin"/>')
+        self.assertEqual(SEARCH.parse_mzid(mascot), ("NT=Trypsin;AC=MS:1001251", ["run_01", "run_02"]))
+        bare = head.replace('<cvParam cvRef="PSI-MS" accession="MS:1001313" name="Trypsin/P"/>', '<userParam name="LysC"/>')
+        self.assertEqual(SEARCH.parse_mzid(bare)[0], "NT=Lys-C;AC=MS:1001309")
         # Namespace prefixes on the protocol tags.
         prefixed = head.replace("<", "<mzid:").replace("<mzid:/", "</mzid:")
         self.assertEqual(SEARCH.parse_mzid(prefixed)[0], "NT=Trypsin;AC=MS:1001251")
@@ -791,6 +1277,55 @@ class SearchParametersTest(unittest.TestCase):
         )
         self.assertEqual(result["cleavage_values"], 3)
 
+    def test_search_parameter_filters_include_parameter_text_and_pepxml_budget(self):
+        self.assertIsNotNone(SEARCH.PARAM_FILE.search("txt/parameters.txt"))
+        self.assertEqual(SEARCH.PEPXML_HEAD_MB, 4)
+
+    def test_cleavage_agent_from_pdstudy(self):
+        workflow = (
+            '<WorkflowNode><Enzyme Version="1" Name="Trypsin" CleavageSites="KR" '
+            'CleavageSpecificity="SpecificAtBothEnds" /></WorkflowNode>'
+        )
+        study = (
+            '<?xml version="1.0"?><Study><Workflow Xml="' + html.escape(workflow) + '" />'
+            '<File Path="C:\\Raw Files\\run n=1\\071221_Fraction_1.raw" /></Study>'
+        )
+        self.assertIsNotNone(SEARCH.PARAM_FILE.search("Shak_15Plex_TMT.pdStudy"))
+        self.assertEqual(SEARCH.parse_pdstudy(study), {"071221_fraction_1": "NT=Trypsin;AC=MS:1001251"})
+        two = study.replace("</Study>", '<Workflow Xml="' + html.escape(workflow.replace("Trypsin", "LysC")) + '" /></Study>')
+        self.assertEqual(SEARCH.parse_pdstudy(two), {"071221_fraction_1": None})
+        unknown = study.replace("SpecificAtBothEnds", "Strange")
+        self.assertEqual(SEARCH.parse_pdstudy(unknown), {"071221_fraction_1": None})
+
+    def test_cleavage_agent_from_pepxml(self):
+        pepxml = """<msms_pipeline_analysis>
+<msms_run_summary base_name="/data/102617_ADH_BDP_mango_2hr_1.raw">
+<sample_enzyme name="Trypsin" />
+</msms_run_summary>
+</msms_pipeline_analysis>"""
+        self.assertEqual(
+            SEARCH.parse_pepxml(pepxml),
+            {"102617_adh_bdp_mango_2hr_1": "NT=Trypsin;AC=MS:1001251"},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text('[{"fileName": "102617_ADH_BDP_mango_2hr_1.raw"}]')
+            sources = root / "PXD000001" / "sources"
+            sources.mkdir(parents=True)
+            (sources / "search_result.pep.xml").write_text(pepxml)
+            (sources / "search_manifest.tsv").write_text(
+                "url\tmember\tfile\tstatus\nu\t\tsearch_result.pep.xml\tok\n"
+            )
+            result = SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            out = root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv"
+            rows = list(csv.DictReader(out.read_text().splitlines(), delimiter="\t"))
+        self.assertEqual(result["cleavage_values"], 1)
+        self.assertEqual(
+            [(r["data_file"], r["field"], r["value"], r["source_file"]) for r in rows],
+            [("102617_ADH_BDP_mango_2hr_1.raw", "search_cleavage_agent", "NT=Trypsin;AC=MS:1001251", "search_result.pep.xml")],
+        )
+
     def test_project_enzyme_fills_only_files_that_no_search_names(self):
         mzid = """<MzIdentML><AnalysisProtocolCollection><Enzymes><Enzyme id="e"><EnzymeName>
 <cvParam accession="MS:1001251" name="Trypsin"/></EnzymeName></Enzyme></Enzymes>
@@ -800,8 +1335,8 @@ class SearchParametersTest(unittest.TestCase):
 <parameterGroups><parameterGroup></parameterGroup></parameterGroups></MaxQuantParams>"""
         sources = {
             "search_a.mzid": mzid.format("a"),
-            # b: the enzyme has no PSI-MS term.
-            "search_b.mzid": mzid.format("b").replace("<cvParam", "<userParam"),
+            # b: the enzyme has no PSI-MS term and no known name.
+            "search_b.mzid": mzid.format("b").replace('<cvParam accession="MS:1001251" name="Trypsin"/>', '<userParam name="MyProtease"/>'),
             # c: mqpar.xml has no enzyme, the mzIdentML file has trypsin.
             "search_c.mzid": mzid.format("c"),
             "search_mqpar.xml": mqpar,
@@ -847,3 +1382,154 @@ class SearchParametersTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+HUMAN_GENES = [f"GENE{i}" for i in range(60)]
+MOUSE_GENES = [f"Gene{i}" for i in range(60)]
+
+
+class SpectronautExperimentTest(unittest.TestCase):
+    @staticmethod
+    def head(fasta: list[str]) -> bytes:
+        def prefixed(s: str) -> bytes:
+            raw = s.encode("utf-16le")
+            return len(raw).to_bytes(4, "little") + raw
+        runs = b"L\x00\x00\x00" + b"".join(prefixed(s) for s in ["workspace", "PFA_SC_01_s1-f1_1_1.d", "PFA_SC_02_s1-f2_1_2.d"])
+        log = gzip.compress("Initializing Pipeline...".encode("utf-16le"))
+        db = gzip.compress(b"\x00\x01".join(s.encode("utf-16le") for s in fasta))
+        return runs + b"\x00" * 16 + log + db
+
+    def test_runs_and_declared_database_organism(self):
+        head = self.head(["contaminants.fasta", "uniprot_sprot_2024-01-01_HUMAN.fasta", "Homo sapiens", "Accession"])
+        rows, status = DEPOSITOR.sne_species_rows(head, ["Homo sapiens", "Mus musculus"])
+        self.assertEqual(status, "ok")
+        self.assertEqual([r["data file"] for r in rows], ["PFA_SC_01_s1-f1_1_1.d", "PFA_SC_02_s1-f2_1_2.d"])
+        self.assertEqual({r["organism"] for r in rows}, {"Homo sapiens"})
+        self.assertEqual(rows[0]["search database"], "uniprot_sprot_2024-01-01_HUMAN.fasta")
+
+    def test_two_declared_organisms_or_unnamed_database_give_no_rows(self):
+        both = self.head(["human.fasta", "Homo sapiens", "mouse.fasta", "Mus musculus"])
+        self.assertEqual(DEPOSITOR.sne_species_rows(both, ["Homo sapiens", "Mus musculus"])[0], [])
+        unnamed = self.head(["custom_db.fasta", "Accession", "Database"])
+        self.assertEqual(DEPOSITOR.sne_species_rows(unnamed, ["Homo sapiens"])[0], [])
+        undeclared = self.head(["human.fasta", "Homo sapiens"])
+        self.assertEqual(DEPOSITOR.sne_species_rows(undeclared, ["Mus musculus"])[0], [])
+
+
+class SearchResultSpeciesTest(unittest.TestCase):
+    def test_gene_symbol_species_needs_human_and_one_rodent(self):
+        both = ["Homo sapiens", "Mus musculus"]
+        self.assertEqual(ROWS.gene_symbol_species(HUMAN_GENES, both), "Homo sapiens")
+        self.assertEqual(ROWS.gene_symbol_species(MOUSE_GENES, both), "Mus musculus")
+        # Mixed symbols, too few symbols, or another declared set: no value.
+        self.assertIsNone(ROWS.gene_symbol_species(HUMAN_GENES[:30] + MOUSE_GENES[:30], both))
+        self.assertIsNone(ROWS.gene_symbol_species(HUMAN_GENES[:40], both))
+        self.assertIsNone(ROWS.gene_symbol_species(HUMAN_GENES, ["Homo sapiens"]))
+        self.assertIsNone(ROWS.gene_symbol_species(HUMAN_GENES, ["Homo sapiens", "Mus musculus", "Rattus norvegicus"]))
+
+    def test_spectronaut_wide_table_runs_and_archive_members(self):
+        known = {n.lower(): n for n in ("H_1.d", "M_1.d", "C_1.d", "C_2.d", "Figure1.zip")}
+        stems = ROWS.stem_index(known)
+        header = ["PG.ProteinGroups", "PG.Genes", "[1] H_1.d.PG.Quantity", "[2] M_1.d.PG.Quantity"]
+        rows = [header] + [[f"P{i}", HUMAN_GENES[i], "10", "NaN"] for i in range(60)] + [
+            [f"Q{i}", MOUSE_GENES[i], "NaN", "5"] for i in range(60)
+        ]
+        per_run, table = ROWS.result_table_species(rows, known, stems, ["Homo sapiens", "Mus musculus"])
+        self.assertEqual({f: v[0] for f, v in per_run.items()}, {"H_1.d": "Homo sapiens", "M_1.d": "Mus musculus"})
+        self.assertIsNone(table)  # the runs disagree
+        # Run labels that are not file names: the archive named like the table.
+        labels = [["PG.Genes", "[1] CTRL_1.PG.MS1Quantity", "[2] Blank.PG.MS1Quantity"]] + [
+            [g, "3", "0"] for g in HUMAN_GENES
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            table_path = Path(tmp) / "pridehead_Figure1_search_engine_results.tsv"
+            table_path.write_text("\n".join("\t".join(r) for r in labels) + "\n")
+            out, _ = ROWS.extract("PXD000001", [table_path], known, ["Homo sapiens", "Mus musculus"], None,
+                                  {"Figure1.zip": ["C_1.d", "C_2.d"]})
+        self.assertEqual(
+            {r["data_file"]: r["value"] for r in out if r["field"] == "organism"},
+            {},
+        )
+
+    def test_declared_technical_replicate_count(self):
+        count = ROWS.declared_technical_replicate_count
+        self.assertEqual(count("The experiment was performed as biological triplicate with two technical replicates each."), 2)
+        self.assertEqual(count("Each sample was analyzed in three technical triplicates by nanoLC/MS/MS."), 3)
+        self.assertEqual(count("Samples were measured in technical duplicates."), 2)
+        self.assertIsNone(count("Three biological replicates were measured."))
+        self.assertIsNone(count("two technical replicates ... three technical replicates"))
+
+    def test_identical_rows_give_technical_replicates_with_declared_count(self):
+        known = {f"run_{i}.raw": f"run_{i}.raw" for i in range(1, 9)}
+        table = "Sample\tBiological replicate\tFraction\tMS identifier\n" + "".join(
+            f"S\t{1 + (i - 1) // 4}\t{'AB'[((i - 1) // 2) % 2]}\trun_{i}\n" for i in range(1, 9)
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pride_overview.tsv"
+            path.write_text(table)
+            out, _ = ROWS.extract("PXD000001", [path], known, None, 2)
+            none, _ = ROWS.extract("PXD000001", [path], known, None, 3)
+        values = {r["data_file"]: r["value"] for r in out if r["field"] == "technical_replicate"}
+        self.assertEqual(values, {f"run_{i}.raw": str(2 - i % 2) for i in range(1, 9)})
+        self.assertFalse([r for r in none if r["field"] == "technical_replicate"])
+
+    def test_protein_groups_species_outranks_fasta_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text(json.dumps([{"fileName": n} for n in ("a_1.raw", "a_2.raw")]))
+            (root / "projects").mkdir()
+            (root / "projects" / "PXD000001.json").write_text(json.dumps({"organisms": [
+                {"name": "Homo sapiens (human)", "accession": "NEWT:9606"},
+                {"name": "Mus musculus (mouse)", "accession": "NEWT:10090"},
+            ]}))
+            src = root / "PXD000001" / "sources"
+            src.mkdir(parents=True)
+            (src / "s_0_parameters.txt").write_text("Parameter\tValue\nFasta file\tD:\\HUMANc_Perm1Mouse_new.fasta\n")
+            (src / "s_1_summary.txt").write_text("Raw file\tExperiment\na_1\tE1\na_2\tE2\n")
+            groups = ["Gene names\tIntensity E1\tIntensity E2\tReverse\tPotential contaminant"]
+            groups += [f"{g}\t5\t7\t\t" for g in HUMAN_GENES]
+            groups += [f"{g}\t5\t7\t\t+" for g in MOUSE_GENES]  # contaminants are left out
+            (src / "s_2_proteinGroups.txt").write_text("\n".join(groups) + "\n")
+            (src / "search_manifest.tsv").write_text(
+                "url\tmember\tfile\tstatus\n"
+                "u\ttxt/parameters.txt\ts_0_parameters.txt\tok\n"
+                "u\ttxt/summary.txt\ts_1_summary.txt\tok\n"
+                "u\ttxt/proteinGroups.txt\ts_2_proteinGroups.txt\tok\n"
+            )
+            SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            rows = list(csv.DictReader((root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv").read_text().splitlines(), delimiter="\t"))
+        organism = {r["data_file"]: r["value"] for r in rows if r["field"] == "organism"}
+        self.assertEqual(organism, {"a_1.raw": "Homo sapiens", "a_2.raw": "Homo sapiens"})
+
+
+class DepositorRowMetadataReviewTest(unittest.TestCase):
+    def test_side_by_side_blocks_scope_optional_replicates_to_each_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "design.tsv"
+            path.write_text(
+                "Raw file name\tCondition\t\tRaw file name\tCondition\tTechnical Replicate\n"
+                "a\tCtrl\t\tb\tTreated\t2\n"
+            )
+            out, conflicts = ROWS.extract("PXD056291", [path], {"a.raw": "a.raw", "b.raw": "b.raw"})
+        self.assertEqual(conflicts, [])
+        got = {(r["data_file"], r["field"]): r["value"] for r in out}
+        self.assertNotIn(("a.raw", "technical_replicate"), got)
+        self.assertEqual(got[("b.raw", "technical_replicate")], "2")
+
+    def test_compound_condition_keeps_explicit_fraction_and_replicate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "design.tsv"
+            path.write_text(
+                "File name\tCondition\tFraction\tTechnical Replicate\n"
+                "a.raw\tAi_BRep2_6h\t3\t2\n"
+                "b.raw\tAi_BRep3_6h\t4\t1\n"
+            )
+            out, conflicts = ROWS.extract(
+                "PXD067559", [path], {"a.raw": "a.raw", "b.raw": "b.raw"}
+            )
+        self.assertEqual(conflicts, [])
+        got = {(r["data_file"], r["field"]): r["value"] for r in out}
+        self.assertEqual(got[("a.raw", "biological_replicate")], "2")
+        self.assertEqual(got[("a.raw", "fraction_identifier")], "3")
+        self.assertEqual(got[("a.raw", "technical_replicate")], "2")

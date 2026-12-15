@@ -16,7 +16,9 @@
 #   BASE_MODEL (default qwen3.6:27b), MODEL (default qwen3.6:27b-t0),
 #   VALIDATOR_TEMPLATE (parse_sdrf template, default single-cell; for example ms-proteomics),
 #   TEMPLATES (sdrf-agent --templates: single-cell (default), auto, or a list),
-#   SINGULARITY_MODULE (module to load, for example singularityce/4.1.0)
+#   SINGULARITY_MODULE (module to load, for example singularityce/4.1.0),
+#   DESIGN_LEGEND=1 (run the design legend step), ONTOLOGY_LABELS (label TSV from
+#   tools/export_ontology_labels.py, for the legend's ontology gate)
 #
 # Exit codes: 0 at least one accession gave a draft, 2 setup failure,
 #             3 no accession gave a draft, other: sdrf-agent exit code.
@@ -71,25 +73,43 @@ BIN_DIR=
 if [ -f "$PRIDE_SCP_BIN" ]; then BIN_DIR=$(dirname "$PRIDE_SCP_BIN"); fi
 for d in "$INPUT_BUNDLE" "$OUT" "$(dirname "$ACCESSIONS")" "$TEMP" \
          ${RESOLVED_SDRF_DIR:+"$RESOLVED_SDRF_DIR"} ${DESIGN_DISCOVERY_DIR:+"$DESIGN_DISCOVERY_DIR"} \
-         ${PRIDEQC_WORK_DIR:+"$PRIDEQC_WORK_DIR"} ${BIN_DIR:+"$BIN_DIR"} ${EXTRA_BINDS:-}; do
+         ${PRIDEQC_WORK_DIR:+"$PRIDEQC_WORK_DIR"} ${ONTOLOGY_LABELS:+"$(dirname "$ONTOLOGY_LABELS")"} \
+         ${BIN_DIR:+"$BIN_DIR"} ${EXTRA_BINDS:-}; do
   [ -n "${BOUND[$d]:-}" ] && continue
   BOUND[$d]=1
   BINDS+=(--bind "$d:$d")
 done
-CLI=("$CONTAINER_BIN" exec --cleanenv "${BINDS[@]}" "$PRIDE_SCP_SIF" /usr/bin/env "HOME=$TEMP/home")
+AGENT_ENV=()
+[ "${DESIGN_LEGEND:-}" = 1 ] && AGENT_ENV+=("PRIDE_SCP_DESIGN_LEGEND=1")
+[ -n "${ONTOLOGY_LABELS:-}" ] && AGENT_ENV+=("PRIDE_SCP_ONTOLOGY_LABELS=$ONTOLOGY_LABELS")
+CLI=("$CONTAINER_BIN" exec --cleanenv "${BINDS[@]}" "$PRIDE_SCP_SIF" /usr/bin/env "HOME=$TEMP/home" "${AGENT_ENV[@]}")
 
 # The validator must run inside the container, so check it there.
 "${CLI[@]}" sh -c 'command -v "$1" >/dev/null && "$1" --help >/dev/null' _ "$PARSE_SDRF" \
   || { echo "ERROR: validator '$PARSE_SDRF' is not executable inside $PRIDE_SCP_SIF" >&2; exit 2; }
 
-# The loopback port is visible to other jobs on the node. Accept the server only
-# when the listening socket belongs to this job's own ollama process. `ss -p`
+# The loopback port is visible to other jobs on the node, including other jobs
+# of the same user. Accept the server only when the listening socket belongs to
+# a process descended from this job's `ollama serve` launch (SERVER_PID). `ss -p`
 # shows the owner only for processes of the current user, so a listener with no
 # visible owner is never accepted.
+descends_from_server() {
+  local pid=$1
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    [ "$pid" = "$SERVER_PID" ] && return 0
+    pid=$(awk '/^PPid:/ {print $2}' "/proc/$pid/status" 2>/dev/null)
+  done
+  return 1
+}
 port_owned_by_ollama() {
-  local listeners
+  local listeners pid
   listeners=$(ss -ltnpH "sport = :$PORT" 2>/dev/null)
-  [[ $listeners == *'users:(("ollama"'* ]] && return 0
+  if [[ $listeners == *'users:(("ollama"'* ]]; then
+    pid=$(sed -n 's/.*users:(("ollama",pid=\([0-9]*\).*/\1/p' <<< "$listeners" | head -1)
+    descends_from_server "$pid" && return 0
+    echo "ERROR: port $PORT is held by an ollama server of another job: $listeners" >&2
+    exit 2
+  fi
   if [[ $listeners == *'users:'* ]]; then
     echo "ERROR: port $PORT is held by another process: $listeners" >&2
     exit 2
@@ -101,7 +121,7 @@ port_owned_by_ollama() {
 SERVER_PID=$!
 READY=0
 for _ in $(seq 1 90); do
-  if port_owned_by_ollama && curl --silent --fail "http://$HOST/api/version" >/dev/null; then READY=1; break; fi
+  if port_owned_by_ollama && curl --silent --fail --max-time 5 "http://$HOST/api/version" >/dev/null; then READY=1; break; fi
   kill -0 "$SERVER_PID" 2>/dev/null || { tail -80 "$LOGS/ollama.log"; exit 2; }
   sleep 2
 done
