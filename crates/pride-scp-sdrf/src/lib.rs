@@ -9901,11 +9901,75 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
+    issues.extend(apply_explicit_technical_replicates(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
     ));
     issues
+}
+
+/// Recover technical replicate numbers only from an explicit, unambiguous
+/// per-data-file claim.  In particular, do not derive a number from file
+/// ordering, occurrence, or a run name: those heuristics turn independent
+/// acquisitions into technical replicates and are unsafe.
+fn apply_explicit_technical_replicates(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let (Some(file_idx), Some(technical_idx)) = (
+        header_first_index(headers, "comment[data file]"),
+        header_first_index(headers, "comment[technical replicate]"),
+    ) else {
+        return Vec::new();
+    };
+    let mut by_file = BTreeMap::<String, BTreeSet<String>>::new();
+    for value in evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|value| value.field == "technical_replicate")
+    {
+        let Ok(number) = value.value.trim().parse::<u32>() else {
+            continue;
+        };
+        if number == 0 {
+            continue;
+        }
+        by_file
+            .entry(value.data_file.to_ascii_lowercase())
+            .or_default()
+            .insert(number.to_string());
+    }
+    let assignments = by_file
+        .into_iter()
+        .filter(|(_, values)| values.len() == 1)
+        .map(|(file, values)| (file, values.into_iter().next().unwrap()))
+        .collect::<BTreeMap<_, _>>();
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        let file = data_file_basename(&row[file_idx]).to_ascii_lowercase();
+        let Some(value) = assignments.get(&file) else {
+            continue;
+        };
+        if is_missing_cell_value(&row[technical_idx]) {
+            row[technical_idx] = value.clone();
+            applied += 1;
+        }
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "explicit_technical_replicate_applied".into(),
+        row: 0,
+        column: "comment[technical replicate]".into(),
+        message: format!(
+            "recovered {applied} technical replicate value(s) from unambiguous explicit depositor/run evidence"
+        ),
+    }]
 }
 
 /// Run-level rows of an isobaric multiplex (label is a generic TMT/iTRAQ term
@@ -13010,7 +13074,24 @@ fn enrich_existing_sdrf_rows(
         set_missing(row, idx("assay name"), assay_from_data);
         let row_organism =
             row_scoped_organism_from_evidence(&source_name, &data_file_name, &evidence.evidence)
-                .or_else(|| row_scoped_organism_from_identity(&source_name, &data_file_name));
+                .or_else(|| row_scoped_organism_from_identity(&source_name, &data_file_name))
+                .and_then(|candidate| {
+                    if candidate == "not applicable" {
+                        return Some(candidate);
+                    }
+                    let declared = declared_specific_organisms(&evidence.evidence);
+                    if declared.is_empty() {
+                        return Some(candidate);
+                    }
+                    let declared_names = declared
+                        .iter()
+                        .map(|(key, (name, _))| (key.clone(), name.clone()))
+                        .collect::<BTreeMap<_, _>>();
+                    declared
+                        .get(&normalize_project_organism(candidate.clone()).to_ascii_lowercase())
+                        .map(|(name, _)| name.clone())
+                        .or_else(|| declared_taxon_match(&candidate, &declared_names))
+                });
         set_missing(
             row,
             idx("characteristics[organism]"),
@@ -13193,6 +13274,25 @@ fn enrich_existing_sdrf_rows(
                 &data_file_name,
                 &evidence.evidence,
             )
+            .and_then(|candidate| {
+                let declared_names = evidence
+                    .evidence
+                    .iter()
+                    .filter(|item| {
+                        item.source_kind == "pride_project"
+                            && item.source_label.starts_with("project:instruments[")
+                            && item.source_label.ends_with("].name")
+                    })
+                    .count();
+                if declared_names == 0 {
+                    return Some(candidate);
+                }
+                let name = candidate
+                    .strip_prefix("NT=")
+                    .and_then(|value| value.split(';').next())
+                    .unwrap_or(candidate.as_str());
+                project_declared_instrument(&evidence.evidence, name).map(|_| candidate)
+            })
             .or_else(|| {
                 concrete_proposal_value(&proposal.instrument)
                     .map(|value| serialized_instrument_value(&value))
@@ -19627,6 +19727,63 @@ mod tests {
     }
 
     #[test]
+    fn explicit_technical_replicates_recover_by_file_but_reject_conflicts() {
+        let mut evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold {
+                row_values: vec![
+                    DepositorRowValue {
+                        data_file: "run_a.raw".into(),
+                        field: "technical_replicate".into(),
+                        value: "2".into(),
+                        source: "table:1".into(),
+                    },
+                    DepositorRowValue {
+                        data_file: "run_b.raw".into(),
+                        field: "technical_replicate".into(),
+                        value: "1".into(),
+                        source: "table:2".into(),
+                    },
+                    DepositorRowValue {
+                        data_file: "run_b.raw".into(),
+                        field: "technical_replicate".into(),
+                        value: "2".into(),
+                        source: "run:3".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        let headers = vec![
+            "comment[data file]".into(),
+            "comment[technical replicate]".into(),
+        ];
+        let mut rows = vec![
+            vec!["run_a.raw".into(), "not available".into()],
+            vec!["run_b.raw".into(), "not available".into()],
+        ];
+        let issues = apply_explicit_technical_replicates(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][1], "2");
+        assert_eq!(rows[1][1], "not available");
+        assert_eq!(issues[0].code, "explicit_technical_replicate_applied");
+
+        evidence.metadata_scaffold.row_values.clear();
+        rows[0][1] = "not available".into();
+        assert!(apply_explicit_technical_replicates(&headers, &mut rows, &evidence).is_empty());
+        assert_eq!(rows[0][1], "not available");
+    }
+
+    #[test]
     fn existing_rows_get_validator_required_defaults_and_factor_columns_last() {
         let evidence = DatasetEvidence {
             accession: "PXD000001".into(),
@@ -22465,6 +22622,86 @@ mod v18_generalization_tests {
             prideqc_runtime: None,
             template_context: Default::default(),
         }
+    }
+
+    #[test]
+    fn explicit_technical_replicate_claims_fill_matching_files_only() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![DepositorRowValue {
+            data_file: "sample-a.raw".into(),
+            field: "technical_replicate".into(),
+            value: "2".into(),
+            source: "design.tsv:4".into(),
+        }];
+        let evidence = evidence_with(scaffold);
+        let headers = vec![
+            "comment[data file]".into(),
+            "comment[technical replicate]".into(),
+        ];
+        let mut rows = vec![
+            vec!["sample-a.raw".into(), "not available".into()],
+            vec!["sample-b.raw".into(), "not available".into()],
+        ];
+
+        let issues = apply_explicit_technical_replicates(&headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][1], "2");
+        assert_eq!(rows[1][1], "not available");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "explicit_technical_replicate_applied"));
+    }
+
+    #[test]
+    fn explicit_technical_replicate_claims_fail_closed_on_conflicting_values() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![
+            DepositorRowValue {
+                data_file: "sample.raw".into(),
+                field: "technical_replicate".into(),
+                value: "1".into(),
+                source: "design.tsv:4".into(),
+            },
+            DepositorRowValue {
+                data_file: "sample.raw".into(),
+                field: "technical_replicate".into(),
+                value: "2".into(),
+                source: "supplement.tsv:8".into(),
+            },
+        ];
+        let evidence = evidence_with(scaffold);
+        let headers = vec![
+            "comment[data file]".into(),
+            "comment[technical replicate]".into(),
+        ];
+        let mut rows = vec![vec!["sample.raw".into(), "not available".into()]];
+
+        let issues = apply_explicit_technical_replicates(&headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][1], "not available");
+        assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn explicit_technical_replicate_claim_does_not_overwrite_existing_value() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![DepositorRowValue {
+            data_file: "sample.raw".into(),
+            field: "technical_replicate".into(),
+            value: "2".into(),
+            source: "design.tsv:4".into(),
+        }];
+        let evidence = evidence_with(scaffold);
+        let headers = vec![
+            "comment[data file]".into(),
+            "comment[technical replicate]".into(),
+        ];
+        let mut rows = vec![vec!["sample.raw".into(), "7".into()]];
+
+        let issues = apply_explicit_technical_replicates(&headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][1], "7");
+        assert!(issues.is_empty());
     }
 
     #[test]

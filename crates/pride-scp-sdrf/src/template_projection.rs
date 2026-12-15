@@ -4075,6 +4075,149 @@ mod tests {
     }
 
     #[test]
+    fn publication_only_dda_and_dia_recovery_is_supported() {
+        let dda = vec![crate::EvidenceItem {
+            id: "DDA".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "Peptides were analyzed by data-dependent acquisition.".into(),
+        }];
+        assert_eq!(
+            acquisition_from_evidence(&dda).map(|v| v.0),
+            Some("NT=data-dependent acquisition;AC=PRIDE:0000627")
+        );
+
+        let dia = vec![crate::EvidenceItem {
+            id: "DIA".into(),
+            source_kind: "publication_text".into(),
+            source_label: "supplement_methods.txt".into(),
+            text: "Samples were measured using SWATH data-independent acquisition.".into(),
+        }];
+        assert_eq!(
+            acquisition_from_evidence(&dia).map(|v| v.0),
+            Some("Data-independent acquisition")
+        );
+    }
+
+    #[test]
+    fn publication_only_mixed_acquisition_evidence_remains_unresolved() {
+        let evidence = vec![
+            crate::EvidenceItem {
+                id: "DDA".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "publication_methods.txt".into(),
+                text: "The DDA run was analyzed first.".into(),
+            },
+            crate::EvidenceItem {
+                id: "DIA".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "publication_methods.txt".into(),
+                text: "The DIA run was analyzed second.".into(),
+            },
+        ];
+        assert!(acquisition_from_evidence(&evidence).is_none());
+    }
+
+    #[test]
+    fn publication_only_label_recovery_rejects_ambiguous_chemistries() {
+        let tmt = vec![crate::EvidenceItem {
+            id: "TMT".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "Peptides were labeled with TMTpro reagents.".into(),
+        }];
+        assert_eq!(
+            label_from_evidence(&tmt).map(|v| v.0),
+            Some("NT=TMT;AC=PRIDE:0000314")
+        );
+
+        let ambiguous = vec![crate::EvidenceItem {
+            id: "MIX".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "TMT and SILAC were used in different experiments.".into(),
+        }];
+        assert!(label_from_evidence(&ambiguous).is_none());
+    }
+
+    #[test]
+    fn publication_only_dda_evidence_recovers_acquisition() {
+        let evidence = vec![crate::EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "The samples were analyzed by data-dependent acquisition.".into(),
+        }];
+        let (term, source) = acquisition_from_evidence(&evidence).expect("DDA evidence");
+        assert_eq!(term, "NT=data-dependent acquisition;AC=PRIDE:0000627");
+        assert!(source.contains("E0001"));
+    }
+
+    #[test]
+    fn publication_only_dia_evidence_recovers_acquisition() {
+        let evidence = vec![crate::EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "publication".into(),
+            source_label: "supplementary_methods.pdf".into(),
+            text: "Peptides were measured using data-independent acquisition.".into(),
+        }];
+        let (term, source) = acquisition_from_evidence(&evidence).expect("DIA evidence");
+        assert_eq!(term, "Data-independent acquisition");
+        assert!(source.contains("E0001"));
+    }
+
+    #[test]
+    fn mixed_publication_acquisition_evidence_remains_unresolved() {
+        let evidence = vec![
+            crate::EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "publication_methods.txt".into(),
+                text: "One cohort used DDA.".into(),
+            },
+            crate::EvidenceItem {
+                id: "E0002".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "publication_methods.txt".into(),
+                text: "A second cohort used DIA.".into(),
+            },
+        ];
+        assert!(acquisition_from_evidence(&evidence).is_none());
+    }
+
+    #[test]
+    fn publication_only_label_evidence_recovers_one_chemistry() {
+        let evidence = vec![crate::EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "Peptides were labeled with TMTpro reagents.".into(),
+        }];
+        let (term, source) = label_from_evidence(&evidence).expect("label evidence");
+        assert_eq!(term, "NT=TMT;AC=PRIDE:0000314");
+        assert!(source.contains("E0001"));
+    }
+
+    #[test]
+    fn mixed_publication_label_evidence_remains_unresolved() {
+        let evidence = vec![
+            crate::EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "publication".into(),
+                source_label: "manuscript.txt".into(),
+                text: "The discovery arm used TMT.".into(),
+            },
+            crate::EvidenceItem {
+                id: "E0002".into(),
+                source_kind: "publication".into(),
+                source_label: "supplement.txt".into(),
+                text: "The validation arm used SILAC.".into(),
+            },
+        ];
+        assert!(label_from_evidence(&evidence).is_none());
+    }
+
+    #[test]
     fn row_scoped_organism_evidence_replaces_mixed_project_broadcast() {
         let headers = vec![
             "source name".into(),
