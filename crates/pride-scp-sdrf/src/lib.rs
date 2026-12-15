@@ -23762,6 +23762,39 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn depositor_factor_row_values_are_added_and_projected() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![
+            DepositorRowValue {
+                data_file: "minus1WT.raw".into(),
+                field: "factor value[DHX35 variant]".into(),
+                value: "WT".into(),
+                source: "design.tsv:2".into(),
+            },
+            DepositorRowValue {
+                data_file: "minus1WT.raw".into(),
+                field: "factor value[ATP treatment]".into(),
+                value: "absence of ATP".into(),
+                source: "design.tsv:2".into(),
+            },
+        ];
+        let evidence = evidence_with(scaffold);
+        let mut headers = vec!["comment[data file]".into()];
+        let mut rows = vec![vec!["minus1WT.raw".into()]];
+        apply_depositor_row_values(&mut headers, &mut rows, &evidence);
+        let variant = headers
+            .iter()
+            .position(|h| h == "factor value[DHX35 variant]")
+            .expect("factor variant header");
+        let atp = headers
+            .iter()
+            .position(|h| h == "factor value[ATP treatment]")
+            .expect("factor treatment header");
+        assert_eq!(rows[0][variant], "WT");
+        assert_eq!(rows[0][atp], "absence of ATP");
+    }
+
+    #[test]
     fn late_row_pass_applies_source_backed_depositor_organisms() {
         let mut scaffold = DeterministicMetadataScaffold::default();
         scaffold.row_values = vec![DepositorRowValue {
