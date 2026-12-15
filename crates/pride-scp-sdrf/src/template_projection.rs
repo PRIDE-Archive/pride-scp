@@ -5672,14 +5672,20 @@ mod tests {
                 "Samples were run in technical triplicates.",
                 &["A_Run1.raw", "B_Run2.raw"]
             ),
-            None
+            Some(vec![
+                "not available".to_string(),
+                "not available".to_string(),
+            ])
         );
         assert_eq!(
             technical_replicate_column(
                 "Samples were run in technical triplicates.",
                 &["S_Run1_Run3.raw", "S_Run2_Run3.raw"]
             ),
-            None
+            Some(vec![
+                "not available".to_string(),
+                "not available".to_string(),
+            ])
         );
         assert_eq!(
             technical_replicate_column(
