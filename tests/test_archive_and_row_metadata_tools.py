@@ -547,6 +547,34 @@ class DepositorRowMetadataTest(unittest.TestCase):
         got = {r["data_file"]: r["value"] for r in rows}
         self.assertEqual(got, {"run_1.d.zip": "WT", "run_2.d.zip": "KO", "run_3.d.zip": "WT", "sc_1.wiff.scan": "WT"})
 
+    def test_run_labels_resolve_unique_short_sample_ids(self):
+        labels_tool = load("run_labels")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.tsv"
+            path.write_text(
+                "ID\ttreatment\treplicate\n"
+                "sample01\tcontrol\t1\n"
+                "sample02\ttreated\t2\n"
+                "sample03\tcontrol\t3\n"
+            )
+            known = {
+                "run_sample01.raw": "run_sample01.raw",
+                "run_sample02.raw": "run_sample02.raw",
+                "run_sample03.raw": "run_sample03.raw",
+            }
+            rows = labels_tool.run_labels("PXD000001", [path], known)
+        got = {(r["data_file"], r["column"]): r["value"] for r in rows}
+        self.assertEqual(got[("run_sample01.raw", "treatment")], "control")
+        self.assertEqual(got[("run_sample02.raw", "replicate")], "2")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ambiguous.tsv"
+            path.write_text("ID\ttreatment\nsample01\tcontrol\n")
+            known = {
+                "left_sample01.raw": "left_sample01.raw",
+                "right_sample01.raw": "right_sample01.raw",
+            }
+            self.assertEqual(labels_tool.run_labels("PXD000001", [path], known), [])
+
     def test_xlsx_merged_organism_cells_fill_rows(self):
         data = xlsx_bytes(
             [["File Name", "Organism"], ["a.raw", "Ecoli"], ["b.raw", ""], ["c.raw", "Bsubtilis"]],

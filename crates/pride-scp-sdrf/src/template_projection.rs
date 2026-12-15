@@ -489,6 +489,64 @@ fn explicit_run_label_values(
         .collect()
 }
 
+fn explicit_run_label_free_values(
+    labels: &[crate::design_legend::RunLabel],
+    files: &[String],
+) -> BTreeMap<(String, String), (String, String)> {
+    let file_set = files
+        .iter()
+        .map(|file| file.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    let mut columns = BTreeMap::<String, BTreeSet<String>>::new();
+    for label in labels {
+        let file = label.data_file.trim().to_ascii_lowercase();
+        let column = label.column.trim().to_ascii_lowercase();
+        let negative_treatment = label.value.trim() == "-"
+            && (column.contains("tetracyclin")
+                || column.contains("antibiotic")
+                || column.contains("treatment")
+                || column.ends_with("|medium"));
+        if file_set.contains(&file)
+            && !label.value.trim().is_empty()
+            && (!is_missing(&label.value) || negative_treatment)
+        {
+            columns.entry(file).or_default().insert(column);
+        }
+    }
+    columns
+        .into_iter()
+        .filter_map(|(file, names)| {
+            let has_label = names.iter().any(|name| {
+                name == "label"
+                    || name.contains("pulldown")
+                    || name.contains("sample label")
+                    || name.contains("sample_label")
+                    || name == "condition"
+                    || name.contains("channel")
+                    || name.contains("tmt")
+                    || name.contains("itraq")
+            });
+            let has_treatment = names.iter().any(|name| {
+                name.contains("tetracyclin")
+                    || name.contains("antibiotic")
+                    || name.contains("treatment")
+                    || name == "medium"
+            });
+            if has_label || !has_treatment {
+                return None;
+            }
+            Some((
+                (file, "comment[label]".into()),
+                (
+                    "label free sample".into(),
+                    "depositor run table has treatment/replicate metadata but no labeling column"
+                        .into(),
+                ),
+            ))
+        })
+        .collect()
+}
+
 fn single<'a>(values: impl Iterator<Item = &'a String>) -> Option<String> {
     let set: BTreeSet<String> = values.map(|v| v.trim().to_string()).collect();
     (set.len() == 1).then(|| set.into_iter().next().unwrap())
@@ -2742,7 +2800,10 @@ pub(crate) fn project_to_templates(
         .into_iter()
         .collect();
     let run_label_organism = run_label_organisms(facts, &ctx.run_labels, &unique_files);
-    let explicit_run_values = explicit_run_label_values(&ctx.run_labels, &unique_files);
+    let mut explicit_run_values = explicit_run_label_values(&ctx.run_labels, &unique_files);
+    for (key, value) in explicit_run_label_free_values(&ctx.run_labels, &unique_files) {
+        explicit_run_values.entry(key).or_insert(value);
+    }
     let run_reps = run_token_replicates(&unique_files, tech_reps);
     let repeat_reps = paired_repeat_replicates(&unique_files, tech_reps);
     let sample_reps = sample_suffix_replicates(&unique_files, tech_reps);
@@ -3860,6 +3921,43 @@ mod tests {
             Some("2")
         );
         assert!(!values.contains_key(&("run_2.raw".into(), "comment[label]".into())));
+    }
+
+    #[test]
+    fn treatment_only_run_tables_mark_unlabeled_files_as_label_free() {
+        let labels = vec![
+            crate::design_legend::RunLabel {
+                data_file: "sample_1.raw".into(),
+                column: "source.tsv||tetracyclin".into(),
+                value: "-".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "sample_1.raw".into(),
+                column: "replicate".into(),
+                value: "1".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "sample_2.raw".into(),
+                column: "source.tsv||tetracyclin".into(),
+                value: "+".into(),
+            },
+        ];
+        let values = explicit_run_label_free_values(
+            &labels,
+            &["sample_1.raw".into(), "sample_2.raw".into()],
+        );
+        assert_eq!(
+            values
+                .get(&("sample_1.raw".into(), "comment[label]".into()))
+                .map(|(value, _)| value.as_str()),
+            Some("label free sample")
+        );
+        assert_eq!(
+            values
+                .get(&("sample_2.raw".into(), "comment[label]".into()))
+                .map(|(value, _)| value.as_str()),
+            Some("label free sample")
+        );
     }
 
     #[test]
