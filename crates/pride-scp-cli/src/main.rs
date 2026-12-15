@@ -333,6 +333,37 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Validate a corpus with two independent parse_sdrf installations and
+    /// write a hash manifest, validation reports, audit copy, and optional archive.
+    SdrfReleaseGate {
+        /// Directory containing generated `*.sdrf.tsv` files. Subdirectories are searched.
+        #[arg(long)]
+        sdrf_dir: PathBuf,
+        #[arg(long = "accession")]
+        accessions: Vec<String>,
+        #[arg(long)]
+        accessions_file: Option<PathBuf>,
+        /// Current/primary parse_sdrf installation.
+        #[arg(long)]
+        validator_main: PathBuf,
+        /// Compatibility parse_sdrf installation, for example 0.1.6.
+        #[arg(long)]
+        validator_016: PathBuf,
+        #[arg(long, default_value = "ms-proteomics")]
+        template: String,
+        /// Destination package directory.
+        #[arg(long)]
+        output: PathBuf,
+        /// Optional scientific-agent audit TSV to copy into the package.
+        #[arg(long)]
+        semantic_audit: Option<PathBuf>,
+        /// Optional tar.gz path outside the package directory.
+        #[arg(long)]
+        archive: Option<PathBuf>,
+        /// Replace an existing non-empty package directory.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 fn init_logging(default_level: &str) {
@@ -717,6 +748,39 @@ async fn main() -> Result<()> {
                 progress,
             })
             .await?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        Command::SdrfReleaseGate {
+            sdrf_dir,
+            accessions,
+            accessions_file,
+            validator_main,
+            validator_016,
+            template,
+            output,
+            semantic_audit,
+            archive,
+            force,
+        } => {
+            log::info!(
+                "command=sdrf-release-gate sdrf_dir={} output={} template={}",
+                sdrf_dir.display(),
+                output.display(),
+                template
+            );
+            let summary =
+                pride_scp_sdrf::run_sdrf_release_gate(&pride_scp_sdrf::SdrfReleaseGateOptions {
+                    sdrf_dir,
+                    accessions,
+                    accessions_file,
+                    validator_main,
+                    validator_016,
+                    template,
+                    output_dir: output,
+                    semantic_audit,
+                    archive,
+                    force,
+                })?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
     }

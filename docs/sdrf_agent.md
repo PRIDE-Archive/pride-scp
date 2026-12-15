@@ -85,6 +85,35 @@ $B sdrf-agent --accessions-file accessions.txt --snapshot data/snapshot \
   --external-validator-template single-cell --output work/sdrf
 ```
 
+## Corpus release gate
+
+After generation, `sdrf-release-gate` performs the independent release checks
+used for a submission package. It discovers exactly one SDRF per requested
+accession, copies the unchanged files into a package directory, runs two
+independent `parse_sdrf` installations, records every validator report, writes
+`MANIFEST.tsv` with row counts and SHA-256 hashes, and optionally copies the
+scientific-agent audit and creates a tarball. Any missing, duplicate, or failed
+accession makes the command exit nonzero.
+
+```bash
+$B sdrf-release-gate \
+  --sdrf-dir work/sdrf \
+  --accessions-file accessions.txt \
+  --validator-main "$HOME/.venvs/pride-scp-sdrf-main/bin/parse_sdrf" \
+  --validator-016 "$HOME/.venvs/pride-scp-sdrf-016/bin/parse_sdrf" \
+  --template ms-proteomics \
+  --semantic-audit work/scientific_agent_results.tsv \
+  --output work/submission_u50 \
+  --archive work/submission_u50.tar.gz \
+  --force
+```
+
+The package contains `release_gate_summary.json`, `validation/`, `MANIFEST.tsv`,
+`README.validation.txt`, `sdrf/`, and an optional `audit/` copy. The gate checks
+schema/template validation and is intentionally separate from semantic review:
+the audit remains visible rather than being treated as proof that every
+source-to-file mapping is resolved.
+
 Optional: `--prideqc --prideqc-install-if-missing --prideqc-work-dir DIR` reads
 observed TMT reporter channels from deposited RAW files. See
 [`sdrf_prideqc_tool.md`](sdrf_prideqc_tool.md).

@@ -21,6 +21,7 @@ mod design_discovery;
 mod design_legend;
 mod late_library_acquisition;
 mod parameter_evidence;
+mod release_gate;
 mod sample_information;
 mod scientific_agent;
 mod template_cell_lines;
@@ -36,6 +37,7 @@ pub use parameter_evidence::{
     parse_parameters_file, parse_parameters_text, SearchParameterEvidenceClaim,
     SearchParameterEvidenceKind,
 };
+pub use release_gate::{run_sdrf_release_gate, SdrfReleaseGateOptions, SdrfReleaseGateSummary};
 pub use sample_information::{
     index_sample_label_claims, parse_sample_group_information, parse_sample_information,
     ClaimProvenance, SampleGroupClaim, SampleGroupInformationParser, SampleInformationParser,
