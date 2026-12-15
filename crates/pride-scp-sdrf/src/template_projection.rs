@@ -2932,13 +2932,17 @@ pub(crate) fn project_to_templates(
         inferred
     };
     if !unique_files.is_empty()
-        && (!tech_reps
+        && (tech_reps
             || covered_tech_files.len() == unique_files.len()
             || (lettered_prmt1_project && !covered_tech_files.is_empty()))
         && !ordered
             .iter()
             .any(|name| name == "comment[technical replicate]")
     {
+        // Injection-scope evidence establishes that this is a required
+        // technical-replicate field even when the available evidence cannot
+        // assign a number to each file. Keep the column and retain
+        // `not available` per row rather than dropping the schema field.
         let at = ordered
             .iter()
             .position(|name| name == "comment[sdrf version]")
@@ -3495,6 +3499,7 @@ pub(crate) fn project_to_templates(
     // accepts it when it is absent.
     let unresolved_recommended: Vec<String> = columns
         .iter()
+        .filter(|c| c.name != "comment[technical replicate]")
         .filter(|c| !c.is_required() && c.is_recommended() && c.forbids_not_available())
         .map(|c| c.name.clone())
         .collect();
@@ -5626,10 +5631,16 @@ mod tests {
                 "{protocol}"
             );
         }
-        // Injection wording without a file name number stays unresolved.
+        assert!(mentions_technical_replicates(&protocol_facts(
+            "Samples were run in technical triplicates.",
+            "",
+        )));
         assert_eq!(
-            technical_replicate_column("Each sample was injected in duplicate.", &files),
-            None
+            technical_replicate_column(
+                "Samples were run in technical triplicates.",
+                &["sample_TR1.raw", "sample_unknown.raw"],
+            ),
+            Some(vec!["1".to_string(), "not available".to_string()])
         );
         // File-level evidence still gives the number.
         assert_eq!(
