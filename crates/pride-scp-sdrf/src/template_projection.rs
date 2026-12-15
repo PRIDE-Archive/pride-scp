@@ -2369,7 +2369,16 @@ fn dda_by_absence(facts: &ProjectFacts, files: &[String]) -> Option<(&'static st
 /// curated cleavage agents contain this enzyme (Trypsin/P counts as trypsin)
 /// in 0.986 of the projects with one named enzyme (3964/4019, even
 /// accessions) and 0.986 (3959/4017, odd).
-fn protocol_enzyme(facts: &ProjectFacts) -> Option<(String, String)> {
+///
+/// When the compact project protocols omit the digestion step, use manuscript
+/// or supplement evidence only if all relevant evidence items agree on one
+/// recognized enzyme. This avoids broadcasting a protease mentioned in an
+/// unrelated assay or a lysis reagent while recovering common publication-only
+/// method details.
+fn protocol_enzyme(
+    facts: &ProjectFacts,
+    evidence: &[crate::EvidenceItem],
+) -> Option<(String, String)> {
     let own = format!("{}\n{}", facts.sample_protocol, facts.data_protocol);
     let enzymes = named_enzymes(&own);
     if !enzymes.is_empty() {
@@ -2433,12 +2442,51 @@ fn protocol_enzyme(facts: &ProjectFacts) -> Option<(String, String)> {
     // one other accession: the referenced protocols name one enzyme in 5
     // projects (even accessions), and it is the curated enzyme in 5. There is
     // no such odd project.
-    one_enzyme(&facts.referenced_protocol).map(|t| {
-        (
-            t.to_string(),
+    if let Some(term) = one_enzyme(&facts.referenced_protocol) {
+        return Some((
+            term.to_string(),
             "the protocol of the referenced project names one enzyme".to_string(),
-        )
-    })
+        ));
+    }
+
+    let mut manuscript_terms = BTreeSet::new();
+    let mut sources = BTreeSet::new();
+    for item in evidence {
+        let source = format!("{} {}", item.source_kind, item.source_label).to_ascii_lowercase();
+        let is_method_source = [
+            "protocol",
+            "manuscript",
+            "publication",
+            "fulltext",
+            "supplement",
+            "methods",
+        ]
+        .iter()
+        .any(|marker| source.contains(marker));
+        if !is_method_source {
+            continue;
+        }
+        let terms = named_enzymes(&item.text);
+        if terms.is_empty() {
+            continue;
+        }
+        for term in terms {
+            manuscript_terms.insert(term);
+        }
+        sources.insert(item.id.clone());
+    }
+    if manuscript_terms.len() == 1 {
+        return manuscript_terms.into_iter().next().map(|term| {
+            (
+                term.to_string(),
+                format!(
+                    "manuscript or supplement evidence items {:?} name one recognized enzyme",
+                    sources
+                ),
+            )
+        });
+    }
+    None
 }
 
 const TRYPSIN: &str = "NT=Trypsin;AC=MS:1001251";
@@ -2802,7 +2850,7 @@ pub(crate) fn project_to_templates(
     let declared_fraction_count = declared_fraction_count(facts);
     let tech_reps = injection_tech_reps;
     let acquisition = acquisition_from_text(facts);
-    let enzyme = protocol_enzyme(facts);
+    let enzyme = protocol_enzyme(facts, &evidence.evidence);
     let files: Vec<String> = data_col
         .map(|j| project_rows.iter().map(|r| r[j].clone()).collect())
         .unwrap_or_default();
@@ -3903,6 +3951,32 @@ mod tests {
     }
 
     #[test]
+    fn manuscript_backed_single_enzyme_fills_missing_cleavage() {
+        let facts = ProjectFacts::default();
+        let evidence = vec![crate::EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "Proteins were digested overnight with sequencing-grade trypsin.".into(),
+        }];
+        let (term, source) = protocol_enzyme(&facts, &evidence).expect("one enzyme");
+        assert_eq!(term, TRYPSIN);
+        assert!(source.contains("E0001"));
+    }
+
+    #[test]
+    fn manuscript_backed_conflicting_enzymes_remain_unresolved() {
+        let facts = ProjectFacts::default();
+        let evidence = vec![crate::EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "One assay used trypsin and a second assay used chymotrypsin.".into(),
+        }];
+        assert!(protocol_enzyme(&facts, &evidence).is_none());
+    }
+
+    #[test]
     fn row_scoped_organism_evidence_replaces_mixed_project_broadcast() {
         let headers = vec![
             "source name".into(),
@@ -4830,7 +4904,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            protocol_enzyme(&lysc).map(|e| e.0),
+            protocol_enzyme(&lysc, &[]).map(|e| e.0),
             Some("NT=Lys-C;AC=MS:1001309".into())
         );
         for spelling in ["Lys–C", "Lys‑C", "Lys—C"] {
@@ -4839,7 +4913,7 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(
-                protocol_enzyme(&unicode_lysc).map(|e| e.0),
+                protocol_enzyme(&unicode_lysc, &[]).map(|e| e.0),
                 Some("NT=Lys-C;AC=MS:1001309".into())
             );
         }
@@ -4848,20 +4922,20 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            protocol_enzyme(&two).map(|e| e.0),
+            protocol_enzyme(&two, &[]).map(|e| e.0),
             Some("NT=Lys-C;AC=MS:1001309 | NT=Trypsin;AC=MS:1001251".into())
         );
         let elastase = ProjectFacts {
             sample_protocol: "digested with elastase".into(),
             ..Default::default()
         };
-        assert!(protocol_enzyme(&elastase).is_none());
+        assert!(protocol_enzyme(&elastase, &[]).is_none());
         let chymotrypsin = ProjectFacts {
             sample_protocol: "digested with chymotrypsin".into(),
             ..Default::default()
         };
         assert_eq!(
-            protocol_enzyme(&chymotrypsin).map(|e| e.0),
+            protocol_enzyme(&chymotrypsin, &[]).map(|e| e.0),
             Some("NT=Chymotrypsin;AC=MS:1001306".into())
         );
         // No enzyme in the own protocols: the referenced project's protocols.
@@ -4871,7 +4945,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            protocol_enzyme(&referenced).map(|e| e.0),
+            protocol_enzyme(&referenced, &[]).map(|e| e.0),
             Some("NT=Trypsin;AC=MS:1001251".into())
         );
         let own_two = ProjectFacts {
@@ -4880,7 +4954,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            protocol_enzyme(&own_two).map(|e| e.0),
+            protocol_enzyme(&own_two, &[]).map(|e| e.0),
             Some("NT=Lys-C;AC=MS:1001309 | NT=Trypsin;AC=MS:1001251".into())
         );
         // Protocols "Not available": trypsin from the project description,
@@ -4893,7 +4967,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            protocol_enzyme(&described).map(|e| e.0),
+            protocol_enzyme(&described, &[]).map(|e| e.0),
             Some("NT=Trypsin;AC=MS:1001251".into())
         );
         let tube_gel = ProjectFacts {
@@ -4902,7 +4976,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            protocol_enzyme(&tube_gel).map(|e| e.0),
+            protocol_enzyme(&tube_gel, &[]).map(|e| e.0),
             Some("NT=Trypsin;AC=MS:1001251".into())
         );
         // Another enzyme in the description gives no value.
@@ -4910,12 +4984,12 @@ mod tests {
             description: "Proteins were digested with Lys-C.".into(),
             ..Default::default()
         };
-        assert!(protocol_enzyme(&described_lysc).is_none());
+        assert!(protocol_enzyme(&described_lysc, &[]).is_none());
         let described_two = ProjectFacts {
             description: "Digestion with trypsin and chymotrypsin.".into(),
             ..Default::default()
         };
-        assert!(protocol_enzyme(&described_two).is_none());
+        assert!(protocol_enzyme(&described_two, &[]).is_none());
         // Fractionation words about the LC columns of each run.
         let lc = ProjectFacts {
             sample_protocol: "Peptides were fractionated using a C18 PepMap pre-column hyphenated to an analytical column.".into(),
@@ -5440,8 +5514,9 @@ mod tests {
         assert!(injection_index_replicates(&missing, Some(3)).is_empty());
     }
 
-    /// The technical replicate cells, or `None` when the column has no value
-    /// in any row (the projection then leaves the recommended column out).
+    /// The technical replicate cells, or `None` only when the template does
+    /// not request the column. Unresolved rows retain `not available` so the
+    /// validator reports the missing evidence explicitly.
     fn technical_replicate_column(sample_protocol: &str, files: &[&str]) -> Option<Vec<String>> {
         let rows: Vec<Vec<String>> = files
             .iter()
@@ -5771,8 +5846,9 @@ mod tests {
             ),
             Some(strings(&["1", "2", "1", "2", "2", "1", "2", "1"]))
         );
-        // A file of another name family gets no value, so the column is
-        // not complete and stays out.
+        // A file of another name family remains unresolved, but the required
+        // column is preserved so downstream validation reports the exact
+        // missing evidence instead of treating the schema as absent.
         assert_eq!(
             technical_replicate_column(
                 protocol,
@@ -5784,7 +5860,13 @@ mod tests {
                     "QC_blank.raw",
                 ],
             ),
-            None
+            Some(strings(&[
+                "not available",
+                "not available",
+                "not available",
+                "not available",
+                "not available",
+            ]))
         );
         // Conflicts give no value: two repeat tokens, two repeats of one
         // base, a repeat with a technical replicate token, mostly unpaired
@@ -5815,10 +5897,10 @@ mod tests {
             ][..],
             &["a_1.raw", "a_repeat_1.raw", "a_2.raw"][..],
         ] {
-            assert_eq!(
-                technical_replicate_column(protocol, files),
-                None,
-                "{files:?}"
+            let values = technical_replicate_column(protocol, files).expect("required column");
+            assert!(
+                values.iter().all(|value| value == "not available"),
+                "{files:?}: {values:?}"
             );
         }
         // One complete pair is enough when nothing is unpaired; a stem
