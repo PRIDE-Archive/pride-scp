@@ -2578,9 +2578,9 @@ fn generic_run_label(facts: &ProjectFacts, files: &[String]) -> Option<(&'static
 }
 
 /// Recognize explicit isotope-labeling claims without treating every isotope
-/// mention as a sample label. The QconCAT branch requires both isotope/heavy
-/// wording and the standard name, while 15N and heavy-lysine claims require a
-/// labeling context.
+/// mention as a sample label. 15N and heavy-lysine claims require a labeling
+/// context. Internal standards such as QconCAT are intentionally excluded
+/// because they do not establish that the biological sample was labeled.
 fn explicit_isotope_label(text: &str) -> bool {
     let text = text
         .to_ascii_lowercase()
@@ -2601,12 +2601,7 @@ fn explicit_isotope_label(text: &str) -> bool {
     )
     .unwrap()
     .is_match(&text);
-    let qconcat = Regex::new(
-        r"(?:heavy|stable isotope|isotope)(?:[ -]+\w+){0,2}[ -]+label(?:ed|ing)?[^.]{0,100}\bqconcat\b|\bqconcat\b[^.]{0,100}(?:heavy|stable isotope|isotope)(?:[ -]+\w+){0,2}[ -]+label",
-    )
-    .unwrap()
-    .is_match(&text);
-    fifteen_n || heavy_lysine || qconcat
+    fifteen_n || heavy_lysine
 }
 
 /// True when no labeling reagent word occurs in the project record or the
@@ -2674,6 +2669,9 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     .join(" ");
     let turbo_tmt = Regex::new(r"(?i)\bturbo\s*-?\s*tmt\b").unwrap();
     let prose = turbo_tmt.replace_all(&prose, " ");
+    if explicit_isotope_label(&prose) {
+        return false;
+    }
     if re.is_match(&prose) || files.iter().any(|f| file_re.is_match(&f.replace('_', " "))) {
         return false;
     }
@@ -4493,7 +4491,6 @@ mod tests {
         for text in [
             "Peptides were labeled by 15N metabolic labeling.",
             "C13, N15 isotope labelled heavy lysine was incorporated into histone H3.",
-            "A heavy stable isotope-labeled QconCAT internal standard was added.",
         ] {
             let facts = ProjectFacts {
                 description: text.into(),
@@ -4503,6 +4500,7 @@ mod tests {
                 generic_run_label(&facts, &[]).map(|value| value.0),
                 Some("NT=isotope labeling;AC=PRIDE:0000310")
             );
+            assert!(!no_label_reagent(&facts, &[]));
         }
     }
 
