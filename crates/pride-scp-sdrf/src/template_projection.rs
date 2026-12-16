@@ -1543,6 +1543,42 @@ fn instrument_term(fact: &str) -> Option<String> {
         .then(|| format!("NT={};AC={accession}", name_of(fact)))
 }
 
+/// Instrument named by an explicit protocol branch and an unambiguous file
+/// family.  This is deliberately narrower than project-wide instrument
+/// fallback: methods can name different instruments for DIA, TMT, and SILAC
+/// acquisitions, while deposited split files often carry only the branch
+/// token in their names.  The value is used only when the protocol names one
+/// instrument for that branch and the file name selects that branch.
+fn branch_instrument_from_protocol(
+    facts: &ProjectFacts,
+    data_file: &str,
+) -> Option<(String, String)> {
+    let protocol =
+        format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
+    let file = file_stem(data_file).to_ascii_lowercase();
+
+    let tmt_branch = file.contains("tmt")
+        && protocol.contains("tandem-mass-tag")
+        && protocol.contains("orbitrap fusion lumos");
+    if tmt_branch {
+        return Some((
+            "NT=Orbitrap Fusion Lumos;AC=MS:1002732".into(),
+            "TMT filename branch matched the protocol's Orbitrap Fusion LUMOS method".into(),
+        ));
+    }
+
+    let dia_branch = (file.contains("chromfract") || file.contains("boxcar"))
+        && protocol.contains("data independent acquisition")
+        && protocol.contains("orbitrap fusion")
+        && !protocol.contains("orbitrap fusion lumos");
+    dia_branch.then(|| {
+        (
+            "NT=Orbitrap Fusion;AC=MS:1002416".into(),
+            "DIA filename branch matched the protocol's Orbitrap Fusion method".into(),
+        )
+    })
+}
+
 /// Instrument vendor of a PRIDE instrument name, when exactly one matches.
 fn instrument_vendor(name: &str) -> Option<&'static str> {
     let n = name.to_ascii_lowercase();
@@ -3155,6 +3191,7 @@ pub(crate) fn project_to_templates(
         } else {
             None
         };
+        let branch_instrument = branch_instrument_from_protocol(facts, &data_file);
         // Cell line of the row: the value in the SDRF draft, else a
         // depositor table value, else the one cell line that the file name
         // and the project text both name, else the cell line of the files
@@ -3299,6 +3336,8 @@ pub(crate) fn project_to_templates(
                 "comment[instrument]" if is_missing(&existing) => {
                     if let Some((v, source)) = table_value(&data_file, "instrument") {
                         set(v.clone(), format!("raw-header metadata {source}"));
+                    } else if let Some((v, source)) = &branch_instrument {
+                        set(v.clone(), source.clone());
                     } else if let Some((v, source)) = &instrument {
                         set(v.clone(), source.to_string());
                     } else if let Some(v) = vendor_instrument(&facts.instruments, &data_file) {
@@ -4886,6 +4925,22 @@ mod tests {
             projected_rows[0][instrument],
             "NT=Q Exactive HF;AC=MS:1002523"
         );
+    }
+
+    #[test]
+    fn manuscript_tmt_branch_maps_split_files_to_lumos() {
+        let facts = ProjectFacts {
+            sample_protocol:
+                "Tandem-Mass-Tag (TmT) MS3 acquisitions were performed on an Orbitrap Fusion LUMOS."
+                    .into(),
+            ..Default::default()
+        };
+        let mapped =
+            branch_instrument_from_protocol(&facts, "210630_LU1_Li_IM_EL_TMTPro_01_FS_50.raw")
+                .expect("TMT split file should select the explicit LUMOS branch");
+        assert_eq!(mapped.0, "NT=Orbitrap Fusion Lumos;AC=MS:1002732");
+        assert!(mapped.1.contains("TMT filename branch"));
+        assert!(branch_instrument_from_protocol(&facts, "170928_QE_JJB_PD_H3S28ad.raw").is_none());
     }
 
     #[test]
