@@ -2601,7 +2601,13 @@ fn explicit_isotope_label(text: &str) -> bool {
     )
     .unwrap()
     .is_match(&text);
-    fifteen_n || heavy_lysine
+    let heavy_reference_peptides = Regex::new(r"\bheavy[ -]+labeled[ -]+reference peptides?\b")
+        .unwrap()
+        .is_match(&text)
+        && Regex::new(r"\b(?:added|spiked|to the samples?|endogenous counterparts?)\b")
+            .unwrap()
+            .is_match(&text);
+    fifteen_n || heavy_lysine || heavy_reference_peptides
 }
 
 /// True when no labeling reagent word occurs in the project record or the
@@ -4502,6 +4508,18 @@ mod tests {
             );
             assert!(!no_label_reagent(&facts, &[]));
         }
+    }
+
+    #[test]
+    fn heavy_reference_peptide_protocol_is_a_sample_label() {
+        let facts = ProjectFacts {
+            sample_protocol: "After adding heavy labeled reference peptides to the samples, peptide standards were monitored with their endogenous counterparts.".into(),
+            ..ProjectFacts::default()
+        };
+        assert_eq!(
+            generic_run_label(&facts, &[]).map(|value| value.0),
+            Some("NT=isotope labeling;AC=PRIDE:0000310")
+        );
     }
 
     #[test]
