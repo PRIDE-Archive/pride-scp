@@ -5639,8 +5639,8 @@ fn acquisition_text_is_dia(hay: &str) -> bool {
 }
 
 /// PRIDE `experimentTypes` carry structured acquisition terms
-/// (PRIDE:0000627 DDA, PRIDE:0000450 DIA). Use them only when exactly one
-/// acquisition kind is declared.
+/// (PRIDE:0000627 DDA, PRIDE:0000450 DIA, and PRIDE:0000630 SRM). Use them
+/// only when exactly one acquisition kind is declared.
 fn structured_project_acquisition(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
     let mut kinds: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     for item in evidence {
@@ -5656,6 +5656,8 @@ fn structured_project_acquisition(evidence: &[EvidenceItem]) -> Option<(String, 
             "NT=data-dependent acquisition;AC=PRIDE:0000627"
         } else if matches!(text.as_str(), "data-independent acquisition" | "swath ms") {
             "Data-independent acquisition"
+        } else if matches!(text.as_str(), "srm" | "mrm" | "srm/mrm" | "srm / mrm") {
+            "NT=Selected reaction monitoring;AC=PRIDE:0000630"
         } else {
             continue;
         };
@@ -5924,6 +5926,31 @@ fn infer_deterministic_metadata_scaffold(
         }
     }
 
+    // Heavy reference peptides are an explicit stable-isotope labeling
+    // chemistry. Preserve that project-level fact before the label-free
+    // fallback, but only when the source text says the standards were added to
+    // the samples. A generic mention of a heavy standard is not enough to
+    // classify the whole project as isotope-labeled.
+    let heavy_reference_refs = refs_for_predicate(evidence, "label", |hay| {
+        (hay.contains("heavy-labeled reference peptide")
+            || hay.contains("heavy labeled reference peptide")
+            || hay.contains("heavy-labelled reference peptide")
+            || hay.contains("heavy labelled reference peptide"))
+            && (hay.contains("added")
+                || hay.contains("adding")
+                || hay.contains("spiked")
+                || hay.contains("spike-in")
+                || hay.contains("spike in"))
+    });
+    if !heavy_reference_refs.is_empty() {
+        metadata_scaffold_insert(
+            &mut out,
+            "label",
+            "NT=isotope labeling;AC=PRIDE:0000310".into(),
+            heavy_reference_refs,
+        );
+    }
+
     let label_free_refs = refs_for_predicate(evidence, "label", |hay| {
         ["label-free", "label free", "label‐free", "label–free"]
             .iter()
@@ -5966,6 +5993,7 @@ fn infer_deterministic_metadata_scaffold(
     // in a reference list or a comparison) in 0.879/0.887. With the veto:
     // 0.966/0.936 and 0.980/0.988.
     if !label_refs.is_empty()
+        && !out.values.contains_key("label")
         && design.relation_mode_hint != "multiplexed_cells_per_data_file"
         && !project_record_names_label_reagent(evidence)
     {
@@ -10044,6 +10072,9 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_archive_tissue_identity(headers, rows, evidence));
     issues.extend(apply_tissue_region_rows(headers, rows, evidence));
     issues.extend(apply_multicell_rows(headers, rows));
+    issues.extend(apply_late_uniform_metadata_scaffold(
+        headers, rows, evidence,
+    ));
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
@@ -10952,6 +10983,65 @@ fn apply_late_acquisition_method(
             refs.join(", ")
         ),
     });
+    issues
+}
+
+/// Recompute the deterministic scaffold after the scientific agent has
+/// collected its final evidence. Existing SDRFs can be loaded before a
+/// project protocol or manuscript window is retrieved, so the initial
+/// scaffold may be stale. Only uniformly unresolved columns are repaired here
+/// to avoid broadcasting a project value into a partially annotated table.
+fn apply_late_uniform_metadata_scaffold(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let fresh = infer_deterministic_metadata_scaffold(&evidence.evidence, &evidence.study_design);
+    let mut issues = Vec::new();
+
+    for (field, header) in [
+        ("label", "comment[label]"),
+        ("cleavage_agent_details", "comment[cleavage agent details]"),
+    ] {
+        let Some(value) = fresh.values.get(field) else {
+            continue;
+        };
+        let Some(index) = header_first_index(headers, header) else {
+            continue;
+        };
+        if rows.iter().any(|row| {
+            row.get(index)
+                .is_some_and(|cell| !is_missing_cell_value(cell))
+        }) {
+            continue;
+        }
+        let serialized = if field == "label" {
+            serialized_label_value(value)
+        } else {
+            serialized_cleavage_agent_value(value)
+        };
+        if is_missing_cell_value(&serialized) {
+            continue;
+        }
+        for row in rows.iter_mut() {
+            if let Some(cell) = row.get_mut(index) {
+                if is_missing_cell_value(cell) {
+                    *cell = serialized.clone();
+                }
+            }
+        }
+        let refs = fresh.evidence_refs.get(field).cloned().unwrap_or_default();
+        issues.push(ValidationIssue {
+            level: "warning".into(),
+            code: format!("late_{field}_scaffold_applied"),
+            row: 0,
+            column: header.into(),
+            message: format!(
+                "applied source-backed {field} '{serialized}' to uniformly unresolved rows from refs {}",
+                refs.join(", ")
+            ),
+        });
+    }
     issues
 }
 
@@ -23099,6 +23189,39 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn late_uniform_scaffold_repairs_protocol_cleavage_and_label() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.evidence = vec![
+            item(
+                "E0001",
+                "pride_project",
+                "project:dataProcessingProtocol",
+                "Tryptic peptides were separated by nanoscale C18 chromatography. Heavy-labeled reference peptides were added to the samples.",
+            ),
+        ];
+        let headers = vec![
+            "comment[label]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
+        let mut rows = vec![
+            vec!["not available".into(), "not available".into()],
+            vec!["not available".into(), "not available".into()],
+        ];
+
+        let issues = apply_late_uniform_metadata_scaffold(&headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][0], "NT=isotope labeling;AC=PRIDE:0000310");
+        assert_eq!(rows[0][1], "NT=Trypsin;AC=MS:1001251");
+        assert_eq!(rows[1], rows[0]);
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "late_label_scaffold_applied"));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "late_cleavage_agent_details_scaffold_applied"));
+    }
+
+    #[test]
     fn explicit_technical_replicate_claims_fail_closed_on_conflicting_values() {
         let mut scaffold = DeterministicMetadataScaffold::default();
         scaffold.row_values = vec![
@@ -25163,6 +25286,11 @@ mod v18_generalization_tests {
             infer_acquisition_method_repair(&hdmse).unwrap().0,
             "Data-independent acquisition"
         );
+
+        let srm = vec![experiment_type("E5", 0, "SRM/MRM")];
+        let (value, refs) = structured_project_acquisition(&srm).unwrap();
+        assert_eq!(value, "NT=Selected reaction monitoring;AC=PRIDE:0000630");
+        assert_eq!(refs, vec!["E5".to_string()]);
     }
 
     #[test]
@@ -25236,6 +25364,34 @@ mod v18_generalization_tests {
         assert_eq!(
             proposal.evidence_refs.get("fraction_identifier"),
             Some(&vec!["E2".to_string()])
+        );
+    }
+
+    #[test]
+    fn explicit_heavy_reference_peptides_precede_label_free_fallback() {
+        let evidence = vec![
+            item(
+                "E1",
+                "pride_project",
+                "project:sampleProcessingProtocol",
+                "Elutes were digested with trypsin. Heavy-labeled reference peptides were added to the samples before LC-MS analysis.",
+            ),
+            item(
+                "E2",
+                "pride_project",
+                "project:experimentTypes[0].name",
+                "Shotgun proteomics",
+            ),
+        ];
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold.values.get("label").map(String::as_str),
+            Some("NT=isotope labeling;AC=PRIDE:0000310")
+        );
+        assert_eq!(
+            scaffold.evidence_refs.get("label"),
+            Some(&vec!["E1".to_string()])
         );
     }
 
