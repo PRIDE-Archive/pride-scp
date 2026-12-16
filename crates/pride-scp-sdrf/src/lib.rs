@@ -4254,11 +4254,16 @@ fn apply_depositor_row_values(
         // ChromFract/Boxcar files on Orbitrap Fusion. Apply that evidence to
         // unresolved instrument cells here as well as during template
         // projection, so the late pass cannot lose a deterministic row fact.
-        if let Some((instrument, source)) =
-            crate::template_projection::branch_instrument_from_protocol(
-                &evidence.template_context.facts,
+        if let Some((instrument, source)) = crate::template_projection::branch_instrument_from_protocol(
+            &evidence.template_context.facts,
+            &data_file,
+        )
+        .or_else(|| {
+            crate::template_projection::branch_instrument_from_evidence(
+                &evidence.evidence,
                 &data_file,
             )
+        })
         {
             for (j, header) in headers.iter().enumerate() {
                 if header != "comment[instrument]" || !is_missing_cell_value(row[j].trim()) {
@@ -24171,6 +24176,27 @@ mod v18_generalization_tests {
         assert!(issues
             .iter()
             .any(|issue| issue.code == "depositor_row_values_applied"));
+    }
+
+    #[test]
+    fn late_row_pass_projects_protocol_instrument_from_source_evidence() {
+        let scaffold = DeterministicMetadataScaffold::default();
+        let mut evidence = evidence_with(scaffold);
+        evidence.evidence = vec![item(
+            "E0001",
+            "manuscript_text",
+            "publication methods",
+            "Tandem-Mass-Tag MS3 acquisitions were performed on an Orbitrap Fusion LUMOS.",
+        )];
+        let mut headers = vec!["comment[data file]".into(), "comment[instrument]".into()];
+        let mut rows = vec![vec![
+            "210630_LU1_Li_IM_EL_TMTPro_01_FS_50.raw".into(),
+            "not available".into(),
+        ]];
+
+        apply_depositor_row_values(&mut headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][1], "NT=Orbitrap Fusion Lumos;AC=MS:1002732");
     }
 
     #[test]

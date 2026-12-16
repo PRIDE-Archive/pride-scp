@@ -1673,6 +1673,39 @@ pub(crate) fn branch_instrument_from_protocol(
     })
 }
 
+/// Recover the same branch-scoped instrument mapping directly from trusted
+/// source-text evidence. The scientific agent persists evidence items even
+/// when the late projection context has no materialized `ProjectFacts`, so
+/// this fallback keeps the conclusion instead of requiring the agent to repeat
+/// the reasoning. Only publication/manuscript/supplement text is eligible.
+pub(crate) fn branch_instrument_from_evidence(
+    evidence: &[crate::EvidenceItem],
+    data_file: &str,
+) -> Option<(String, String)> {
+    let protocol = evidence
+        .iter()
+        .filter(|item| {
+            let source = format!("{} {}", item.source_kind, item.source_label).to_ascii_lowercase();
+            source.contains("publication")
+                || source.contains("manuscript")
+                || source.contains("supplement")
+        })
+        .map(|item| item.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if protocol.is_empty() {
+        return None;
+    }
+    branch_instrument_from_protocol(
+        &ProjectFacts {
+            sample_protocol: protocol,
+            ..ProjectFacts::default()
+        },
+        data_file,
+    )
+}
+
 /// Instrument vendor of a PRIDE instrument name, when exactly one matches.
 fn instrument_vendor(name: &str) -> Option<&'static str> {
     let n = name.to_ascii_lowercase();
