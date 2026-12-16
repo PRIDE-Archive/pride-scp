@@ -37,6 +37,12 @@ BASE_MODEL=${BASE_MODEL:-qwen3.6:27b}
 MODEL=${MODEL:-qwen3.6:27b-t0}
 VALIDATOR_TEMPLATE=${VALIDATOR_TEMPLATE:-single-cell}
 TEMPLATES=${TEMPLATES:-single-cell}
+# Bundles produced by prepare_hpc_semantic_inputs.py may contain the optional
+# accession-scoped manuscript cache. Use it unless the caller supplied a
+# different design-discovery directory explicitly.
+if [ -z "${DESIGN_DISCOVERY_DIR:-}" ] && [ -d "$INPUT_BUNDLE/design_discovery" ]; then
+  DESIGN_DISCOVERY_DIR="$INPUT_BUNDLE/design_discovery"
+fi
 if [ -n "${SINGULARITY_MODULE:-}" ]; then module load "$SINGULARITY_MODULE"; fi
 if command -v apptainer >/dev/null 2>&1; then
   CONTAINER_BIN=apptainer

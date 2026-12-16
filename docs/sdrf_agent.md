@@ -38,12 +38,16 @@ pride-scp sdrf-agent  ->  <output>/sdrf/<PXD>.sdrf.tsv + evidence/ + review/ + a
 | `--publication-manifest TSV` | `python/stages/01..03` | one row per publication with local text/PDF paths |
 | `--annotations-dir DIR` | stage 04, `list_all_archives.sh`, `fetch_depositor_sources.py`, `raw_header_instruments.py`, `extract_depositor_row_metadata.py`, `fetch_search_parameters.py` | `<PXD>/` with annotation JSON, `*.archive_members.tsv`, `*.row_metadata.tsv`, `*.abstract.evidence.txt` |
 | `--resolved-sdrf-dir DIR` | `pride-scp sdrf-resolve` | `resolved/<PXD>.sdrf.tsv` |
-| `--design-discovery-dir DIR` | `pride-scp sdrf-discover-design` | author design tables per accession |
+| `--design-discovery-dir DIR` | `pride-scp sdrf-discover-design` or the HPC bundle's `design_discovery/` | recovered publication text and author design tables per accession |
 | `--explicit-row-mapping-manifest TSV` | curator | optional explicit RAW to sample mappings |
 | `--external-validator PATH` | sdrf-pipelines | `parse_sdrf` executable |
 
-`scripts/prepare_hpc_semantic_inputs.py` copies the snapshot, manifest, texts and
-annotations for a set of accessions into one portable bundle for an HPC run.
+`scripts/prepare_hpc_semantic_inputs.py` copies the snapshot, manifest, texts,
+annotations, and, when supplied, accession-scoped design-discovery caches for a
+set of accessions into one portable bundle for an HPC run. Pass
+`--design-discovery-root work/design` to preserve recovered manuscript text such
+as an explicit digestion protocol. `scripts/slurm/sdrf_agent.sbatch` automatically
+uses the bundle's `design_discovery/` directory when no explicit override is set.
 
 ## Local run
 

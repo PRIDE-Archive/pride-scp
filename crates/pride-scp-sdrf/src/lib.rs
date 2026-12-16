@@ -4254,16 +4254,17 @@ fn apply_depositor_row_values(
         // ChromFract/Boxcar files on Orbitrap Fusion. Apply that evidence to
         // unresolved instrument cells here as well as during template
         // projection, so the late pass cannot lose a deterministic row fact.
-        if let Some((instrument, source)) = crate::template_projection::branch_instrument_from_protocol(
-            &evidence.template_context.facts,
-            &data_file,
-        )
-        .or_else(|| {
-            crate::template_projection::branch_instrument_from_evidence(
-                &evidence.evidence,
+        if let Some((instrument, source)) =
+            crate::template_projection::branch_instrument_from_protocol(
+                &evidence.template_context.facts,
                 &data_file,
             )
-        })
+            .or_else(|| {
+                crate::template_projection::branch_instrument_from_evidence(
+                    &evidence.evidence,
+                    &data_file,
+                )
+            })
         {
             for (j, header) in headers.iter().enumerate() {
                 if header != "comment[instrument]" || !is_missing_cell_value(row[j].trim()) {
