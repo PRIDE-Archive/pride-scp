@@ -14,8 +14,9 @@
 #   EXTRA_BINDS       space-separated host directories to bind (for example for PARSE_SDRF)
 #   RESOLVED_SDRF_DIR, DESIGN_DISCOVERY_DIR, PRIDEQC_WORK_DIR,
 #   BASE_MODEL (default qwen3.6:27b), MODEL (default qwen3.6:27b-t0),
-#   VALIDATOR_TEMPLATE (parse_sdrf template, default single-cell; for example ms-proteomics),
-#   TEMPLATES (sdrf-agent --templates: single-cell (default), auto, or a list),
+#   VALIDATOR_TEMPLATE (parse_sdrf template, default ms-proteomics; auto mode uses
+#   each accession's declared templates),
+#   TEMPLATES (sdrf-agent --templates: auto (default), single-cell, or a list),
 #   SINGULARITY_MODULE (module to load, for example singularityce/4.1.0),
 #   DESIGN_LEGEND=1 (run the design legend step), ONTOLOGY_LABELS (label TSV from
 #   tools/export_ontology_labels.py, for the legend's ontology gate)
@@ -35,8 +36,8 @@ set -euo pipefail
 PARSE_SDRF=${PARSE_SDRF:-parse_sdrf}
 BASE_MODEL=${BASE_MODEL:-qwen3.6:27b}
 MODEL=${MODEL:-qwen3.6:27b-t0}
-VALIDATOR_TEMPLATE=${VALIDATOR_TEMPLATE:-single-cell}
-TEMPLATES=${TEMPLATES:-single-cell}
+VALIDATOR_TEMPLATE=${VALIDATOR_TEMPLATE:-ms-proteomics}
+TEMPLATES=${TEMPLATES:-auto}
 # Bundles produced by prepare_hpc_semantic_inputs.py may contain the optional
 # accession-scoped manuscript cache. Use it unless the caller supplied a
 # different design-discovery directory explicitly.
