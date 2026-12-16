@@ -8258,7 +8258,7 @@ fn validator_compatible_cleavage_agent(value: &str) -> String {
         ("aspn", "asp-n"),
         ("arg-c", "arg-c"),
         ("argc", "arg-c"),
-        ("pepsin", "pepsin"),
+        ("pepsin", "NT=PepsinA;AC=MS:1001311"),
     ] {
         if lower == prefix {
             return canonical.to_string();
@@ -12861,6 +12861,9 @@ fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
     }
     if lower.contains("trypsin") {
         values.push("NT=Trypsin;AC=MS:1001251".into());
+    }
+    if lower.contains("pepsin") {
+        values.push("NT=PepsinA;AC=MS:1001311".into());
     }
     if values.is_empty() && !v.is_empty() {
         values.push(v.to_string());
@@ -22187,7 +22190,7 @@ mod tests {
             validator_compatible_cleavage_agent(
                 "pepsin (Enzymate BEH pepsin column; 2.1 x 30 mm; Waters)"
             ),
-            "pepsin"
+            "NT=PepsinA;AC=MS:1001311"
         );
         assert_eq!(
             validator_compatible_cleavage_agent("tryptoline acrylamide"),
@@ -22199,7 +22202,7 @@ mod tests {
             ..SdrfProposal::default()
         };
         let issues = apply_publication_compatibility_normalization(&mut proposal);
-        assert_eq!(proposal.cleavage_agent_details, "pepsin");
+        assert_eq!(proposal.cleavage_agent_details, "NT=PepsinA;AC=MS:1001311");
         assert!(issues
             .iter()
             .any(|issue| { issue.code == "validator_compatible_cleavage_serialization_applied" }));
