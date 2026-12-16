@@ -15543,6 +15543,32 @@ fn validate_draft_with_policy(
                         .unwrap_or(false)
                 });
                 if candidate_values.len() == 1 && !has_resolved_non_biological_rows {
+                    let contextual_host = if collection == "organisms" {
+                        crate::template_projection::contextual_sample_organism(
+                            &evidence.template_context.facts,
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(host) = contextual_host.as_deref() {
+                        if candidate_values.contains(host)
+                            && project_values.iter().any(|value| {
+                                normalize_project_organism(value.clone()).eq_ignore_ascii_case(host)
+                            })
+                        {
+                            issues.push(ValidationIssue {
+                                level: "warning".into(),
+                                code: "multiorganism_project_contextual_host_resolved".into(),
+                                row: 0,
+                                column: header.into(),
+                                message: format!(
+                                    "project lists host/pathogen organisms {:?}; explicit infection context identifies {:?} as the sample host",
+                                    project_values, host
+                                ),
+                            });
+                            continue;
+                        }
+                    }
                     // A usable deposited/curated SDRF is row-level source mapping.
                     // When it states the same single value for this column, the
                     // project-level list (often search databases or standards)
@@ -21853,6 +21879,68 @@ mod tests {
         assert!(issues.iter().any(|x| x.code
             == "multiorganism_project_collapsed_to_single_candidate_organism_deferred_to_existing_sdrf"));
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn scientific_guard_accepts_explicit_host_pathogen_resolution() {
+        let headers = vec![
+            "source name".into(),
+            "characteristics[organism]".into(),
+            "comment[data file]".into(),
+        ];
+        let rows = vec![vec![
+            "barley_sample".into(),
+            "Hordeum vulgare".into(),
+            "sample.raw".into(),
+        ]];
+        let evidence = DatasetEvidence {
+            accession: "PXD056811".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![RawFile {
+                file_name: "sample.raw".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            }],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![
+                EvidenceItem {
+                    id: "E0001".into(),
+                    source_kind: "pride_project".into(),
+                    source_label: "project:organisms[0].name".into(),
+                    text: "Blumeria hordei a6".into(),
+                },
+                EvidenceItem {
+                    id: "E0002".into(),
+                    source_kind: "pride_project".into(),
+                    source_label: "project:organisms[1].name".into(),
+                    text: "Hordeum vulgare (barley)".into(),
+                },
+            ],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: TemplateContext {
+                facts: template_projection::ProjectFacts {
+                    organisms: vec![
+                        "Blumeria hordei a6|NEWT:1283758".into(),
+                        "Hordeum vulgare|NEWT:4513".into(),
+                    ],
+                    sample_protocol: "Wildtype barley plants were infected with Blumeria hordei isolate A6. Leaf epidermis peels were collected.".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        let issues = validate_draft(&headers, &rows, &evidence);
+        assert!(!issues
+            .iter()
+            .any(|x| x.code == "multiorganism_project_collapsed_to_single_candidate_organism"));
+        assert!(issues
+            .iter()
+            .any(|x| x.code == "multiorganism_project_contextual_host_resolved"));
     }
 
     #[test]

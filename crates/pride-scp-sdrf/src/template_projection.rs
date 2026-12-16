@@ -253,7 +253,7 @@ pub(crate) fn organism_name(fact: &str) -> String {
 /// agent. This is intentionally limited to an explicit host/pathogen context
 /// in the project methods. It does not choose between two co-cultured sample
 /// organisms or between two experimental branches.
-fn contextual_sample_organism(facts: &ProjectFacts) -> Option<String> {
+pub(crate) fn contextual_sample_organism(facts: &ProjectFacts) -> Option<String> {
     if facts.organisms.len() != 2 {
         return None;
     }
