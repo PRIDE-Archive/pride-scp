@@ -1461,6 +1461,10 @@ fn task_relevance_score(field: &str, item: &EvidenceItem) -> usize {
             "data independent",
             "dia-pasef",
             "diapasef",
+            "hdmse",
+            "mse",
+            "all-ion",
+            "all ion",
             "data-dependent",
             "data dependent",
             "dda",
@@ -1484,20 +1488,61 @@ fn task_relevance_score(field: &str, item: &EvidenceItem) -> usize {
             "digested",
             "lysis",
         ],
-        "cleavage_agent" => &["trypsin", "lys-c", "lys c", "cleavage"],
+        "cleavage_agent" => &[
+            "trypsin",
+            "tryptic",
+            "lys-c",
+            "lys c",
+            "lysc",
+            "chymotrypsin",
+            "glu-c",
+            "asp-n",
+            "arg-c",
+            "pepsin",
+            "cleavage",
+            "digestion",
+        ],
         "labeling" => &[
             "label-free",
             "label free",
             "tmt",
             "tandem mass tag",
+            "itraq",
+            "silac",
+            "dimethyl",
+            "isotope",
+            "isotopically labeled",
+            "heavy lysine",
+            "heavy arginine",
+            "15n",
+            "13c",
+            "18o",
             "label",
         ],
-        "instrument" => &["orbitrap", "mass spectrometer", "instrument"],
+        "instrument" => &[
+            "orbitrap",
+            "synapt",
+            "tims tof",
+            "timstof",
+            "fusion lumos",
+            "q exactive",
+            "mass spectrometer",
+            "instrument",
+        ],
         "organism_part" => &["organism part", "tissue", "breast", "cell culture"],
         "cell_type" => &["cell type", "epithelial", "fibroblast", "lymphocyte"],
         "organism" => &[
             "homo sapiens",
             "mus musculus",
+            "human",
+            "mouse",
+            "rat",
+            "rattus",
+            "bovine",
+            "cow",
+            "pig",
+            "sheep",
+            "chicken",
             "xenopus",
             "danio rerio",
             "species",
@@ -1517,6 +1562,32 @@ fn task_relevance_score(field: &str, item: &EvidenceItem) -> usize {
     }
     if source_kind.contains("supplement") || source_kind.contains("annotation") {
         score += 2;
+    }
+    if matches!(
+        field,
+        "technical_replicate" | "biological_replicate" | "fraction_identifier" | "cell_identifier"
+    ) && (source_kind.contains("raw")
+        || source_kind.contains("depositor")
+        || source_kind.contains("sample_information")
+        || source_kind.contains("search_parameter"))
+    {
+        score += 4;
+    }
+    if field == "instrument"
+        && (source_kind.contains("raw")
+            || source_kind.contains("header")
+            || source_kind.contains("depositor"))
+    {
+        score += 4;
+    }
+    if field == "organism" {
+        if source_kind.contains("depositor") || source_kind.contains("sample_information") {
+            // Exact sample/depositor tables are stronger for row identity than
+            // a project-level manuscript sentence naming several organisms.
+            score += 6;
+        } else if source_kind.contains("publication") || source_kind.contains("manuscript") {
+            score += 2;
+        }
     }
     score
 }
@@ -20267,6 +20338,80 @@ mod tests {
         assert!(tasks.iter().any(|task| {
             task.id == "task:cell_identifier" && task.concept_type == "cell_identifier"
         }));
+    }
+
+    #[test]
+    fn residual_field_evidence_routes_to_matching_agent_tasks() {
+        let evidence = evidence_with(
+            vec![
+                EvidenceItem {
+                    id: "E0001".into(),
+                    source_kind: "manuscript_text".into(),
+                    source_label: "methods".into(),
+                    text: "Boxcar HDMSE acquisition used a Synapt MS after pepsin digestion; human and rat samples were analyzed with heavy lysine labeling.".into(),
+                },
+                EvidenceItem {
+                    id: "E0002".into(),
+                    source_kind: "raw_header".into(),
+                    source_label: "raw metadata".into(),
+                    text: "The instrument was a timsTOF Pro and the run metadata identifies technical replicate 2.".into(),
+                },
+                EvidenceItem {
+                    id: "E0003".into(),
+                    source_kind: "depositor_sample_information".into(),
+                    source_label: "sample table".into(),
+                    text: "sample_01 is a Rattus norvegicus biological replicate from fraction F2.".into(),
+                },
+            ],
+            vec!["runA.raw"],
+        );
+
+        for (field, expected) in [
+            ("proteomics_data_acquisition_method", "E0001"),
+            ("cleavage_agent_details", "E0001"),
+            ("label", "E0001"),
+            ("instrument", "E0002"),
+            ("organism", "E0003"),
+            ("technical_replicate", "E0002"),
+            ("biological_replicate", "E0003"),
+            ("fraction_identifier", "E0003"),
+        ] {
+            assert_eq!(
+                task_evidence_candidates(&evidence, field, 1),
+                vec![expected.to_string()],
+                "unexpected top evidence candidate for {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_candidate_routing_keeps_unsupported_values_fail_closed() {
+        let evidence = evidence_with(
+            vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "methods".into(),
+                text: "The experiment used biotin-16-UTP RNA pull-down labeling and HDX with D2O."
+                    .into(),
+            }],
+            vec!["runA.raw"],
+        );
+        let supported_claim = claim(
+            "label",
+            "biotin-16-UTP RNA pull-down labeling",
+            "project",
+            "",
+        );
+        assert!(matches!(
+            adjudicate_claim(&evidence, &supported_claim),
+            ClaimAdjudication::SupportedConcept { .. }
+        ));
+
+        let unsupported = claim("label", "not available", "project", "");
+        assert!(matches!(
+            adjudicate_claim(&evidence, &unsupported),
+            ClaimAdjudication::Unresolved { .. }
+        ));
     }
 
     #[test]
