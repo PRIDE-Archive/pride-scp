@@ -2513,6 +2513,18 @@ fn generic_run_label(facts: &ProjectFacts, files: &[String]) -> Option<(&'static
     .to_ascii_lowercase();
     let turbo_tmt = Regex::new(r"\bturbo\s*-?\s*tmt\b").unwrap();
     let text = turbo_tmt.replace_all(&text, " ");
+    if explicit_isotope_label(&text)
+        && !Regex::new(
+            r"\btmt(?:pro)?\b|\btmt(?:pro)?\d|tandem mass tag|itraq|\bsilac\b|\bdimethyl\b",
+        )
+        .unwrap()
+        .is_match(&text)
+    {
+        return Some((
+            "NT=isotope labeling;AC=PRIDE:0000310",
+            "the project text explicitly names isotope labeling of the analyzed material".into(),
+        ));
+    }
     let tmt = Regex::new(r"\btmt(?:pro)?\b|\btmt(?:pro)?\d|tandem mass tag").unwrap();
     let other =
         Regex::new(r"itraq|silac|dimethyl|\bicat\b|neucode|\b15n\b|metabolic(?:ally)? label")
@@ -2563,6 +2575,38 @@ fn generic_run_label(facts: &ProjectFacts, files: &[String]) -> Option<(&'static
         ));
     }
     None
+}
+
+/// Recognize explicit isotope-labeling claims without treating every isotope
+/// mention as a sample label. The QconCAT branch requires both isotope/heavy
+/// wording and the standard name, while 15N and heavy-lysine claims require a
+/// labeling context.
+fn explicit_isotope_label(text: &str) -> bool {
+    let text = text
+        .to_ascii_lowercase()
+        .replace("labelled", "labeled")
+        .chars()
+        .map(|c| match c {
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2212}' => '-',
+            other => other,
+        })
+        .collect::<String>();
+    let fifteen_n = Regex::new(
+        r"\b(?:15n|n15|13c|c13)\b[^.]{0,80}\b(?:metabolic(?:ally)?\s+)?label(?:ed|ing)?\b|\blabel(?:ed|ing)?\b[^.]{0,80}\b(?:15n|n15|13c|c13)\b",
+    )
+    .unwrap()
+    .is_match(&text);
+    let heavy_lysine = Regex::new(
+        r"(?:isotope|stable isotope)[ -]+label(?:ed|ing)?[^.]{0,80}\bheavy lysine\b|\bheavy lysine\b[^.]{0,80}(?:isotope|stable isotope)",
+    )
+    .unwrap()
+    .is_match(&text);
+    let qconcat = Regex::new(
+        r"(?:heavy|stable isotope|isotope)(?:[ -]+\w+){0,2}[ -]+label(?:ed|ing)?[^.]{0,100}\bqconcat\b|\bqconcat\b[^.]{0,100}(?:heavy|stable isotope|isotope)(?:[ -]+\w+){0,2}[ -]+label",
+    )
+    .unwrap()
+    .is_match(&text);
+    fifteen_n || heavy_lysine || qconcat
 }
 
 /// True when no labeling reagent word occurs in the project record or the
@@ -4442,6 +4486,33 @@ mod tests {
         let (term, source) = label_from_evidence(&evidence).expect("label evidence");
         assert_eq!(term, "NT=TMT;AC=PRIDE:0000314");
         assert!(source.contains("E0001"));
+    }
+
+    #[test]
+    fn explicit_isotope_label_claims_project_to_canonical_term() {
+        for text in [
+            "Peptides were labeled by 15N metabolic labeling.",
+            "C13, N15 isotope labelled heavy lysine was incorporated into histone H3.",
+            "A heavy stable isotope-labeled QconCAT internal standard was added.",
+        ] {
+            let facts = ProjectFacts {
+                description: text.into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                generic_run_label(&facts, &[]).map(|value| value.0),
+                Some("NT=isotope labeling;AC=PRIDE:0000310")
+            );
+        }
+    }
+
+    #[test]
+    fn isotope_label_rule_does_not_override_conflicting_chemistries() {
+        let facts = ProjectFacts {
+            description: "Samples used 15N metabolic labeling and TMT10plex.".into(),
+            ..Default::default()
+        };
+        assert_eq!(generic_run_label(&facts, &[]), None);
     }
 
     #[test]
