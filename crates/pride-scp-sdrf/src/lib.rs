@@ -5547,6 +5547,9 @@ fn acquisition_text_is_dia(hay: &str) -> bool {
         || hay.contains("diapasef")
         || hay.contains("swath")
         || hay.contains("in dia mode")
+        || Regex::new(r"\b(?:hdmse|mse)\b|all[- ]ion")
+            .expect("static MSE acquisition regex")
+            .is_match(hay)
         || hay.contains("directdia")
 }
 
@@ -8629,6 +8632,10 @@ fn evidence_relevant_to_field(field: &str, item: &EvidenceItem) -> bool {
             "dda",
             "data-independent",
             "data independent",
+            "hdmse",
+            "all-ion",
+            "all ion",
+            "mse",
             "dia",
             "dia-pasef",
             "diapasef",
@@ -11839,9 +11846,7 @@ fn source_defined_alias_taxon(
                 names.iter().any(|name| {
                     tokens.find_iter(name).any(|token| {
                         let token = token.as_str().to_ascii_lowercase();
-                        token == alias
-                            || (token.starts_with(&alias)
-                                && token[alias.len()..].chars().all(|c| c.is_ascii_digit()))
+                        source_alias_token_matches(&token, &alias)
                     })
                 })
             });
@@ -11850,6 +11855,29 @@ fn source_defined_alias_taxon(
         }
     }
     (hits.len() == 1).then(|| hits.into_iter().next().unwrap())
+}
+
+fn source_alias_token_matches(token: &str, alias: &str) -> bool {
+    if token == alias
+        || (token.starts_with(alias)
+            && token[alias.len()..]
+                .chars()
+                .all(|character| character.is_ascii_digit()))
+    {
+        return true;
+    }
+    if token.len() != alias.len() || alias.len() < 3 {
+        return false;
+    }
+    let mut characters = alias.chars().collect::<Vec<_>>();
+    for index in 0..characters.len() - 1 {
+        characters.swap(index, index + 1);
+        if characters.iter().collect::<String>() == token {
+            return true;
+        }
+        characters.swap(index, index + 1);
+    }
+    false
 }
 
 /// Rows whose organism is a NEWT environmental bin take `metagenome` when the
@@ -20323,6 +20351,10 @@ mod tests {
             Some("Rattus norvegicus".into())
         );
         assert_eq!(
+            source_defined_alias_taxon(&["Txus_PKC_4PBA_1.mgf"], source, &declared),
+            Some("Rattus norvegicus".into())
+        );
+        assert_eq!(
             source_defined_alias_taxon(&["Txus_ADPKD_PCK_mix.mgf"], source, &declared),
             None
         );
@@ -24899,6 +24931,16 @@ mod v18_generalization_tests {
         ));
         assert_eq!(
             infer_acquisition_method_repair(&with_text).unwrap().0,
+            "Data-independent acquisition"
+        );
+        let hdmse = vec![item(
+            "E4",
+            "pride_project",
+            "project:dataProcessingProtocol",
+            "The Synapt platform acquired the samples in HDMSE mode.",
+        )];
+        assert_eq!(
+            infer_acquisition_method_repair(&hdmse).unwrap().0,
             "Data-independent acquisition"
         );
     }
