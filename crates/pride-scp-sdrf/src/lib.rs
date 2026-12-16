@@ -5910,7 +5910,9 @@ fn infer_deterministic_metadata_scaffold(
         );
     } else {
         let trypsin_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
-            hay.contains("trypsin") || hay.contains("sample_enzyme name=\"trypsin\"")
+            hay.contains("trypsin")
+                || hay.contains("tryptic")
+                || hay.contains("sample_enzyme name=\"trypsin\"")
         });
         if !trypsin_refs.is_empty() {
             metadata_scaffold_insert(
@@ -8669,6 +8671,7 @@ fn evidence_relevant_to_field(field: &str, item: &EvidenceItem) -> bool {
             "digest",
             "digestion",
             "trypsin",
+            "tryptic",
             "lys-c",
             "lysc",
             "chymotrypsin",
@@ -19384,6 +19387,26 @@ mod tests {
         assert_eq!(
             publication_packet_field_value(&evidence, "organism_part").map(|(value, _)| value),
             Some("breast".into())
+        );
+    }
+
+    #[test]
+    fn tryptic_protocol_evidence_is_relevant_to_cleavage() {
+        let item = EvidenceItem {
+            id: "E0004".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:dataProcessingProtocol".into(),
+            text: "Tryptic peptides were separated by nanoscale C18 chromatography.".into(),
+        };
+        assert!(evidence_relevant_to_field("cleavage_agent_details", &item));
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&[item], &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold
+                .values
+                .get("cleavage_agent_details")
+                .map(String::as_str),
+            Some("trypsin")
         );
     }
 
