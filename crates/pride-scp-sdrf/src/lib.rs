@@ -12593,6 +12593,12 @@ fn serialized_label_value(value: &str) -> String {
     if v.to_ascii_lowercase().contains("chemical acetylation")
         || (v.to_ascii_lowercase().contains("stable isotope")
             && v.to_ascii_lowercase().contains("acetyl"))
+        || v.to_ascii_lowercase()
+            .contains("isotope labelled heavy lysine")
+        || v.to_ascii_lowercase()
+            .contains("isotope-labeled heavy lysine")
+        || v.to_ascii_lowercase()
+            .contains("isotope labeled heavy lysine")
     {
         return "NT=isotope labeling;AC=PRIDE:0000310".into();
     }
@@ -20278,6 +20284,12 @@ mod tests {
         assert_eq!(
             serialized_label_value(
                 "Stable isotope labeling via chemical acetylation using d6-acetic anhydride"
+            ),
+            "NT=isotope labeling;AC=PRIDE:0000310"
+        );
+        assert_eq!(
+            serialized_label_value(
+                "C13, N15 isotope labelled heavy lysine bearing the modification group"
             ),
             "NT=isotope labeling;AC=PRIDE:0000310"
         );
