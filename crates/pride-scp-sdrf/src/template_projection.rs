@@ -249,6 +249,95 @@ pub(crate) fn organism_name(fact: &str) -> String {
     }
 }
 
+/// Resolve the primary sample organism when PRIDE also lists an infection
+/// agent. This is intentionally limited to an explicit host/pathogen context
+/// in the project methods. It does not choose between two co-cultured sample
+/// organisms or between two experimental branches.
+fn contextual_sample_organism(facts: &ProjectFacts) -> Option<String> {
+    if facts.organisms.len() != 2 {
+        return None;
+    }
+    let text = format!(
+        "{}\n{}\n{}\n{}",
+        facts.title, facts.description, facts.sample_protocol, facts.data_protocol
+    )
+    .to_ascii_lowercase();
+    let infection = [
+        "infected with",
+        "infection with",
+        "pathogen",
+        "host-pathogen",
+        "fungal isolate",
+        "bacterial isolate",
+        "viral isolate",
+    ]
+    .iter()
+    .any(|term| text.contains(term));
+    if !infection {
+        return None;
+    }
+    let host_context = [
+        "plant",
+        "seedling",
+        "leaf",
+        "epiderm",
+        "cell culture",
+        "cell pellet",
+        "tissue",
+    ]
+    .iter()
+    .any(|term| text.contains(term));
+    if !host_context {
+        return None;
+    }
+    let names = facts
+        .organisms
+        .iter()
+        .map(|fact| organism_name(fact))
+        .collect::<Vec<_>>();
+    let aliases = facts
+        .organisms
+        .iter()
+        .map(|fact| {
+            let mut names = organism_label_names(fact)
+                .into_iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect::<Vec<_>>();
+            let base = organism_name(fact)
+                .split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            if !base.is_empty() && !names.contains(&base) {
+                names.push(base);
+            }
+            names
+        })
+        .collect::<Vec<_>>();
+    // Strain annotations commonly insert `isolate A6` or append a strain
+    // identifier, so use the binomial or a recognized common name as the
+    // textual identity while retaining the complete declared name as output.
+    let host_index = aliases.iter().enumerate().find_map(|(index, candidates)| {
+        let direct = candidates.iter().any(|candidate| text.contains(candidate));
+        let pathogen_mention = candidates.iter().any(|candidate| {
+            text.contains(&format!("{} isolate", candidate))
+                || text.contains(&format!("infected with {}", candidate))
+                || text.contains(&format!("infection with {}", candidate))
+        });
+        (direct && !pathogen_mention).then_some(index)
+    });
+    let host_index = host_index?;
+    let other_index = (0..names.len()).find(|index| *index != host_index)?;
+    let pathogen_named = aliases[other_index]
+        .iter()
+        .any(|candidate| text.contains(candidate))
+        && (["fungus", "fungal", "bacter", "virus", "isolate"]
+            .iter()
+            .any(|term| text.contains(term)));
+    pathogen_named.then(|| names[host_index].clone())
+}
+
 fn contains_phrase(text: &str, phrase: &str) -> bool {
     let text_lower = text.to_ascii_lowercase();
     let text = text_lower
@@ -296,6 +385,7 @@ fn organism_label_names(fact: &str) -> Vec<String> {
         "homo sapiens" => &["human", "humans"][..],
         "mus musculus" => &["mouse", "mice", "murine"][..],
         "rattus norvegicus" => &["rat", "rats"][..],
+        "hordeum vulgare" => &["barley"][..],
         "saccharomyces cerevisiae" => &["yeast"][..],
         "schizosaccharomyces pombe" => &["s pombe", "fission yeast"][..],
         _ => &[][..],
@@ -2200,7 +2290,44 @@ fn injection_index_replicates(files: &[String], declared: Option<u32>) -> HashMa
         return HashMap::new();
     }
     let token = Regex::new(r"(?i)(?:^|[_\-. ])n0*(\d{1,2})(?:[_\-. ]|$)").unwrap();
-    let counter = Regex::new(r"_\d+$").unwrap();
+    // Some depositors encode the biological sample as `n1` and put the
+    // technical ordinal after it: `sample_n1_2_3259`. Handle that layout
+    // before the older `sample_1_n2_5996` layout, where `n2` is the ordinal.
+    let grouped_n = Regex::new(r"(?i)^(.*[_\-.]n0*\d{1,2})[_\-.](\d+)[_\-.]\d+$").unwrap();
+    let mut grouped = BTreeMap::<String, Vec<(String, u32)>>::new();
+    if files.iter().all(|file| grouped_n.is_match(file_stem(file))) {
+        for file in files {
+            let stem = file_stem(file);
+            let Some(caps) = grouped_n.captures(stem) else {
+                return HashMap::new();
+            };
+            let Ok(n) = caps[2].parse::<u32>() else {
+                return HashMap::new();
+            };
+            if n == 0 || n > expected {
+                return HashMap::new();
+            }
+            grouped
+                .entry(caps[1].to_ascii_lowercase())
+                .or_default()
+                .push((file.clone(), n));
+        }
+        if grouped.len() >= 2
+            && grouped.values().all(|members| {
+                let numbers: BTreeSet<u32> = members.iter().map(|(_, n)| *n).collect();
+                members.len() == expected as usize
+                    && numbers.len() == expected as usize
+                    && numbers.iter().copied().eq(1..=expected)
+            })
+        {
+            return grouped
+                .values()
+                .flatten()
+                .map(|(file, n)| (file.clone(), n.to_string()))
+                .collect();
+        }
+    }
+    let counter = Regex::new(r"(?:[_\-.]\d+){1,2}$").unwrap();
     let mut groups: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
     for file in files {
         let stem = file_stem(file);
@@ -2236,6 +2363,61 @@ fn injection_index_replicates(files: &[String], declared: Option<u32>) -> HashMa
         .flatten()
         .map(|(file, n)| (file.clone(), n.to_string()))
         .collect()
+}
+
+/// Infer technical replicate numbers from complete repeated filename groups
+/// when the protocol explicitly declares injection-scope technical duplicates
+/// or triplicates. This is deliberately stricter than occurrence numbering:
+/// every group must contain exactly the declared number of files, and every
+/// file in the project must belong to one such group.
+fn repeated_suffix_replicates(
+    files: &[String],
+    injection_tech_reps: bool,
+    declared: Option<u32>,
+) -> HashMap<String, String> {
+    let Some(expected) = declared else {
+        return HashMap::new();
+    };
+    if !injection_tech_reps || expected < 2 {
+        return HashMap::new();
+    }
+    let suffixes = [
+        Regex::new(r"(?:[_\-.]\d+){2}$").unwrap(),
+        Regex::new(r"(?:[_\-.]\d+){1}$").unwrap(),
+    ];
+    for suffix in suffixes {
+        let mut groups = BTreeMap::<String, Vec<String>>::new();
+        for file in files {
+            let stem = file_stem(file).to_ascii_lowercase();
+            let prefix = suffix.replace(&stem, "");
+            if prefix == stem || prefix.trim_matches(['_', '-', '.']).is_empty() {
+                groups.clear();
+                break;
+            }
+            groups
+                .entry(prefix.into_owned())
+                .or_default()
+                .push(file.clone());
+        }
+        if groups.len() < 2
+            || groups
+                .values()
+                .any(|members| members.len() != expected as usize)
+        {
+            continue;
+        }
+        let mut out = HashMap::new();
+        for members in groups.values_mut() {
+            members.sort_by_key(|file| file.to_ascii_lowercase());
+            for (ordinal, file) in members.iter().enumerate() {
+                out.insert(file.clone(), (ordinal + 1).to_string());
+            }
+        }
+        if out.len() == files.len() {
+            return out;
+        }
+    }
+    HashMap::new()
 }
 
 /// Labelling chemistries that the project protocol states it applied to the
@@ -2958,7 +3140,9 @@ pub(crate) fn project_to_templates(
 
     // Dataset-level values from project metadata.
     let organism_names: Vec<String> = facts.organisms.iter().map(|o| organism_name(o)).collect();
-    let organism = single(organism_names.iter()).or_else(|| species_of_strain(&organism_names));
+    let organism = single(organism_names.iter())
+        .or_else(|| species_of_strain(&organism_names))
+        .or_else(|| contextual_sample_organism(facts));
     // The human-gut template is the template of human gut samples: the host
     // is human by definition. On the manually curated SDRFs of
     // sdrf-annotated-datasets of projects that the template detection rule
@@ -3012,6 +3196,8 @@ pub(crate) fn project_to_templates(
     let legacy_four_project = !legacy_four_reps.is_empty();
     let declared_tech_reps = tech_reps.then(|| declared_technical_replicate_count(facts));
     let injection_reps = injection_index_replicates(&unique_files, declared_tech_reps.flatten());
+    let repeated_suffix_reps =
+        repeated_suffix_replicates(&unique_files, tech_reps, declared_tech_reps.flatten());
     let label_free_by_absence = no_label_reagent(facts, &files);
     let generic_run_label =
         generic_run_label(facts, &files).or_else(|| label_from_evidence(&evidence.evidence));
@@ -3088,6 +3274,7 @@ pub(crate) fn project_to_templates(
         .chain(sample_reps.keys())
         .chain(lettered_reps.keys())
         .chain(injection_reps.keys())
+        .chain(repeated_suffix_reps.keys())
         .cloned()
         .chain(
             unique_files
@@ -3535,6 +3722,11 @@ pub(crate) fn project_to_templates(
                         set(
                             n.clone(),
                             "file name nK injection token with the declared technical replicate count".into(),
+                        );
+                    } else if let Some(n) = repeated_suffix_reps.get(&data_file) {
+                        set(
+                            n.clone(),
+                            "complete repeated filename group with the declared technical replicate count".into(),
                         );
                     } else if let Some(n) = repeat_reps.get(&data_file) {
                         set(
@@ -5867,6 +6059,75 @@ mod tests {
         let mut missing = files.clone();
         missing.push("without_index.raw".into());
         assert!(injection_index_replicates(&missing, Some(3)).is_empty());
+    }
+
+    #[test]
+    fn injection_index_replicates_strips_repository_acquisition_suffix() {
+        let files: Vec<String> = [
+            "20160226_AlCH_DFBA_n1_1_3258.raw",
+            "20160226_AlCH_DFBA_n1_2_3259.raw",
+            "20160226_AlCH_DFBA_n1_3_3260.raw",
+            "20160226_AlCH_DFBA_n2_1_3261.raw",
+            "20160226_AlCH_DFBA_n2_2_3262.raw",
+            "20160226_AlCH_DFBA_n2_3_3263.raw",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let reps = injection_index_replicates(&files, Some(3));
+        assert_eq!(reps.len(), files.len());
+        assert_eq!(reps["20160226_AlCH_DFBA_n1_1_3258.raw"], "1");
+        assert_eq!(reps["20160226_AlCH_DFBA_n1_2_3259.raw"], "2");
+        assert_eq!(reps["20160226_AlCH_DFBA_n2_3_3263.raw"], "3");
+    }
+
+    #[test]
+    fn repeated_suffix_replicates_require_complete_groups() {
+        let files: Vec<String> = [
+            "23-Prot-0871_RC1_1_14177.d",
+            "23-Prot-0871_RC1_1_14188.d",
+            "23-Prot-0872_RC2_1_14178.d",
+            "23-Prot-0872_RC2_1_14189.d",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let reps = repeated_suffix_replicates(&files, true, Some(2));
+        assert_eq!(reps.len(), files.len());
+        assert_eq!(reps["23-Prot-0871_RC1_1_14177.d"], "1");
+        assert_eq!(reps["23-Prot-0871_RC1_1_14188.d"], "2");
+        assert!(repeated_suffix_replicates(&files[..3], true, Some(2)).is_empty());
+        assert!(repeated_suffix_replicates(&files, false, Some(2)).is_empty());
+    }
+
+    #[test]
+    fn contextual_sample_organism_chooses_host_over_infection_agent() {
+        let facts = ProjectFacts {
+            organisms: vec![
+                "Blumeria hordei a6|NEWT:1283758".into(),
+                "Hordeum vulgare|NEWT:4513".into(),
+            ],
+            sample_protocol: "Wildtype barley plants were infected with Blumeria hordei isolate A6. Leaf epidermis peels were collected.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            contextual_sample_organism(&facts).as_deref(),
+            Some("Hordeum vulgare")
+        );
+    }
+
+    #[test]
+    fn contextual_sample_organism_does_not_collapse_mixed_samples() {
+        let facts = ProjectFacts {
+            organisms: vec![
+                "Homo sapiens|NEWT:9606".into(),
+                "Rattus norvegicus|NEWT:10116".into(),
+            ],
+            sample_protocol: "Primary human and rat cholangiocytes were cultured and treated."
+                .into(),
+            ..Default::default()
+        };
+        assert_eq!(contextual_sample_organism(&facts), None);
     }
 
     /// The technical replicate cells, or `None` only when the template does
