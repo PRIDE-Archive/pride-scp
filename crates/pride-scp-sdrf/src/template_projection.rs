@@ -1643,7 +1643,7 @@ fn instrument_term(fact: &str) -> Option<String> {
 /// acquisitions, while deposited split files often carry only the branch
 /// token in their names.  The value is used only when the protocol names one
 /// instrument for that branch and the file name selects that branch.
-fn branch_instrument_from_protocol(
+pub(crate) fn branch_instrument_from_protocol(
     facts: &ProjectFacts,
     data_file: &str,
 ) -> Option<(String, String)> {

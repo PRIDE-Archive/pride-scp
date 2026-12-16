@@ -4075,6 +4075,38 @@ fn single_declared_specific_organism(evidence: &[EvidenceItem]) -> Option<(Strin
     Some((name, refs))
 }
 
+fn row_metadata_file_matches(metadata_file: &str, row_file: &str) -> bool {
+    let metadata = data_file_basename(metadata_file)
+        .trim()
+        .to_ascii_lowercase();
+    let row = data_file_basename(row_file).trim().to_ascii_lowercase();
+    if metadata.is_empty() || row.is_empty() {
+        return false;
+    }
+    if metadata == row {
+        return true;
+    }
+    let metadata_stem = metadata
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(&metadata);
+    let metadata_extension = metadata
+        .rsplit_once('.')
+        .map(|(_, extension)| extension)
+        .unwrap_or("");
+    let row_stem = row.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&row);
+    let row_extension = row
+        .rsplit_once('.')
+        .map(|(_, extension)| extension)
+        .unwrap_or("");
+    if row_extension != metadata_extension {
+        return false;
+    }
+    row_stem
+        .strip_prefix(metadata_stem)
+        .is_some_and(|suffix| suffix.starts_with('_') || suffix.starts_with('-'))
+}
+
 /// Fill per-row values from depositor tables. A depositor value overwrites a
 /// missing cell or one that only repeats the project-level value; it never
 /// overwrites a different concrete row-specific value (that conflict is
@@ -4086,9 +4118,6 @@ fn apply_depositor_row_values(
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     let row_values = &evidence.metadata_scaffold.row_values;
-    if row_values.is_empty() {
-        return issues;
-    }
     let source_headers = row_values
         .iter()
         .filter_map(|item| {
@@ -4121,10 +4150,32 @@ fn apply_depositor_row_values(
             .get(data_idx)
             .map(|v| data_file_basename(v).to_ascii_lowercase())
             .unwrap_or_default();
-        for item in row_values
+        // RAW-header extractors often report the archive member name while the
+        // SDRF has derived acquisition members, for example
+        // `sample_02.raw` in the header table and `sample_02_FS_50.raw` in the
+        // SDRF. Treat a strict delimiter-bounded filename extension as the
+        // same source only when every matching value for a field agrees. This
+        // preserves fail-closed behavior for ambiguous prefixes while allowing
+        // one raw-header instrument to cover its deterministic acquisition
+        // members.
+        let matching_items = row_values
             .iter()
-            .filter(|v| v.data_file.to_ascii_lowercase() == data_file)
-        {
+            .filter(|item| row_metadata_file_matches(&item.data_file, &data_file))
+            .collect::<Vec<_>>();
+        let matching_values = matching_items
+            .iter()
+            .filter_map(|item| {
+                canonical_depositor_value(&item.field, &item.value, evidence)
+                    .map(|value| (item.field.as_str(), value))
+            })
+            .fold(
+                BTreeMap::<&str, BTreeSet<String>>::new(),
+                |mut values, (field, value)| {
+                    values.entry(field).or_default().insert(value);
+                    values
+                },
+            );
+        for item in matching_items {
             let Some(header) = depositor_row_value_header(&item.field) else {
                 continue;
             };
@@ -4132,6 +4183,12 @@ fn apply_depositor_row_values(
             else {
                 continue;
             };
+            if matching_values
+                .get(item.field.as_str())
+                .is_some_and(|values| values.len() > 1)
+            {
+                continue;
+            }
             let value = serialized_field_value(&header, &canonical);
             for (j, h) in headers.iter().enumerate() {
                 if h != &header && h != &format!("factor value[{}]", header_term(&header)) {
@@ -4188,6 +4245,28 @@ fn apply_depositor_row_values(
                         ),
                     });
                 }
+            }
+        }
+
+        // Some depositor tables identify only one archive member of a split
+        // acquisition. The protocol still gives an exact instrument for the
+        // filename branch, for example TMT files on Orbitrap Fusion LUMOS or
+        // ChromFract/Boxcar files on Orbitrap Fusion. Apply that evidence to
+        // unresolved instrument cells here as well as during template
+        // projection, so the late pass cannot lose a deterministic row fact.
+        if let Some((instrument, source)) =
+            crate::template_projection::branch_instrument_from_protocol(
+                &evidence.template_context.facts,
+                &data_file,
+            )
+        {
+            for (j, header) in headers.iter().enumerate() {
+                if header != "comment[instrument]" || !is_missing_cell_value(row[j].trim()) {
+                    continue;
+                }
+                row[j] = instrument.clone();
+                applied += 1;
+                sources.insert(format!("protocol branch: {source}"));
             }
         }
     }
@@ -24051,6 +24130,47 @@ mod v18_generalization_tests {
         // a: one model in both sources, the PSI-MS term is kept. b: two models.
         assert_eq!(got, vec![("a.raw", "NT=Orbitrap Elite;AC=MS:1001910")]);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn raw_header_metadata_matches_delimited_acquisition_members() {
+        assert!(row_metadata_file_matches(
+            "210630_LU1_Li_IM_EL_TMTPro_02.raw",
+            "210630_LU1_Li_IM_EL_TMTPro_02_FS_50.raw"
+        ));
+        assert!(row_metadata_file_matches(
+            "210630_LU1_Li_IM_EL_TMTPro_02.raw",
+            "210630_LU1_Li_IM_EL_TMTPro_02-FS-70.raw"
+        ));
+        assert!(!row_metadata_file_matches(
+            "sample_02.raw",
+            "sample_020.raw"
+        ));
+        assert!(!row_metadata_file_matches(
+            "sample_02.raw",
+            "sample_02_extra.raw.bak"
+        ));
+    }
+
+    #[test]
+    fn late_row_pass_projects_protocol_instrument_to_split_member() {
+        let scaffold = DeterministicMetadataScaffold::default();
+        let mut evidence = evidence_with(scaffold);
+        evidence.template_context.facts.sample_protocol =
+            "Tandem-Mass-Tag (TmT) MS3 acquisitions were performed on an Orbitrap Fusion LUMOS."
+                .into();
+        let mut headers = vec!["comment[data file]".into(), "comment[instrument]".into()];
+        let mut rows = vec![vec![
+            "210630_LU1_Li_IM_EL_TMTPro_01_FS_50.raw".into(),
+            "not available".into(),
+        ]];
+
+        let issues = apply_depositor_row_values(&mut headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][1], "NT=Orbitrap Fusion Lumos;AC=MS:1002732");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "depositor_row_values_applied"));
     }
 
     #[test]
