@@ -2690,6 +2690,23 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
         r"(?i)\btmt\b|itraq|silac|dimethyl|icat|icpl|neucode|isobaric|reporter ion|tandem mass tag",
     )
     .unwrap();
+    let mask_non_proteomic_biotin = |text: &str| {
+        text.split_inclusive(|c: char| matches!(c, '.' | ';' | '!' | '?'))
+            .map(|segment| {
+                let lower = segment.to_ascii_lowercase();
+                let rna_pull_down = lower.contains("rna")
+                    || lower.contains("linc")
+                    || lower.contains("pull-down")
+                    || lower.contains("pull down")
+                    || lower.contains("transcription");
+                if lower.contains("biotin") && rna_pull_down {
+                    " ".to_string()
+                } else {
+                    segment.to_string()
+                }
+            })
+            .collect::<String>()
+    };
     let prose = [
         &facts.title,
         &facts.description,
@@ -2698,7 +2715,8 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     ]
     .into_iter()
     .map(|field| {
-        let field = crosslinker.replace_all(field, " ");
+        let field = mask_non_proteomic_biotin(field);
+        let field = crosslinker.replace_all(&field, " ");
         let field = dimethyl_solvent.replace_all(&field, " ");
         let field = labeled_standard.replace_all(&field, " ");
         nmr_sentence
@@ -6316,6 +6334,21 @@ mod tests {
         Some(projected.iter().map(|r| r[col].clone()).collect())
     }
 
+    #[test]
+    fn rna_pull_down_biotin_label_does_not_block_proteomics_label_free_fallback() {
+        let mut facts = ProjectFacts::default();
+        facts.sample_protocol =
+            "LINC00941 was labeled with biotin-16-UTP for RNA pull-down.".into();
+        facts.data_protocol = "Shotgun proteomics used data-dependent acquisition.".into();
+        assert!(no_label_reagent(&facts, &[]));
+    }
+
+    #[test]
+    fn protein_biotin_label_still_blocks_label_free_fallback() {
+        let mut facts = ProjectFacts::default();
+        facts.sample_protocol = "Samples were labeled with biotin for protein enrichment.".into();
+        assert!(!no_label_reagent(&facts, &[]));
+    }
     #[test]
     fn inner_dimethyl_words_are_not_label_reagents() {
         let facts = |protocol: &str| ProjectFacts {
