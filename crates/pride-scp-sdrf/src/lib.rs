@@ -24184,8 +24184,8 @@ mod v18_generalization_tests {
         let mut evidence = evidence_with(scaffold);
         evidence.evidence = vec![item(
             "E0001",
-            "manuscript_text",
-            "publication methods",
+            "pride_project",
+            "project:sampleProcessingProtocol",
             "Tandem-Mass-Tag MS3 acquisitions were performed on an Orbitrap Fusion LUMOS.",
         )];
         let mut headers = vec!["comment[data file]".into(), "comment[instrument]".into()];
