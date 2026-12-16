@@ -5527,6 +5527,9 @@ fn infer_isolation_template_gap(evidence: &[EvidenceItem]) -> Option<TemplateCom
 fn acquisition_text_is_dda(hay: &str) -> bool {
     hay.contains("data-dependent")
         || hay.contains("data dependent")
+        || hay.contains("information-dependent")
+        || hay.contains("information dependent")
+        || hay.contains(" ida ")
         || hay.contains(" dda ")
         || ((hay.contains("decision-tree-based") || hay.contains("decision tree based"))
             && hay.contains("cid")
@@ -8617,6 +8620,8 @@ fn evidence_relevant_to_field(field: &str, item: &EvidenceItem) -> bool {
             "acquisition",
             "data-dependent",
             "data dependent",
+            "information-dependent",
+            "information dependent",
             "decision-tree-based",
             "decision tree based",
             "ion trap cid",
@@ -24747,7 +24752,16 @@ mod v18_generalization_tests {
         ];
         assert!(structured_project_acquisition(&mixed).is_none());
 
-        // The structured declaration outranks free text mentioning DDA.
+        let ida = vec![item(
+            "E1",
+            "manuscript_text",
+            "methods",
+            "LC-MS/MS was performed in information-dependent acquisition (IDA) mode with survey scans.",
+        )];
+        assert_eq!(
+            infer_acquisition_method_repair(&ida).unwrap().0,
+            "NT=data-dependent acquisition;AC=PRIDE:0000627"
+        );
         let mut with_text = dia.clone();
         with_text.push(item(
             "E3",
