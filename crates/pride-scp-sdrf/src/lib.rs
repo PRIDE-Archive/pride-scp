@@ -12598,6 +12598,14 @@ fn serialized_label_value(value: &str) -> String {
     if obviously_invalid_field_value("label", v) {
         return "not available".into();
     }
+    let lower = v.to_ascii_lowercase().replace(['–', '—', '‑', '‐'], "-");
+    if lower.contains("heavy-labeled reference peptide")
+        || lower.contains("heavy labeled reference peptide")
+        || lower.contains("heavy-labelled reference peptide")
+        || lower.contains("heavy labelled reference peptide")
+    {
+        return "NT=isotope labeling;AC=PRIDE:0000310".into();
+    }
     if v.to_ascii_lowercase().contains("chemical acetylation")
         || (v.to_ascii_lowercase().contains("stable isotope")
             && v.to_ascii_lowercase().contains("acetyl"))
@@ -20339,6 +20347,24 @@ mod tests {
             serialized_label_value(
                 "Stable isotope labeling via chemical acetylation using d6-acetic anhydride"
             ),
+            "NT=isotope labeling;AC=PRIDE:0000310"
+        );
+        assert_eq!(
+            serialized_label_value(
+                "stable isotope labeling using synthetic heavy-labeled reference peptides"
+            ),
+            "NT=isotope labeling;AC=PRIDE:0000310"
+        );
+        assert_eq!(
+            serialized_label_value("heavy-labeled reference peptides"),
+            "NT=isotope labeling;AC=PRIDE:0000310"
+        );
+        assert_eq!(
+            serialized_label_value("heavy-labeled standard"),
+            "heavy-labeled standard"
+        );
+        assert_eq!(
+            serialized_label_value("heavy-labeled reference peptides were added to samples"),
             "NT=isotope labeling;AC=PRIDE:0000310"
         );
         assert_eq!(
