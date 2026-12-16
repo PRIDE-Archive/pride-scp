@@ -8244,10 +8244,56 @@ fn evidence_supports_top_down_without_enzymatic_cleavage(evidence: &[EvidenceIte
     })
 }
 
+fn validator_compatible_cleavage_agent(value: &str) -> String {
+    let text = value.trim();
+    let lower = text.to_ascii_lowercase();
+    for (prefix, canonical) in [
+        ("trypsin", "trypsin"),
+        ("lys-c", "lys-c"),
+        ("lysc", "lys-c"),
+        ("chymotrypsin", "chymotrypsin"),
+        ("glu-c", "glu-c"),
+        ("gluc", "glu-c"),
+        ("asp-n", "asp-n"),
+        ("aspn", "asp-n"),
+        ("arg-c", "arg-c"),
+        ("argc", "arg-c"),
+        ("pepsin", "pepsin"),
+    ] {
+        if lower == prefix {
+            return canonical.to_string();
+        }
+        if let Some(next) = lower
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.chars().next())
+        {
+            if !next.is_ascii_alphanumeric() {
+                return canonical.to_string();
+            }
+        }
+    }
+    text.to_string()
+}
+
 fn apply_publication_compatibility_normalization(
     proposal: &mut SdrfProposal,
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
+    let old_cleavage = proposal.cleavage_agent_details.clone();
+    let new_cleavage = validator_compatible_cleavage_agent(&old_cleavage);
+    if new_cleavage != old_cleavage.trim() {
+        proposal.cleavage_agent_details = new_cleavage.clone();
+        issues.push(ValidationIssue {
+            level: "warning".into(),
+            code: "validator_compatible_cleavage_serialization_applied".into(),
+            row: 0,
+            column: "cleavage_agent_details".into(),
+            message: format!(
+                "serialized explicit cleavage value '{}' as '{}' for the current cleavage validator",
+                old_cleavage, new_cleavage
+            ),
+        });
+    }
     if cleavage_value_is_likely_lysis_reagent(&proposal.cleavage_agent_details) {
         let old_cleavage = proposal.cleavage_agent_details.clone();
         proposal.cleavage_agent_details = "not applicable".into();
@@ -22135,6 +22181,30 @@ mod tests {
         assert_eq!(proposal.single_cell_isolation_method, "tDISCO");
         assert!(issues.is_empty());
     }
+    #[test]
+    fn publication_compatibility_canonicalizes_explicit_cleavage_details() {
+        assert_eq!(
+            validator_compatible_cleavage_agent(
+                "pepsin (Enzymate BEH pepsin column; 2.1 x 30 mm; Waters)"
+            ),
+            "pepsin"
+        );
+        assert_eq!(
+            validator_compatible_cleavage_agent("tryptoline acrylamide"),
+            "tryptoline acrylamide"
+        );
+        let mut proposal = SdrfProposal {
+            cleavage_agent_details: "pepsin (Enzymate BEH pepsin column; 2.1 x 30 mm; Waters)"
+                .into(),
+            ..SdrfProposal::default()
+        };
+        let issues = apply_publication_compatibility_normalization(&mut proposal);
+        assert_eq!(proposal.cleavage_agent_details, "pepsin");
+        assert!(issues
+            .iter()
+            .any(|issue| { issue.code == "validator_compatible_cleavage_serialization_applied" }));
+    }
+
     #[test]
     fn publication_compatibility_normalizes_dia_and_study_sample() {
         assert_eq!(
