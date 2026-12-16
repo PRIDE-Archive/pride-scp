@@ -11386,6 +11386,18 @@ fn apply_declared_taxon_row_identity(
         .map(|item| item.text.as_str())
         .collect::<Vec<_>>()
         .join("\n");
+    let source_alias_text = evidence
+        .evidence
+        .iter()
+        .filter(|item| {
+            item.source_kind == "pride_project"
+                || item.source_kind.contains("publication")
+                || item.source_kind.contains("manuscript")
+                || item.source_kind.contains("supplement")
+        })
+        .map(|item| item.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     let text_cell_lines = crate::template_cell_lines::text_cell_lines(&project_text);
     let project_fallback = single_declared_specific_organism(&evidence.evidence).map(|(n, _)| n);
     let title_taxon = evidence
@@ -11492,6 +11504,9 @@ fn apply_declared_taxon_row_identity(
             Some(t) if t == "not applicable" => Some(t),
             Some(t) => declared_taxon_match(&t, &declared_map),
             None => cell_line_declared_taxon(&file, &text_cell_lines, &declared_map)
+                .or_else(|| {
+                    source_defined_alias_taxon(&[&source, &file], &source_alias_text, &declared_map)
+                })
                 .or_else(|| abbreviated_declared_taxon(&[&source, &file], &declared_map))
                 .or_else(|| standard_protein_declared_taxon(&[&source, &file], &declared_map))
                 .or_else(|| {
@@ -11778,6 +11793,63 @@ fn abbreviated_declared_taxon(
         }
     }
     (hits.len() == 1).then(|| hits.into_iter().next()).flatten()
+}
+
+/// Resolve a row alias when trusted source text explicitly defines the alias
+/// group for a common organism name, for example "human (i.e., NHC, ADPKD and
+/// ADPLD)". The project must declare the corresponding taxon, and aliases
+/// from different organism groups must not appear in the same row identity.
+fn source_defined_alias_taxon(
+    names: &[&str],
+    project_text: &str,
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    let groups = Regex::new(
+        r"(?i)\b(human|rat|mouse|cow|bovine|pig|sheep|chicken)\s*\(\s*i\.e\.?\s*,?\s*([^)]{2,160})\)",
+    )
+    .expect("static source-defined organism alias regex");
+    let tokens = Regex::new(r"[A-Za-z][A-Za-z0-9]*").expect("static row alias token regex");
+    let mut hits = BTreeSet::new();
+    for captures in groups.captures_iter(project_text) {
+        let common = captures.get(1).map(|m| m.as_str().to_ascii_lowercase());
+        let aliases = captures.get(2).map(|m| m.as_str()).unwrap_or_default();
+        let Some(reference) = common.as_deref().and_then(|common| match common {
+            "human" => declared_taxon_match("Homo sapiens", declared),
+            "rat" => declared_taxon_match("Rattus norvegicus", declared),
+            "mouse" => declared_taxon_match("Mus musculus", declared),
+            "cow" | "bovine" => declared_taxon_match("Bos taurus", declared),
+            "pig" => declared_taxon_match("Sus scrofa", declared),
+            "sheep" => declared_taxon_match("Ovis aries", declared),
+            "chicken" => declared_taxon_match("Gallus gallus", declared),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let matched = aliases
+            .split(|c: char| c == ',' || c == ';' || c == '&')
+            .flat_map(|part| part.split(" and "))
+            .map(|alias| {
+                alias
+                    .trim()
+                    .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+            })
+            .filter(|alias| alias.len() >= 2)
+            .map(|alias| alias.to_ascii_lowercase())
+            .any(|alias| {
+                names.iter().any(|name| {
+                    tokens.find_iter(name).any(|token| {
+                        let token = token.as_str().to_ascii_lowercase();
+                        token == alias
+                            || (token.starts_with(&alias)
+                                && token[alias.len()..].chars().all(|c| c.is_ascii_digit()))
+                    })
+                })
+            });
+        if matched {
+            hits.insert(reference);
+        }
+    }
+    (hits.len() == 1).then(|| hits.into_iter().next().unwrap())
 }
 
 /// Rows whose organism is a NEWT environmental bin take `metagenome` when the
@@ -20224,6 +20296,36 @@ mod tests {
         );
         assert_eq!(normalized_positive_integer("not available", "1"), "1");
         assert_eq!(normalized_positive_integer("03", "1"), "03");
+    }
+
+    #[test]
+    fn source_defined_aliases_map_mixed_species_rows_without_project_fallback() {
+        let declared = BTreeMap::from([
+            ("homo sapiens".into(), "Homo sapiens".into()),
+            ("rattus norvegicus".into(), "Rattus norvegicus".into()),
+        ]);
+        let source =
+            "human (i.e., NHC, ADPKD and ADPLD) and rat (i.e., NRC and PCK) cholangiocyte cultures";
+        assert_eq!(
+            source_defined_alias_taxon(&["Txus_ADPKD_4PBA_1.mgf"], source, &declared),
+            Some("Homo sapiens".into())
+        );
+        assert_eq!(
+            source_defined_alias_taxon(&["Txus_NHC3_4PBA_1.mgf"], source, &declared),
+            Some("Homo sapiens".into())
+        );
+        assert_eq!(
+            source_defined_alias_taxon(&["Txus_NRC_4PBA_1.mgf"], source, &declared),
+            Some("Rattus norvegicus".into())
+        );
+        assert_eq!(
+            source_defined_alias_taxon(&["Txus_PCK_4PBA_1.mgf"], source, &declared),
+            Some("Rattus norvegicus".into())
+        );
+        assert_eq!(
+            source_defined_alias_taxon(&["Txus_ADPKD_PCK_mix.mgf"], source, &declared),
+            None
+        );
     }
 
     #[test]

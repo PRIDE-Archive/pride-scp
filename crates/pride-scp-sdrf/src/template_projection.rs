@@ -1512,7 +1512,9 @@ fn acquisition_from_text(facts: &ProjectFacts) -> Option<(&'static str, String)>
         r"data[- ]dependent|information[- ]dependent acquisition|\bdda\b|\bida mode\b|\btop[- ]?\d{1,2}\b|\d{1,2} most (intense|abundant)|most intense (precursor|ion|peptide)s?|dynamic exclusion",
     )
     .unwrap();
-    let dia = Regex::new(r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef").unwrap();
+    let dia =
+        Regex::new(r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef|\b(?:hdmse|mse)\b|all[- ]ion")
+            .unwrap();
     match (dda.find(&t), dia.find(&t)) {
         (Some(m), None) => Some((
             "NT=data-dependent acquisition;AC=PRIDE:0000627",
@@ -1537,7 +1539,9 @@ fn acquisition_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'stat
     let mut hits = BTreeSet::new();
     let mut refs = BTreeSet::new();
     let dda = Regex::new(r"data[- ]dependent|\bdda\b|\btop[- ]?\d{1,2}\b").unwrap();
-    let dia = Regex::new(r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef").unwrap();
+    let dia =
+        Regex::new(r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef|\b(?:hdmse|mse)\b|all[- ]ion")
+            .unwrap();
     for item in evidence {
         let source = format!("{} {}", item.source_kind, item.source_label).to_ascii_lowercase();
         if !(source.contains("publication")
@@ -4444,6 +4448,28 @@ mod tests {
         assert_eq!(
             acquisition_from_text(&facts).map(|v| v.0),
             Some("NT=data-dependent acquisition;AC=PRIDE:0000627")
+        );
+    }
+
+    #[test]
+    fn hdmse_is_recognized_as_data_independent_acquisition() {
+        let facts = ProjectFacts {
+            data_protocol: "The Synapt platform acquired the samples in HDMSE mode.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            acquisition_from_text(&facts).map(|v| v.0),
+            Some("Data-independent acquisition")
+        );
+        let evidence = vec![crate::EvidenceItem {
+            id: "E-HDMSE".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "Peptides were collected with all-ion fragmentation in MSE mode.".into(),
+        }];
+        assert_eq!(
+            acquisition_from_evidence(&evidence).map(|v| v.0),
+            Some("Data-independent acquisition")
         );
     }
 
