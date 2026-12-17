@@ -2563,6 +2563,92 @@ fn repeated_suffix_replicates(
     HashMap::new()
 }
 
+/// Infer technical replicate ordinals when the acquisition identifier changes
+/// but the semantic sample name repeats. This occurs in deposits such as
+/// `HFX25-4744_Tieze_BDBB1_Lipo.raw`, where three files share the same sample
+/// descriptor, and in deposits whose final `_1`/`_2`/`_3` suffix is the
+/// injection ordinal after a changing acquisition identifier.
+///
+/// The rule is deliberately narrow: injection-scope replicate wording and a
+/// declared count are required, at least two complete groups must exist, each
+/// group must contain exactly the declared count, and normalized suffix groups
+/// must contain every ordinal from 1 through the declared count. Incomplete
+/// groups remain unresolved and can be assigned only the conservative
+/// singleton value by the caller.
+fn semantic_filename_replicates(
+    files: &[String],
+    injection_tech_reps: bool,
+    declared: Option<u32>,
+) -> HashMap<String, String> {
+    if !injection_tech_reps {
+        return HashMap::new();
+    }
+    let Some(expected) = declared.filter(|n| *n >= 2) else {
+        return HashMap::new();
+    };
+    let acquisition = Regex::new(r"(?i)^[a-z][a-z0-9]*-\d+_(.+)$")
+        .expect("static acquisition-prefixed filename regex");
+    let ordinal_suffix =
+        Regex::new(r"(?i)^(.+?)[_-](\d+)$").expect("static semantic filename ordinal regex");
+    let mut exact = BTreeMap::<String, Vec<String>>::new();
+    let mut suffixed = BTreeMap::<String, Vec<(String, u32)>>::new();
+    for file in files {
+        let stem = file_stem(file);
+        let Some(caps) = acquisition.captures(stem) else {
+            continue;
+        };
+        let descriptor = caps[1].to_string();
+        exact
+            .entry(descriptor.clone())
+            .or_default()
+            .push(file.clone());
+        if let Some(suffix) = ordinal_suffix.captures(&descriptor) {
+            let Ok(number) = suffix[2].parse::<u32>() else {
+                continue;
+            };
+            suffixed
+                .entry(suffix[1].to_ascii_lowercase())
+                .or_default()
+                .push((file.clone(), number));
+        }
+    }
+
+    let mut out = HashMap::new();
+    let mut complete_groups = 0usize;
+    for members in exact.values() {
+        if members.len() != expected as usize {
+            continue;
+        }
+        let mut members = members.clone();
+        members.sort_by_key(|file| file.to_ascii_lowercase());
+        for (ordinal, file) in members.into_iter().enumerate() {
+            out.insert(file, (ordinal + 1).to_string());
+        }
+        complete_groups += 1;
+    }
+    for members in suffixed.values() {
+        let numbers = members
+            .iter()
+            .map(|(_, number)| *number)
+            .collect::<BTreeSet<_>>();
+        if members.len() != expected as usize
+            || numbers.len() != expected as usize
+            || !numbers.iter().copied().eq(1..=expected)
+        {
+            continue;
+        }
+        for (file, number) in members {
+            out.insert(file.clone(), number.to_string());
+        }
+        complete_groups += 1;
+    }
+    if complete_groups >= 2 {
+        out
+    } else {
+        HashMap::new()
+    }
+}
+
 /// A complete repeated-suffix family proves the technical replicate ordinal
 /// for that family. Other files in the same project can be single deposited
 /// injections, especially when the protocol describes separate acquisition
@@ -3495,9 +3581,16 @@ pub(crate) fn project_to_templates(
         injection_tech_reps || technical_replicate_mentioned,
         declared_tech_reps.flatten(),
     );
+    let semantic_reps = semantic_filename_replicates(
+        &unique_files,
+        injection_tech_reps || technical_replicate_mentioned,
+        declared_tech_reps.flatten(),
+    );
+    let mut proven_tech_reps = repeated_suffix_reps.clone();
+    proven_tech_reps.extend(semantic_reps.clone());
     let singleton_tech_reps = singleton_technical_replicates(
         &unique_files,
-        &repeated_suffix_reps,
+        &proven_tech_reps,
         injection_tech_reps || technical_replicate_mentioned,
     );
     let archive_bundle_reps = archive_bundle_technical_replicates(
@@ -3584,6 +3677,7 @@ pub(crate) fn project_to_templates(
         .chain(lettered_reps.keys())
         .chain(injection_reps.keys())
         .chain(repeated_suffix_reps.keys())
+        .chain(semantic_reps.keys())
         .chain(singleton_tech_reps.keys())
         .cloned()
         .chain(
@@ -4040,6 +4134,11 @@ pub(crate) fn project_to_templates(
                         set(
                             n.clone(),
                             "complete repeated filename group with the declared technical replicate count".into(),
+                        );
+                    } else if let Some(n) = semantic_reps.get(&data_file) {
+                        set(
+                            n.clone(),
+                            "complete semantic filename family with the declared technical replicate count".into(),
                         );
                     } else if let Some(n) = singleton_tech_reps.get(&data_file) {
                         set(
@@ -6557,6 +6656,73 @@ mod tests {
         assert_eq!(reps["23-Prot-0871_RC1_1_14188.d"], "2");
         assert!(repeated_suffix_replicates(&files[..3], true, Some(2)).is_empty());
         assert!(repeated_suffix_replicates(&files, false, Some(2)).is_empty());
+    }
+
+    #[test]
+    fn semantic_filename_replicates_require_exact_complete_families() {
+        let files: Vec<String> = [
+            "HFX25-4744_Tieze_BDBB1_Lipo.raw",
+            "HFX25-4789_Tieze_BDBB1_Lipo.raw",
+            "HFX25-4854_Tieze_BDBB1_Lipo.raw",
+            "HFX25-4749_Tieze_BDBB1_Total.raw",
+            "HFX25-4814_Tieze_BDBB1_Total.raw",
+            "HFX25-4849_Tieze_BDBB1_Total.raw",
+            "QEp23-1681_Tieze_PPT1_7-3_1.raw",
+            "QEp23-1746_Tieze_PPT1_7-3_2.raw",
+            "QEp23-1865_Tieze_PPT1_7-3_3.raw",
+            "QEp23-1901_Tieze_PPT1_8-1_1.raw",
+            "QEp23-1902_Tieze_PPT1_8-1_2.raw",
+            "QEp23-1903_Tieze_PPT1_8-1_3.raw",
+            "QEp23-2976_Tieze_WT_24-1.raw",
+            "QEp23-2986_Tieze_WT_24-2.raw",
+            "QEp23-2996_Tieze_WT_24-3.raw",
+            "QEp23-3006_Tieze_WT_24-4.raw",
+            "QEp23-3016_Tieze_WT_24-5.raw",
+            "QEp23-3026_Tieze_WT_24-6.raw",
+            "QEp23-3036_Tieze_WT_24-7.raw",
+            "QEp23-3046_Tieze_WT_24-8.raw",
+            "QEp23-3056_Tieze_WT_24-9.raw",
+            "QEp23-3066_Tieze_Incomplete_1.raw",
+            "QEp23-3076_Tieze_Incomplete_2.raw",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let reps = semantic_filename_replicates(&files, true, Some(3));
+
+        assert_eq!(reps["HFX25-4744_Tieze_BDBB1_Lipo.raw"], "1");
+        assert_eq!(reps["HFX25-4854_Tieze_BDBB1_Lipo.raw"], "3");
+        assert_eq!(reps["QEp23-1681_Tieze_PPT1_7-3_1.raw"], "1");
+        assert_eq!(reps["QEp23-1865_Tieze_PPT1_7-3_3.raw"], "3");
+        assert!(!reps.contains_key("QEp23-2976_Tieze_WT_24-1.raw"));
+        assert!(!reps.contains_key("QEp23-3066_Tieze_Incomplete_1.raw"));
+        assert!(semantic_filename_replicates(&files, false, Some(3)).is_empty());
+        assert!(semantic_filename_replicates(&files, true, Some(1)).is_empty());
+    }
+
+    #[test]
+    fn semantic_filename_replicates_fill_projected_column() {
+        let files = [
+            "HFX25-4744_Tieze_BDBB1_Lipo.raw",
+            "HFX25-4789_Tieze_BDBB1_Lipo.raw",
+            "HFX25-4854_Tieze_BDBB1_Lipo.raw",
+            "HFX25-4749_Tieze_BDBB1_Total.raw",
+            "HFX25-4814_Tieze_BDBB1_Total.raw",
+            "HFX25-4849_Tieze_BDBB1_Total.raw",
+            "HFX25-single_deposited_injection.raw",
+        ];
+        assert_eq!(
+            technical_replicate_column(
+                "Each biological replicate was injected in technical triplicate.",
+                &files,
+            ),
+            Some(
+                ["1", "2", "3", "1", "2", "3", "1"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            )
+        );
     }
 
     #[test]
