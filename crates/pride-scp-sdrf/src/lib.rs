@@ -9643,7 +9643,40 @@ fn apply_metadata_scaffold_field_with_arbitration(
             }
         }
         ScopeArbitration::Block => {
-            if scaffold.values.contains_key(field) {
+            let unresolved =
+                slot.trim().is_empty() || canonical_reserved_alias(slot) == Some("not available");
+            let source_backed_unresolved_field = matches!(
+                field,
+                "label" | "proteomics_data_acquisition_method" | "cleavage_agent_details"
+            );
+            if unresolved
+                && source_backed_unresolved_field
+                && scaffold
+                    .values
+                    .get(field)
+                    .is_some_and(|value| concrete_table_value(value))
+            {
+                let value = scaffold.values.get(field).expect("checked above");
+                let refs = scaffold
+                    .evidence_refs
+                    .get(field)
+                    .cloned()
+                    .unwrap_or_default();
+                *slot = value.clone();
+                if !refs.is_empty() {
+                    proposal_refs.insert(field.to_string(), refs.clone());
+                }
+                issues.push(ValidationIssue {
+                    level: "warning".into(),
+                    code: "source_backed_scaffold_overrode_unresolved_scope".into(),
+                    row: 0,
+                    column: field.into(),
+                    message: format!(
+                        "filled unresolved '{}' from deterministic source evidence despite the planner's narrower scope claim; refs={refs:?}",
+                        field
+                    ),
+                });
+            } else if scaffold.values.contains_key(field) {
                 let claim = assessment
                     .and_then(|a| a.field_scopes.iter().find(|claim| claim.field == field));
                 issues.push(ValidationIssue {
@@ -22962,6 +22995,57 @@ mod tests {
         assert!(issues
             .iter()
             .any(|x| x.code == "agent_blocks_project_scaffold_broadcast"));
+    }
+
+    #[test]
+    fn source_backed_protocol_scaffold_fills_unresolved_blocked_cleavage() {
+        let mut proposal = SdrfProposal {
+            cleavage_agent_details: "not available".into(),
+            ..SdrfProposal::default()
+        };
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold
+            .values
+            .insert("cleavage_agent_details".into(), "trypsin".into());
+        scaffold
+            .evidence_refs
+            .insert("cleavage_agent_details".into(), vec!["E0001".into()]);
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: scaffold,
+            evidence: vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:sampleProcessingProtocol".into(),
+                text: "Proteins were digested with trypsin.".into(),
+            }],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        let assessment = DatasetDesignAssessment {
+            field_scopes: vec![FieldScopeClaim {
+                field: "cleavage_agent_details".into(),
+                scope: "group".into(),
+                evidence_refs: vec!["E0001".into()],
+                confidence: "high".into(),
+                reason: "planner did not assign a project-wide scope".into(),
+                claim_origin: "model_explicit".into(),
+            }],
+            ..DatasetDesignAssessment::default()
+        };
+        let issues =
+            apply_deterministic_metadata_scaffold(&mut proposal, &evidence, Some(&assessment));
+        assert_eq!(proposal.cleavage_agent_details, "trypsin");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "source_backed_scaffold_overrode_unresolved_scope"));
     }
 
     #[test]
