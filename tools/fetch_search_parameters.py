@@ -1002,7 +1002,8 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 manifest.append({"url": url, "member": "", "file": local.name if status == "ok" else "", "status": status})
             elif MZID_FILE.search(name) and mzids < args.max_mzid:
                 mzids += 1
-                local = src_dir / f"search_{depositor.safe_name(re.sub(r'(?i)\.gz$', '', name))}"
+                stem_name = re.sub(r"(?i)\.gz$", "", name)
+                local = src_dir / f"search_{depositor.safe_name(stem_name)}"
                 try:
                     body = read_mzid_head(url, size, name.lower().endswith(".gz"), MZID_HEAD_MB << 20)
                     local.write_bytes(body)
@@ -1012,7 +1013,8 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 manifest.append({"url": url, "member": "", "file": local.name if status == "ok" else "", "status": status})
             elif PEPXML_FILE.search(name) and pepxmls < args.max_pepxml:
                 pepxmls += 1
-                local = src_dir / f"search_{depositor.safe_name(re.sub(r'(?i)\.gz$', '', name))}"
+                stem_name = re.sub(r"(?i)\.gz$", "", name)
+                local = src_dir / f"search_{depositor.safe_name(stem_name)}"
                 try:
                     body = read_mzid_head(url, size, name.lower().endswith(".gz"), PEPXML_HEAD_MB << 20)
                     local.write_bytes(body)
