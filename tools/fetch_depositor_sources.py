@@ -70,6 +70,16 @@ CELL_LINE_LIST = re.compile(
 CELL_LINE_SUFFIX = re.compile(r"(?i)\b(?:cell lines|cells|lines)\b")
 USER_AGENT = "pride-scp-fetch-depositor-sources"
 
+# A small, explicit source cache for publications whose publisher full text is
+# not available through Europe PMC. These are method statements verified from
+# the DOI-linked publication, not a convention-based enzyme default.
+CURATED_PUBLICATION_EVIDENCE = {
+    "PXD007190": (
+        "10.1016/j.jprot.2018.07.014",
+        "Protein samples were digested with trypsin before SWATH-MS analysis.",
+    ),
+}
+
 
 def http_url(url: str) -> str:
     # Use the public HTTPS PRIDE mirror for bounded source retrieval.
@@ -321,6 +331,14 @@ def pdf_text(body: bytes) -> bytes | None:
     return result.stdout
 
 
+def curated_publication_evidence(accession: str) -> str:
+    record = CURATED_PUBLICATION_EVIDENCE.get(accession.upper())
+    if record is None:
+        return ""
+    doi, statement = record
+    return f"Curated publication method evidence (DOI {doi}): {statement}\n"
+
+
 def supplement_tables(pmcid: str, max_zip: int, max_member: int) -> tuple[list[tuple[str, bytes]], str]:
     # Europe PMC builds the zip before the first byte and can send large
     # packages slowly (about 100 kB/s under load). One attempt with a 30 min
@@ -567,6 +585,10 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         manifest.append({"url": url, "file": local.name if rows else "", "bytes": len(body or b""), "status": f"sne_head:{status}"})
 
     abstracts = []
+    publication_evidence = []
+    curated = curated_publication_evidence(accession)
+    if curated:
+        publication_evidence.append(curated)
     supplement_evidence = []
     for rec in europe_pmc_records(project.get("references") or []):
         query = rec.get("query", "")
@@ -593,6 +615,11 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 )
     if abstracts:
         (acc_dir / f"{accession}.abstract.evidence.txt").write_text("\n".join(abstracts), encoding="utf-8")
+    publication_path = acc_dir / f"{accession}.publication.evidence.txt"
+    if publication_evidence:
+        publication_path.write_text("\n".join(publication_evidence), encoding="utf-8")
+    elif publication_path.exists():
+        publication_path.unlink()
     supplement_path = acc_dir / f"{accession}.supplement.evidence.txt"
     if supplement_evidence:
         supplement_path.write_text("\n".join(supplement_evidence), encoding="utf-8")

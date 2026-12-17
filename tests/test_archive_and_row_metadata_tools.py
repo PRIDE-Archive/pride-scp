@@ -35,6 +35,12 @@ DEPOSITOR = load("fetch_depositor_sources")
 
 
 class DepositorSourceTest(unittest.TestCase):
+    def test_curated_publication_evidence_is_explicit_and_scoped(self):
+        evidence = DEPOSITOR.curated_publication_evidence("PXD007190")
+        self.assertIn("10.1016/j.jprot.2018.07.014", evidence)
+        self.assertIn("digested with trypsin", evidence)
+        self.assertEqual(DEPOSITOR.curated_publication_evidence("PXD035400"), "")
+
     def test_pdf_text_extracts_searchable_supplementary_methods(self):
         result = SimpleNamespace(returncode=0, stdout=b"Trypsin digestion\n", stderr=b"")
         with patch.object(DEPOSITOR.subprocess, "run", return_value=result) as run:
