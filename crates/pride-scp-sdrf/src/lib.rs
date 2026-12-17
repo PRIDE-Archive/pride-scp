@@ -1993,7 +1993,7 @@ fn manuscript_keyword_windows(text: &str, max_windows: usize) -> Vec<String> {
     )
     .unwrap();
     let cleavage = Regex::new(
-        r"(?i)trypsin|lys[- ]?c|chymotrypsin|glu[- ]?c|asp[- ]?n|arg[- ]?c|pepsin|protease|enzyme specificity|digestion|digested",
+        r"(?i)trypsin|lys[- ]?c|chymotrypsin|glu[- ]?c|asp[- ]?n|arg[- ]?c|pepsin|proteinase(?:[- ]?k)?|elastase|thermolysin|cnbr|protease|enzyme specificity|digestion|digested",
     )
     .unwrap();
     let multiplex = Regex::new(
@@ -6028,31 +6028,48 @@ fn infer_deterministic_metadata_scaffold(
             sequential_cleavage_refs,
         );
     } else {
-        let trypsin_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
-            hay.contains("trypsin")
-                || hay.contains("tryptic")
-                || hay.contains("sample_enzyme name=\"trypsin\"")
+        let pepsin_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
+            hay.contains("pepsin")
+                && (hay.contains("hdx")
+                    || hay.contains("hydrogen-deuterium exchange")
+                    || hay.contains("hydrogen deuterium exchange")
+                    || hay.contains("exchange mass spectrometry")
+                    || hay.contains("exchange-ms"))
         });
-        if !trypsin_refs.is_empty() {
+        if !pepsin_refs.is_empty() {
             metadata_scaffold_insert(
                 &mut out,
                 "cleavage_agent_details",
-                "trypsin".into(),
-                trypsin_refs,
+                "pepsin".into(),
+                pepsin_refs,
             );
         } else {
-            let top_down_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
-                hay.contains("top-down proteomics")
-                    || hay.contains("intact protein")
-                    || hay.contains("intact proteins")
+            let trypsin_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
+                hay.contains("trypsin")
+                    || hay.contains("tryptic")
+                    || hay.contains("sample_enzyme name=\"trypsin\"")
             });
-            if !top_down_refs.is_empty() {
+            if !trypsin_refs.is_empty() {
                 metadata_scaffold_insert(
                     &mut out,
                     "cleavage_agent_details",
-                    "not applicable".into(),
-                    top_down_refs,
+                    "trypsin".into(),
+                    trypsin_refs,
                 );
+            } else {
+                let top_down_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
+                    hay.contains("top-down proteomics")
+                        || hay.contains("intact protein")
+                        || hay.contains("intact proteins")
+                });
+                if !top_down_refs.is_empty() {
+                    metadata_scaffold_insert(
+                        &mut out,
+                        "cleavage_agent_details",
+                        "not applicable".into(),
+                        top_down_refs,
+                    );
+                }
             }
         }
     }
@@ -8850,6 +8867,11 @@ fn evidence_relevant_to_field(field: &str, item: &EvidenceItem) -> bool {
             "asp-n",
             "arg-c",
             "pepsin",
+            "proteinase",
+            "proteinase k",
+            "elastase",
+            "thermolysin",
+            "cnbr",
             "top-down proteomics",
             "intact protein",
         ],
@@ -22448,6 +22470,38 @@ mod tests {
         assert!(issues
             .iter()
             .any(|issue| issue.code == "top_down_lysis_reagent_not_serialized_as_cleavage"));
+    }
+
+    #[test]
+    fn hdx_evidence_recovers_pepsin_but_not_hdx_alone() {
+        let evidence = vec![EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "protocol".into(),
+            text: "Hydrogen-deuterium exchange (HDX) was followed by pepsin digestion.".into(),
+        }];
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold.values.get("cleavage_agent_details"),
+            Some(&"pepsin".to_string())
+        );
+        assert_eq!(
+            scaffold.evidence_refs.get("cleavage_agent_details"),
+            Some(&vec!["E0001".to_string()])
+        );
+
+        let hdx_only = vec![EvidenceItem {
+            id: "E0002".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "protocol".into(),
+            text: "Hydrogen-deuterium exchange (HDX) was performed.".into(),
+        }];
+        let hdx_only_scaffold =
+            infer_deterministic_metadata_scaffold(&hdx_only, &StudyDesignScaffold::default());
+        assert!(!hdx_only_scaffold
+            .values
+            .contains_key("cleavage_agent_details"));
     }
 
     #[test]
