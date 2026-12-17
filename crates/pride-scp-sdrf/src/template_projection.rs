@@ -2473,6 +2473,44 @@ fn repeated_suffix_replicates(
     if !injection_tech_reps || expected < 2 {
         return HashMap::new();
     }
+
+    // Some depositors encode a two-injection pair as `sample.raw` and
+    // `sample_2.raw`, while the sample identifier itself may already end in a
+    // number (`MS150046_1.raw` and `MS150046_1_2.raw`). Require complete pairs
+    // across every file before assigning numbers, so a terminal `_2` that is
+    // merely part of a sample name is never treated as a replicate.
+    if expected == 2 {
+        let by_stem = files
+            .iter()
+            .map(|file| (file_stem(file).to_ascii_lowercase(), file.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let mut groups = BTreeMap::<String, Vec<String>>::new();
+        for file in files {
+            let stem = file_stem(file).to_ascii_lowercase();
+            let Some(base) = stem.strip_suffix("_2") else {
+                continue;
+            };
+            let Some(base_file) = by_stem.get(base) else {
+                continue;
+            };
+            groups
+                .entry(base.to_string())
+                .or_default()
+                .extend([base_file.clone(), file.clone()]);
+        }
+        if groups.len() >= 2
+            && groups.values().all(|members| members.len() == 2)
+            && groups.values().flatten().collect::<BTreeSet<_>>().len() == files.len()
+        {
+            let mut out = HashMap::new();
+            for members in groups.values() {
+                out.insert(members[0].clone(), "1".into());
+                out.insert(members[1].clone(), "2".into());
+            }
+            return out;
+        }
+    }
+
     let suffixes = [
         Regex::new(r"(?:[_\-.]\d+){2}$").unwrap(),
         Regex::new(r"(?:[_\-.]\d+){1}$").unwrap(),
@@ -2510,6 +2548,43 @@ fn repeated_suffix_replicates(
         }
     }
     HashMap::new()
+}
+
+/// A deposited archive can contain all injections of one experimental arm,
+/// with a filename such as `arm_1to4.7z`. When the protocol explicitly states
+/// the same technical-replicate count, the SDRF row represents the archive
+/// bundle rather than an individual member injection. Use technical replicate
+/// 1 for that row and do not fabricate four unlinked rows.
+fn archive_bundle_technical_replicates(
+    files: &[String],
+    injection_tech_reps: bool,
+    declared: Option<u32>,
+    protocol_text: &str,
+) -> HashMap<String, String> {
+    let Some(expected) = declared else {
+        return HashMap::new();
+    };
+    if !injection_tech_reps || expected < 2 || files.len() < 2 {
+        return HashMap::new();
+    }
+    let re =
+        Regex::new(r"(?i)_1to(\d+)(?:\.[^.]+)?$").expect("static archive replicate range regex");
+    let lower_protocol = protocol_text.to_ascii_lowercase();
+    if !lower_protocol.contains("technical replicate")
+        || !files.iter().all(|file| {
+            re.captures(file)
+                .and_then(|capture| capture.get(1))
+                .and_then(|value| value.as_str().parse::<u32>().ok())
+                == Some(expected)
+        })
+    {
+        return HashMap::new();
+    }
+    files
+        .iter()
+        .cloned()
+        .map(|file| (file, "1".into()))
+        .collect()
 }
 
 /// Labelling chemistries that the project protocol states it applied to the
@@ -3357,6 +3432,12 @@ pub(crate) fn project_to_templates(
     let injection_reps = injection_index_replicates(&unique_files, declared_tech_reps.flatten());
     let repeated_suffix_reps =
         repeated_suffix_replicates(&unique_files, tech_reps, declared_tech_reps.flatten());
+    let archive_bundle_reps = archive_bundle_technical_replicates(
+        &unique_files,
+        tech_reps,
+        declared_tech_reps.flatten(),
+        &protocol_text,
+    );
     let label_free_by_absence = no_label_reagent(facts, &files);
     let generic_run_label =
         generic_run_label(facts, &files).or_else(|| label_from_evidence(&evidence.evidence));
@@ -3890,6 +3971,11 @@ pub(crate) fn project_to_templates(
                         set(
                             n.clone(),
                             "complete repeated filename group with the declared technical replicate count".into(),
+                        );
+                    } else if let Some(n) = archive_bundle_reps.get(&data_file) {
+                        set(
+                            n.clone(),
+                            "one SDRF row for an archive bundle containing the declared technical replicate range".into(),
                         );
                     } else if let Some(n) = repeat_reps.get(&data_file) {
                         set(
@@ -6308,6 +6394,56 @@ mod tests {
         assert_eq!(reps["20160226_AlCH_DFBA_n1_1_3258.raw"], "1");
         assert_eq!(reps["20160226_AlCH_DFBA_n1_2_3259.raw"], "2");
         assert_eq!(reps["20160226_AlCH_DFBA_n2_3_3263.raw"], "3");
+    }
+
+    #[test]
+    fn repeated_suffix_replicates_accepts_sample_number_pairs() {
+        let files: Vec<String> = [
+            "MS150046_1.raw",
+            "MS150046_1_2.raw",
+            "MS150046_2.raw",
+            "MS150046_2_2.raw",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let reps = repeated_suffix_replicates(&files, true, Some(2));
+        assert_eq!(reps.len(), files.len());
+        assert_eq!(reps["MS150046_1.raw"], "1");
+        assert_eq!(reps["MS150046_1_2.raw"], "2");
+        assert_eq!(reps["MS150046_2.raw"], "1");
+        assert_eq!(reps["MS150046_2_2.raw"], "2");
+    }
+
+    #[test]
+    fn archive_bundle_replicates_use_one_row_level_injection() {
+        let files: Vec<String> = ["20211202_IRGQ_GL2_1to4.7z", "20211207_IRGQ_LC3B_1to4.7z"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let reps = archive_bundle_technical_replicates(
+            &files,
+            true,
+            Some(4),
+            "The experiment used four technical replicates for each sample.",
+        );
+        assert_eq!(reps.len(), files.len());
+        assert_eq!(reps[&files[0]], "1");
+        assert_eq!(reps[&files[1]], "1");
+        assert!(archive_bundle_technical_replicates(
+            &files,
+            true,
+            Some(3),
+            "The experiment used four technical replicates for each sample.",
+        )
+        .is_empty());
+        assert!(archive_bundle_technical_replicates(
+            &files,
+            false,
+            Some(4),
+            "The experiment used four technical replicates for each sample.",
+        )
+        .is_empty());
     }
 
     #[test]

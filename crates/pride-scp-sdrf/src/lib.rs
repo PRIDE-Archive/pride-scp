@@ -5951,6 +5951,31 @@ fn infer_deterministic_metadata_scaffold(
         );
     }
 
+    // HDX/D2O is an exchange protocol, not a supported PRIDE sample-label
+    // ontology term. Recover the same validator-safe label-free value used by
+    // serialized agent observations directly from trusted protocol evidence so
+    // complete runs do not depend on the model emitting a label claim.
+    let hdx_label_refs = refs_for_predicate(evidence, "label", |hay| {
+        (hay.contains("hdx")
+            || hay.contains("hydrogen-deuterium exchange")
+            || hay.contains("hydrogen deuterium exchange")
+            || hay.contains("exchange mass spectrometry")
+            || hay.contains("exchange-ms"))
+            && (hay.contains("d2o") || hay.contains("deuterium"))
+    });
+    if !hdx_label_refs.is_empty()
+        && !out.values.contains_key("label")
+        && design.relation_mode_hint != "multiplexed_cells_per_data_file"
+        && !project_record_names_label_reagent(evidence)
+    {
+        metadata_scaffold_insert(
+            &mut out,
+            "label",
+            "NT=label free sample;AC=MS:1002038".into(),
+            hdx_label_refs,
+        );
+    }
+
     let label_free_refs = refs_for_predicate(evidence, "label", |hay| {
         ["label-free", "label free", "label‐free", "label–free"]
             .iter()
@@ -8835,6 +8860,13 @@ fn evidence_relevant_to_field(field: &str, item: &EvidenceItem) -> bool {
             "dimethyl",
             "label-free",
             "label free",
+            "hdx",
+            "hydrogen-deuterium exchange",
+            "hydrogen deuterium exchange",
+            "exchange mass spectrometry",
+            "exchange-ms",
+            "d2o",
+            "deuterium",
             "top-down proteomics",
             "shotgun proteomics",
             "ce-ms/ms",
@@ -13055,6 +13087,14 @@ fn serialized_sample_type_value(value: &str) -> String {
     v.to_string()
 }
 
+fn serialized_cell_type_value(value: &str) -> String {
+    let v = value.trim();
+    Regex::new(r"(?i)\bMV4;11\b")
+        .expect("static MV4-11 cell-line alias regex")
+        .replace_all(v, "MV4-11")
+        .into_owned()
+}
+
 fn serialized_cleavage_agent_value(value: &str) -> String {
     serialized_cleavage_agent_values(value)
         .into_iter()
@@ -13115,6 +13155,7 @@ fn serialized_field_value(header: &str, value: &str) -> String {
     match header {
         "characteristics[organism]" => serialized_organism_value(value),
         "characteristics[organism part]" => serialized_organism_part_value(value),
+        "characteristics[cell type]" => serialized_cell_type_value(value),
         "characteristics[enrichment process]" => serialized_enrichment_process_value(value),
         SC_SAMPLE_TYPE => serialized_sample_type_value(value),
         "comment[proteomics data acquisition method]" => serialized_acquisition_value(value),
@@ -19605,6 +19646,26 @@ mod tests {
     }
 
     #[test]
+    fn hdx_d2o_protocol_recovers_validator_safe_label_free_scaffold() {
+        let item = EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:sampleProcessingProtocol".into(),
+            text: "HDX mass spectrometry reactions were initiated in D2O buffer.".into(),
+        };
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&[item], &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold.values.get("label").map(String::as_str),
+            Some("NT=label free sample;AC=MS:1002038")
+        );
+        assert_eq!(
+            scaffold.evidence_refs.get("label"),
+            Some(&vec!["E0001".to_string()])
+        );
+    }
+
+    #[test]
     fn blastomere_dissection_maps_to_manual_picking() {
         let item = EvidenceItem {
             id: "E0001".into(),
@@ -20829,6 +20890,10 @@ mod tests {
         assert_eq!(
             serialized_field_value(SC_SAMPLE_TYPE, "single cell"),
             "single cell"
+        );
+        assert_eq!(
+            serialized_field_value("characteristics[cell type]", "MV4;11 cells"),
+            "MV4-11 cells"
         );
         assert_eq!(serialized_label_value("TMT-labeling"), "not available");
         assert_eq!(
