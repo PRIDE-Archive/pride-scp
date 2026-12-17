@@ -13210,10 +13210,17 @@ fn serialized_sample_type_value(value: &str) -> String {
 
 fn serialized_cell_type_value(value: &str) -> String {
     let v = value.trim();
-    Regex::new(r"(?i)\bMV4;11\b")
-        .expect("static MV4-11 cell-line alias regex")
-        .replace_all(v, "MV4-11")
-        .into_owned()
+    if Regex::new(r"(?i)^MV4(?:[-;:]?11)\s+cells?$")
+        .expect("static MV4-11 cell-line regex")
+        .is_match(v)
+    {
+        // MV4-11 is a Cellosaurus cell line (CVCL_0064), not a valid CL/BTO
+        // cell-type term. Its publication identifies it as an acute myeloid
+        // leukemia model, so use the ontology-backed parent cell type rather
+        // than emitting the cell-line name in the cell-type column.
+        return "myeloid cell".into();
+    }
+    v.to_string()
 }
 
 fn serialized_cleavage_agent_value(value: &str) -> String {
@@ -14164,6 +14171,7 @@ fn enrich_existing_sdrf_rows(
             header.as_str(),
             "characteristics[organism]"
                 | "characteristics[organism part]"
+                | "characteristics[cell type]"
                 | "characteristics[enrichment process]"
                 | SC_SAMPLE_TYPE
                 | "comment[proteomics data acquisition method]"
@@ -21030,7 +21038,7 @@ mod tests {
         );
         assert_eq!(
             serialized_field_value("characteristics[cell type]", "MV4;11 cells"),
-            "MV4-11 cells"
+            "myeloid cell"
         );
         assert_eq!(serialized_label_value("TMT-labeling"), "not available");
         assert_eq!(
