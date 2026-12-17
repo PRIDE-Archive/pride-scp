@@ -56,6 +56,7 @@ import csv
 import html
 import io
 import json
+import os
 import re
 import struct
 import sys
@@ -68,7 +69,11 @@ import fetch_depositor_sources as depositor  # noqa: E402
 import list_archive_members as archives  # noqa: E402
 import extract_depositor_row_metadata as rows_tool  # noqa: E402
 
-UNIMOD_JSON = Path(__file__).resolve().parents[1] / "crates/pride-scp-sdrf/templates/unimod.json"
+_UNIMOD_CANDIDATES = (
+    Path(__file__).resolve().parents[1] / "crates/pride-scp-sdrf/templates/unimod.json",
+    Path(__file__).resolve().parent / "templates/unimod.json",
+    Path(os.environ.get("PRIDE_SCP_TEMPLATE_DIR", "")) / "unimod.json",
+)
 PARAM_FILE = re.compile(
     r"(?i)(?:^|/)([^/]*(?:mqpar[^/]*\.xml|summary\.txt|experimentalDesign(?:Template)?\.txt|parameters(?:\.txt)?|\.pdStudy))$"
 )
@@ -148,7 +153,13 @@ DEFAULT_SITES = {
 
 def unimod_table() -> dict[str, tuple[str, str]]:
     """Lowercase name or exact synonym -> (accession, name)."""
-    data = json.loads(UNIMOD_JSON.read_text(encoding="utf-8"))
+    unimod_json = next((path for path in _UNIMOD_CANDIDATES if path.is_file()), None)
+    if unimod_json is None:
+        raise FileNotFoundError(
+            "cannot locate unimod.json; checked "
+            + ", ".join(str(path) for path in _UNIMOD_CANDIDATES)
+        )
+    data = json.loads(unimod_json.read_text(encoding="utf-8"))
     table: dict[str, tuple[str, str]] = {}
     for term in data["terms"]:
         table[term["name"].lower()] = (term["accession"], term["name"])
