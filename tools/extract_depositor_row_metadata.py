@@ -66,8 +66,8 @@ FILE_HEADER = re.compile(
     r"(?i)^\s*(file ?name|raw ?file(?: ?name)?|data ?file|file|r\.file ?name|sample_id)\s*$"
 )
 FIELD_HEADERS = {
-    "organism": re.compile(r"(?i)^\s*(organism|species)\s*$"),
-    "label_channels": re.compile(r"(?i)^\s*label\s*$"),
+    "organism": re.compile(r"(?i)^\s*(?:organism|organism[ _-]?name|species)\s*$"),
+    "label_channels": re.compile(r"(?i)^\s*(?:label|label[ _-]?channels?)\s*$"),
     "proteomics_data_acquisition_method": re.compile(r"(?i)^\s*(scan mode|acquisition( mode| method)?)\s*$"),
     "instrument": re.compile(r"(?i)^\s*instrument\s*$"),
     "target_sample": re.compile(r"(?i)^\s*target\s*$"),
