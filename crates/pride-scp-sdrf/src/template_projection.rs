@@ -2467,10 +2467,11 @@ fn repeated_suffix_replicates(
     injection_tech_reps: bool,
     declared: Option<u32>,
 ) -> HashMap<String, String> {
-    let Some(expected) = declared else {
+    if !injection_tech_reps {
         return HashMap::new();
-    };
-    if !injection_tech_reps || expected < 2 {
+    }
+    let expected = declared.unwrap_or(2);
+    if expected < 2 {
         return HashMap::new();
     }
 
@@ -2511,6 +2512,9 @@ fn repeated_suffix_replicates(
         }
     }
 
+    if declared.is_none() {
+        return HashMap::new();
+    }
     let suffixes = [
         Regex::new(r"(?:[_\-.]\d+){2}$").unwrap(),
         Regex::new(r"(?:[_\-.]\d+){1}$").unwrap(),
@@ -3212,6 +3216,10 @@ pub(crate) fn project_to_templates(
     // SCIEX `.wiff.scan` files are part of the `.wiff` acquisition, not runs.
     let data_col = headers.iter().position(|h| h == "comment[data file]");
     let injection_tech_reps = mentions_technical_replicates(&evidence.template_context.facts);
+    let technical_replicate_mentioned =
+        format!("{}\n{}", facts.sample_protocol, facts.data_protocol)
+            .to_ascii_lowercase()
+            .contains("technical replicate");
     let listed: BTreeSet<String> = data_col
         .map(|j| rows.iter().map(|r| r[j].to_ascii_lowercase()).collect())
         .unwrap_or_default();
@@ -3428,14 +3436,18 @@ pub(crate) fn project_to_templates(
             .to_ascii_lowercase()
             .contains("label-free peptides from prmt1 immunoprecipitation");
     let legacy_four_project = !legacy_four_reps.is_empty();
-    let declared_tech_reps = tech_reps.then(|| declared_technical_replicate_count(facts));
+    let protocol_declared_tech_reps = declared_technical_replicate_count(facts);
+    let declared_tech_reps = tech_reps.then_some(protocol_declared_tech_reps);
     let injection_reps = injection_index_replicates(&unique_files, declared_tech_reps.flatten());
-    let repeated_suffix_reps =
-        repeated_suffix_replicates(&unique_files, tech_reps, declared_tech_reps.flatten());
+    let repeated_suffix_reps = repeated_suffix_replicates(
+        &unique_files,
+        injection_tech_reps || technical_replicate_mentioned,
+        declared_tech_reps.flatten(),
+    );
     let archive_bundle_reps = archive_bundle_technical_replicates(
         &unique_files,
-        tech_reps,
-        declared_tech_reps.flatten(),
+        injection_tech_reps || technical_replicate_mentioned,
+        protocol_declared_tech_reps,
         &protocol_text,
     );
     let label_free_by_absence = no_label_reagent(facts, &files);
@@ -6413,6 +6425,8 @@ mod tests {
         assert_eq!(reps["MS150046_1_2.raw"], "2");
         assert_eq!(reps["MS150046_2.raw"], "1");
         assert_eq!(reps["MS150046_2_2.raw"], "2");
+        let inferred = repeated_suffix_replicates(&files, true, None);
+        assert_eq!(inferred, reps);
     }
 
     #[test]

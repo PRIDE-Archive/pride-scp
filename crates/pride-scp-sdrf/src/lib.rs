@@ -3710,6 +3710,34 @@ fn project_record_names_label_reagent(evidence: &[EvidenceItem]) -> bool {
         field.push(' ');
         field.push_str(&item.text);
     }
+    let prose = format!(
+        "{} {} {} {}",
+        facts.title, facts.description, facts.sample_protocol, facts.data_protocol
+    )
+    .to_ascii_lowercase();
+    let hdx_protocol = prose.contains("hdx")
+        || prose.contains("hydrogen-deuterium exchange")
+        || prose.contains("hydrogen deuterium exchange")
+        || prose.contains("exchange mass spectrometry")
+        || prose.contains("exchange-ms");
+    if hdx_protocol {
+        // D2O, deuteration, and deuterium uptake describe HDX exchange
+        // conditions, not a sample-label reagent. Mask only these terms when
+        // an explicit HDX protocol is present, while retaining independent
+        // TMT, iTRAQ, SILAC, or other labeling evidence.
+        let hdx_terms = Regex::new(
+            r"(?i)hydrogen[- ]deuterium exchange|exchange[- ]mass spectrometry|exchange-ms|deuterat\w*|deuterium|d2o",
+        )
+        .expect("static HDX label-reagent masking regex");
+        for field in [
+            &mut facts.title,
+            &mut facts.description,
+            &mut facts.sample_protocol,
+            &mut facts.data_protocol,
+        ] {
+            *field = hdx_terms.replace_all(field, " ").into_owned();
+        }
+    }
     !template_projection::no_label_reagent(&facts, &[])
 }
 
@@ -19651,7 +19679,7 @@ mod tests {
             id: "E0001".into(),
             source_kind: "pride_project".into(),
             source_label: "project:sampleProcessingProtocol".into(),
-            text: "HDX mass spectrometry reactions were initiated in D2O buffer.".into(),
+            text: "HDX mass spectrometry reactions were initiated in D2O buffer, and deuteration levels were measured for each exchange time point.".into(),
         };
         let scaffold =
             infer_deterministic_metadata_scaffold(&[item], &StudyDesignScaffold::default());
