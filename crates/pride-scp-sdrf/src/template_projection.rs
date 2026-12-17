@@ -2735,7 +2735,7 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     let nmr_sentence = Regex::new(r"(?i)[^.;]*\bnmr\b[^.;]*").unwrap();
     let dimethyl_solvent = Regex::new(r"(?i)\bdimethyl\s*(?:sulfoxide|formamide)\b").unwrap();
     let labeled_standard = Regex::new(
-        r"(?i)[^.;!?]*(?:synthetic peptide|internal standard|spiked|spike[d]?|heavy synthetic)[^.;!?]*[.;!?]?",
+        r"(?i)[^.;!?]*(?:synthetic peptide|internal(?:\s+\w+){0,2}\s+standard|spiked|spike[d]?|heavy synthetic)[^.;!?]*[.;!?]?",
     )
     .unwrap();
     let label_reagent = Regex::new(
@@ -5567,6 +5567,11 @@ mod tests {
             ..Default::default()
         };
         assert!(no_label_reagent(&nmr, &files));
+        let qconcat = ProjectFacts {
+            description: "A heavy stable isotope-labeled QconCAT internal protein standard was added to unlabeled human liver samples.".into(),
+            ..Default::default()
+        };
+        assert!(no_label_reagent(&qconcat, &files));
         let nmr_with_tmt = ProjectFacts {
             description:
                 "NMR spectroscopy was used before peptides were labeled with TMT reagents.".into(),
