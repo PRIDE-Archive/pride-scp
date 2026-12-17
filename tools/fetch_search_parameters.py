@@ -59,7 +59,9 @@ import json
 import os
 import re
 import struct
+import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path
@@ -104,6 +106,9 @@ PEPXML_HEAD_MB = 4
 # compressed bytes of the member are read.
 PROTEIN_GROUPS = re.compile(r"(?i)(?:^|[/_])proteinGroups\.txt$")
 PROTEIN_GROUPS_HEAD_MB = 2
+ARCHIVE_EVIDENCE = re.compile(
+    r"(?i)(?:^|/)(?:experimentalDesign(?:Template)?\.txt|[^/]+(?:report|ptxqc)[^/]*\.pdf)$"
+)
 DATA_EXT = re.compile(r"(?i)\.(raw|wiff2?|d|mzml|mzxml)$")
 FIELD = "search_modifications"
 FRACTION_FIELD = "fraction_identifier"
@@ -469,6 +474,32 @@ def parse_experimental_design_fractions(text: str) -> dict[str, str]:
         and (fraction := (row.get("Fraction") or "").strip()).isdigit()
         and 0 < int(fraction) < 32767
     }
+
+
+def archive_report_organism(text: str, organisms: list[tuple[str, str, str]]) -> str | None:
+    """Return one organism named by FASTA paths in a deposited report.
+
+    PTXQC/MaxQuant reports for some PRIDE archives include the exact FASTA
+    basename used by the search. The basename is stronger evidence than a
+    treatment or filename, but multiple FASTA organisms remain ambiguous.
+    """
+    fasta_names = re.findall(r"(?i)(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]+\.(?:fasta|fa)(?![A-Za-z0-9_.-])", text)
+    matches = {value for value in (fasta_organism(name, organisms) for name in fasta_names) if value}
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def archive_report_cli_ids(text: str) -> set[int]:
+    """Return CLi sample numbers explicitly represented by an archive report."""
+    found: set[int] = set()
+    for start, end in re.findall(r"(?i)\bcli\s*(\d+)\s*[-–]\s*(?:cli\s*)?(\d+)\b", text):
+        found.update(range(int(start), int(end) + 1))
+    found.update(int(value) for value in re.findall(r"(?i)\bcli\s*(\d+)\b", text))
+    return found
+
+
+def archive_cli_stem(stem: str) -> int | None:
+    match = re.match(r"(?i)^cli\s*(\d+)(?:_|$)", stem)
+    return int(match.group(1)) if match else None
 
 
 def parse_summary_unfractionated(text: str) -> set[str]:
@@ -965,6 +996,8 @@ def zip_members(url: str, size: int, limit: int) -> list[tuple[str, int, int, in
             out.append((name, method, csize, offset))
         elif PROTEIN_GROUPS.search(name) and offset + csize <= size and method in (0, 8):
             out.append((name, method, csize, offset))
+        elif ARCHIVE_EVIDENCE.search(name) and usize <= limit and in_range and method in (0, 8, 9):
+            out.append((name, method, csize, offset))
         p += 46 + nlen + elen + clen
     return out
 
@@ -977,7 +1010,34 @@ def read_member(url: str, method: int, csize: int, offset: int, limit: int) -> b
         raise ValueError("no local file header")
     nlen, elen = struct.unpack("<HH", header[26:30])
     data = archives.fetch(url, offset + 30 + nlen + elen, csize)
-    out = data if method == 0 else zlib.decompressobj(-15).decompress(data, limit + 1)
+    if method == 9:
+        # PRIDE archives occasionally use Deflate64. Python's zlib cannot read
+        # it, but the system unzip can. Build a one-member ZIP from the local
+        # header and payload so only the bounded member is downloaded.
+        local = header + archives.fetch(url, offset + 30, nlen + elen)
+        fields = struct.unpack("<4s5H3L2H", local[:30])
+        _, version, flags, compression, mtime, mdate, crc, _, usize, name_len, extra_len = fields
+        central = struct.pack(
+            "<4s6H3L5H2L",
+            b"PK\x01\x02", 20, version, flags, compression, mtime, mdate,
+            crc, csize, usize, name_len, extra_len, 0, 0, 0, 0, 0,
+        ) + local[30:30 + name_len + extra_len]
+        eocd = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 1, 1, len(central), len(local) + csize, 0)
+        with tempfile.TemporaryDirectory(prefix="sdrf-zip-") as directory:
+            archive = Path(directory) / "member.zip"
+            archive.write_bytes(local + data + central + eocd)
+            result = subprocess.run(
+                ["unzip", "-p", str(archive)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=120,
+                check=False,
+            )
+            if result.returncode != 0:
+                raise ValueError(result.stderr.decode("utf-8", "replace").strip() or "unzip failed")
+            out = result.stdout
+    else:
+        out = data if method == 0 else zlib.decompressobj(-15).decompress(data, limit + 1)
     if len(out) > limit:
         raise ValueError("member is larger than the limit")
     return out
@@ -1114,13 +1174,14 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 # read get no value (fail closed).
                 max_members = getattr(args, "max_members", 100)
                 groups = [m for m in members if PROTEIN_GROUPS.search(m[0])][:10]
-                members = [m for m in members if not PROTEIN_GROUPS.search(m[0])]
+                evidence = [m for m in members if ARCHIVE_EVIDENCE.search(m[0])]
+                members = [m for m in members if not PROTEIN_GROUPS.search(m[0]) and not ARCHIVE_EVIDENCE.search(m[0])]
                 truncated_search_members = False
                 if len(members) > max_members:
                     truncated_search_members = True
                     manifest.append({"url": url, "member": "", "file": "", "status": f"truncated:{len(members)}>{max_members}"})
                     members = members[:max_members]
-                members += groups
+                members += groups + evidence
                 for index, (mname, method, csize, offset) in enumerate(members):
                     local = src_dir / (
                         f"search_{depositor.safe_name(Path(name).stem)[:60]}__{zips}_{index}__"
@@ -1202,10 +1263,26 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
                     enzymes_by_kind[kind].setdefault(data_file, {})[value] = source
 
     for path in manifest_sources(acc_dir / "sources"):
-        text = path.read_text(encoding="utf-8", errors="replace")
         lower = path.name.lower()
+        if lower.endswith(".pdf"):
+            body = depositor.pdf_text(path.read_bytes())
+            text = body.decode("utf-8", "replace") if body is not None else ""
+        else:
+            text = path.read_text(encoding="utf-8", errors="replace")
         # mqpar.xml names its FASTA files and its raw files together. The
         # parameters.txt + summary.txt pair of one archive is joined below.
+        if lower.endswith(".pdf") and organisms:
+            member = manifest_members.get(path.name, "")
+            if ARCHIVE_EVIDENCE.search(member):
+                organism = archive_report_organism(text, organisms)
+                cli_ids = archive_report_cli_ids(text)
+                if organism and cli_ids:
+                    for stem, data_names in by_stem.items():
+                        cli_id = archive_cli_stem(stem)
+                        if cli_id in cli_ids:
+                            for data_file in data_names:
+                                organism_by_file.setdefault(data_file, {})[organism] = path.name
+            continue
         if organisms and lower.endswith(".xml"):
             matched = {value for value in (fasta_organism(f, organisms) for f in mqpar_fasta_paths(text)) if value}
             if len(matched) == 1:

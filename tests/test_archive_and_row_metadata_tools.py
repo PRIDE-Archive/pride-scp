@@ -978,6 +978,17 @@ MQPAR = """<?xml version="1.0"?>
 
 
 class SearchParametersTest(unittest.TestCase):
+    def test_archive_report_maps_explicit_fasta_to_cli_range(self):
+        organisms = [("Homo sapiens", "human", "9606"), ("Mus musculus", "mouse", "10090")]
+        text = "Mouse_UP000000589_Uniprot2020.fasta\nCLi79-98"
+        self.assertEqual(SEARCH.archive_report_organism(text, organisms), "Mus musculus")
+        self.assertEqual(SEARCH.archive_report_cli_ids(text), set(range(79, 99)))
+
+    def test_archive_report_mixed_fasta_fails_closed(self):
+        organisms = [("Homo sapiens", "human", "9606"), ("Mus musculus", "mouse", "10090")]
+        text = "human_UP000005640.fasta mouse_UP000000589.fasta CLi44-78"
+        self.assertIsNone(SEARCH.archive_report_organism(text, organisms))
+
     def test_fasta_organism_taxid_and_common_name(self):
         organisms = SEARCH.declared_organisms
         self.assertEqual(
