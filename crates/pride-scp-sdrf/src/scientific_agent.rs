@@ -8997,16 +8997,25 @@ fn adjudicate_workspace_claim(
     {
         return adjudicate_semantic_fidelity_factor_acquisition_claim(evidence, claim);
     }
-    if claim.concept_type == "organism" && lists_multiple_taxa(&claim.value) {
-        // An organism value that names one sample-source taxon and marks the
-        // others as database, contaminant, reference or host is adjudicated
-        // as that one taxon, not rejected as prose.
-        if let Some(taxon) = sample_source_taxon(&claim.value) {
+    if claim.concept_type == "organism" {
+        if let Some(taxon) = recombinant_protein_source_taxon(&claim.value) {
             let narrowed = ScientificClaim {
                 value: taxon,
                 ..claim.clone()
             };
             return adjudicate_claim(evidence, &narrowed);
+        }
+        if lists_multiple_taxa(&claim.value) {
+            // An organism value that names one sample-source taxon and marks the
+            // others as database, contaminant, reference or host is adjudicated
+            // as that one taxon, not rejected as prose.
+            if let Some(taxon) = sample_source_taxon(&claim.value) {
+                let narrowed = ScientificClaim {
+                    value: taxon,
+                    ..claim.clone()
+                };
+                return adjudicate_claim(evidence, &narrowed);
+            }
         }
     }
     adjudicate_claim(evidence, claim)
@@ -9071,6 +9080,25 @@ fn sole_branch_organism_as_project(
         }
     }
     changed.then_some(lifted)
+}
+
+/// The source organism of a recombinant protein claim, for example
+/// `Homo sapiens protein IRGQ expressed in Escherichia coli`.
+///
+/// This deliberately requires the explicit `protein`/`gene`/`polypeptide`
+/// context and an `expressed in` host phrase. It is not a general organism
+/// guess and must not be used to resolve ordinary mixed-organism claims.
+fn recombinant_protein_source_taxon(value: &str) -> Option<String> {
+    static RECOMBINANT: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let pattern = RECOMBINANT.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b([A-Z][a-z]+ [a-z]{3,})\b[^.;]{0,120}\b(?:protein|gene|polypeptide)\b[^.;]{0,120}\bexpressed\s+in\b[^.;]{0,80}\b([A-Z][a-z]+ [a-z]{3,})\b",
+        )
+        .expect("static recombinant protein regex")
+    });
+    pattern
+        .captures(value)
+        .map(|captures| captures[1].to_string())
 }
 
 /// The sample-source taxon of an organism value that names several taxa but
@@ -9222,6 +9250,36 @@ fn branch_claims_require_project_mask(
                 | ClaimAdjudication::SupportedConcept { .. }
         )
     })
+}
+
+fn uniform_organism_branches_can_support_project(
+    evidence: &DatasetEvidence,
+    state: &ScientificWorkspaceState,
+) -> bool {
+    let mut values = BTreeSet::new();
+    for claim in state.claims.iter().filter(|claim| {
+        claim.concept_type == "organism"
+            && claim.scope == "branch"
+            && matches!(claim.status.as_str(), "supported" | "hypothesis")
+            && !claim.value.trim().is_empty()
+            && claim_refs_are_relevant(evidence, &claim.concept_type, &claim.evidence_refs)
+    }) {
+        let Some(branch) = state
+            .branches
+            .iter()
+            .find(|branch| branch.id == claim.branch_id)
+        else {
+            return false;
+        };
+        if !branch.linked_raw_files.is_empty() || !branch.row_selectors.is_empty() {
+            return false;
+        }
+        let Some((value, _)) = canonical_workspace_claim_value(evidence, state, claim) else {
+            return false;
+        };
+        values.insert(value.trim().to_ascii_lowercase());
+    }
+    values.len() == 1
 }
 
 fn branch_claims_are_heterogeneous(
@@ -9413,10 +9471,11 @@ fn apply_scientific_overlay(
         };
         let uniform_cleavage_scaffold = concept == "cleavage_agent"
             && uniform_scaffold_cleavage_can_survive_branch_mask(evidence, state);
-        if (!uniform_cleavage_scaffold
-            && branch_claims_require_project_mask(evidence, state, concept))
-            || branch_claims_are_heterogeneous(evidence, state, concept)
-        {
+        let project_masked_by_branches = !uniform_cleavage_scaffold
+            && branch_claims_require_project_mask(evidence, state, concept)
+            && !(concept == "organism"
+                && uniform_organism_branches_can_support_project(evidence, state));
+        if project_masked_by_branches || branch_claims_are_heterogeneous(evidence, state, concept) {
             let previous = proposal_field_value(proposal, field)
                 .unwrap_or("")
                 .to_string();
@@ -9440,8 +9499,11 @@ fn apply_scientific_overlay(
         }
         let uniform_cleavage_scaffold = claim.concept_type == "cleavage_agent"
             && uniform_scaffold_cleavage_can_survive_branch_mask(evidence, state);
-        if (!uniform_cleavage_scaffold
-            && branch_claims_require_project_mask(evidence, state, &claim.concept_type))
+        let project_masked_by_branches = !uniform_cleavage_scaffold
+            && branch_claims_require_project_mask(evidence, state, &claim.concept_type)
+            && !(claim.concept_type == "organism"
+                && uniform_organism_branches_can_support_project(evidence, state));
+        if project_masked_by_branches
             || branch_claims_are_heterogeneous(evidence, state, &claim.concept_type)
         {
             continue;
@@ -9491,8 +9553,16 @@ fn apply_scientific_overlay(
         let Some((value, refs)) = canonical_workspace_claim_value(evidence, state, claim) else {
             continue;
         };
-        let value = if field == "organism" && lists_multiple_taxa(&value) {
-            sample_source_taxon(&value).unwrap_or(value)
+        let value = if field == "organism" {
+            recombinant_protein_source_taxon(&value)
+                .or_else(|| {
+                    if lists_multiple_taxa(&value) {
+                        sample_source_taxon(&value)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(value)
         } else {
             value
         };
@@ -13459,6 +13529,20 @@ mod tests {
     }
 
     #[test]
+    fn recombinant_protein_value_resolves_to_source_taxon() {
+        assert_eq!(
+            recombinant_protein_source_taxon(
+                "Homo sapiens (human) protein IRGQ expressed in Escherichia coli"
+            ),
+            Some("Homo sapiens".into())
+        );
+        assert_eq!(
+            recombinant_protein_source_taxon("Homo sapiens and Mus musculus"),
+            None
+        );
+    }
+
+    #[test]
     fn annotated_multi_taxon_value_resolves_to_sample_source() {
         assert_eq!(
             sample_source_taxon(
@@ -16790,6 +16874,65 @@ mod tests {
         assert!(issues
             .iter()
             .any(|issue| issue.code == "scientific_agent_branch_scope_masks_project_value"));
+    }
+
+    #[test]
+    fn uniform_unlinked_recombinant_organism_branches_support_project_value() {
+        let evidence = evidence_with(
+            vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "publication_field_claim".into(),
+                source_label: "organism".into(),
+                text: "Homo sapiens (human) protein IRGQ expressed in Escherichia coli".into(),
+            }],
+            vec!["runA.raw", "runB.raw"],
+        );
+        let state = ScientificWorkspaceState {
+            branches: vec![
+                AgentBranch {
+                    id: "branch_a".into(),
+                    ..Default::default()
+                },
+                AgentBranch {
+                    id: "branch_b".into(),
+                    ..Default::default()
+                },
+            ],
+            claims: vec![
+                claim(
+                    "organism",
+                    "Homo sapiens (human) protein IRGQ expressed in Escherichia coli",
+                    "branch",
+                    "branch_a",
+                ),
+                claim(
+                    "organism",
+                    "Homo sapiens (human) protein IRGQ expressed in Escherichia coli",
+                    "branch",
+                    "branch_b",
+                ),
+                claim(
+                    "organism",
+                    "Homo sapiens (human) protein IRGQ expressed in Escherichia coli",
+                    "project",
+                    "",
+                ),
+            ],
+            ..Default::default()
+        };
+        let mut proposal = SdrfProposal {
+            organism: "not available".into(),
+            ..Default::default()
+        };
+        let mut issues = Vec::new();
+
+        apply_scientific_overlay(&mut proposal, &evidence, &state, &mut issues);
+
+        assert_eq!(proposal.organism, "Homo sapiens");
+        assert!(!issues.iter().any(|issue| {
+            issue.code == "scientific_agent_branch_scope_masks_project_value"
+                && issue.column == "characteristics[organism]"
+        }));
     }
 
     #[test]
