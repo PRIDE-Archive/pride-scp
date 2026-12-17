@@ -2509,10 +2509,7 @@ fn repeated_suffix_replicates(
                 .or_default()
                 .extend([base_file.clone(), file.clone()]);
         }
-        if groups.len() >= 2
-            && groups.values().all(|members| members.len() == 2)
-            && groups.values().flatten().collect::<BTreeSet<_>>().len() == files.len()
-        {
+        if groups.len() >= 2 && groups.values().all(|members| members.len() == 2) {
             let mut out = HashMap::new();
             for members in groups.values() {
                 out.insert(members[0].clone(), "1".into());
@@ -2535,8 +2532,10 @@ fn repeated_suffix_replicates(
             let stem = file_stem(file).to_ascii_lowercase();
             let prefix = suffix.replace(&stem, "");
             if prefix == stem || prefix.trim_matches(['_', '-', '.']).is_empty() {
-                groups.clear();
-                break;
+                // A project can contain one-injection files alongside a
+                // complete repeated-suffix family. Ignore those singleton
+                // names here and let the caller assign them replicate 1.
+                continue;
             }
             groups
                 .entry(prefix.into_owned())
@@ -2557,11 +2556,53 @@ fn repeated_suffix_replicates(
                 out.insert(file.clone(), (ordinal + 1).to_string());
             }
         }
-        if out.len() == files.len() {
+        if groups.len() >= 2 && out.len() >= expected as usize * 2 {
             return out;
         }
     }
     HashMap::new()
+}
+
+/// A complete repeated-suffix family proves the technical replicate ordinal
+/// for that family. Other files in the same project can be single deposited
+/// injections, especially when the protocol describes separate acquisition
+/// branches. Assign `1` only to those files when they have no replicate/run
+/// token and share the same file format as the proven family. This never
+/// invents a 2/3 value and does not affect projects without complete groups.
+fn singleton_technical_replicates(
+    files: &[String],
+    repeated: &HashMap<String, String>,
+    injection_tech_reps: bool,
+) -> HashMap<String, String> {
+    if !injection_tech_reps || repeated.is_empty() {
+        return HashMap::new();
+    }
+    let extensions = repeated
+        .keys()
+        .map(|file| {
+            file.rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase())
+                .unwrap_or_default()
+        })
+        .collect::<BTreeSet<_>>();
+    files
+        .iter()
+        .filter(|file| !repeated.contains_key(*file))
+        .filter(|file| {
+            file.rsplit_once('.')
+                .map(|(_, ext)| extensions.contains(&ext.to_ascii_lowercase()))
+                .unwrap_or(false)
+        })
+        .filter(|file| technical_replicate_number(file).is_none())
+        .filter(|file| {
+            let stem = file_stem(file).to_ascii_lowercase();
+            !Regex::new(r"(?i)(?:^|[_\-. ])(?:run|rep|repeat|inj|injection)[_\-]?\d+")
+                .expect("static singleton technical replicate token regex")
+                .is_match(&stem)
+        })
+        .cloned()
+        .map(|file| (file, "1".into()))
+        .collect()
 }
 
 /// A deposited archive can contain all injections of one experimental arm,
@@ -3454,6 +3495,11 @@ pub(crate) fn project_to_templates(
         injection_tech_reps || technical_replicate_mentioned,
         declared_tech_reps.flatten(),
     );
+    let singleton_tech_reps = singleton_technical_replicates(
+        &unique_files,
+        &repeated_suffix_reps,
+        injection_tech_reps || technical_replicate_mentioned,
+    );
     let archive_bundle_reps = archive_bundle_technical_replicates(
         &unique_files,
         injection_tech_reps || technical_replicate_mentioned,
@@ -3538,6 +3584,7 @@ pub(crate) fn project_to_templates(
         .chain(lettered_reps.keys())
         .chain(injection_reps.keys())
         .chain(repeated_suffix_reps.keys())
+        .chain(singleton_tech_reps.keys())
         .cloned()
         .chain(
             unique_files
@@ -3993,6 +4040,12 @@ pub(crate) fn project_to_templates(
                         set(
                             n.clone(),
                             "complete repeated filename group with the declared technical replicate count".into(),
+                        );
+                    } else if let Some(n) = singleton_tech_reps.get(&data_file) {
+                        set(
+                            n.clone(),
+                            "single deposited injection outside a complete repeated filename group"
+                                .into(),
                         );
                     } else if let Some(n) = archive_bundle_reps.get(&data_file) {
                         set(
@@ -6811,6 +6864,27 @@ mod tests {
                 "not available".to_string(),
                 "not available".to_string(),
             ])
+        );
+        assert_eq!(
+            technical_replicate_column(
+                "Each biological replicate was injected in technical triplicate.",
+                &[
+                    "single_branch_A.raw",
+                    "sample_1.raw",
+                    "sample_2.raw",
+                    "sample_3.raw",
+                    "other_sample_1.raw",
+                    "other_sample_2.raw",
+                    "other_sample_3.raw",
+                    "other_branch_B.raw",
+                ],
+            ),
+            Some(
+                ["1", "1", "2", "3", "1", "2", "3", "1"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            )
         );
         assert_eq!(
             technical_replicate_column(
