@@ -2653,8 +2653,10 @@ fn semantic_filename_replicates(
 /// for that family. Other files in the same project can be single deposited
 /// injections, especially when the protocol describes separate acquisition
 /// branches. Assign `1` only to those files when they have no replicate/run
-/// token and share the same file format as the proven family. This never
-/// invents a 2/3 value and does not affect projects without complete groups.
+/// token and share the same file format as the proven family. A lone deposited
+/// mzML/mzXML companion is also treated as one conservative derived-file row.
+/// This never invents a 2/3 value and does not affect projects without complete
+/// groups.
 fn singleton_technical_replicates(
     files: &[String],
     repeated: &HashMap<String, String>,
@@ -2671,12 +2673,28 @@ fn singleton_technical_replicates(
                 .unwrap_or_default()
         })
         .collect::<BTreeSet<_>>();
+    let derived_singletons = files
+        .iter()
+        .filter(|file| !repeated.contains_key(*file))
+        .filter(|file| {
+            file.rsplit_once('.')
+                .map(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "mzml" | "mzxml"))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let allow_derived_singleton = derived_singletons.len() == 1;
     files
         .iter()
         .filter(|file| !repeated.contains_key(*file))
         .filter(|file| {
             file.rsplit_once('.')
-                .map(|(_, ext)| extensions.contains(&ext.to_ascii_lowercase()))
+                .map(|(_, ext)| {
+                    extensions.contains(&ext.to_ascii_lowercase())
+                        || (allow_derived_singleton
+                            && derived_singletons.contains(*file)
+                            && matches!(ext.to_ascii_lowercase().as_str(), "mzml" | "mzxml"))
+                })
                 .unwrap_or(false)
         })
         .filter(|file| technical_replicate_number(file).is_none())
@@ -6710,6 +6728,7 @@ mod tests {
             "HFX25-4814_Tieze_BDBB1_Total.raw",
             "HFX25-4849_Tieze_BDBB1_Total.raw",
             "HFX25-single_deposited_injection.raw",
+            "Tieze_LipofuscinvsBrainHomogenate.mzML",
         ];
         assert_eq!(
             technical_replicate_column(
@@ -6717,7 +6736,7 @@ mod tests {
                 &files,
             ),
             Some(
-                ["1", "2", "3", "1", "2", "3", "1"]
+                ["1", "2", "3", "1", "2", "3", "1", "1"]
                     .into_iter()
                     .map(str::to_string)
                     .collect(),
