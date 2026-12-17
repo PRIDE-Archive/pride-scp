@@ -7638,11 +7638,74 @@ fn materialize_registered_sources(
     }
     evidence.annotation_sources.sort();
     evidence.annotation_sources.dedup();
+    let (row_values_added, archive_members_added) =
+        refresh_materialized_row_metadata(evidence, &annotations)?;
     Ok(format!(
-        "{} materialized trusted sources under {}",
-        script.display(),
-        source_dir.display()
+        "{} materialized trusted sources under {}; refreshed {} deterministic row value(s) and {} archive member listing(s)",
+        script.display(), source_dir.display(), row_values_added, archive_members_added
     ))
+}
+
+/// Rehydrate deterministic row facts after a source-materialization action.
+///
+/// Materialization runs after the initial `DatasetEvidence` snapshot has been
+/// built. Without this refresh, the agent can read a newly fetched depositor
+/// table but the compiler will not apply its generated `.row_metadata.tsv`
+/// values until a separate process rebuilds the evidence object. Keep the
+/// refresh additive so typed claims and previously loaded sources remain
+/// available, while the loader itself continues to fail closed on conflicts.
+fn refresh_materialized_row_metadata(
+    evidence: &mut DatasetEvidence,
+    annotations_root: &Path,
+) -> Result<(usize, usize)> {
+    let archive_members =
+        load_archive_member_listings(annotations_root, &evidence.accession, &evidence.raw_files)?;
+    let archive_members_added = archive_members
+        .iter()
+        .filter(|candidate| {
+            !evidence
+                .metadata_scaffold
+                .archive_members
+                .contains(candidate)
+        })
+        .count();
+    if !archive_members.is_empty() {
+        evidence.metadata_scaffold.archive_members = archive_members;
+    }
+
+    let loaded = load_depositor_row_values(
+        annotations_root,
+        &evidence.accession,
+        &evidence.raw_files,
+        &evidence.metadata_scaffold.archive_members,
+    )?;
+    let mut existing = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .map(|item| {
+            (
+                item.data_file.to_ascii_lowercase(),
+                item.field.to_ascii_lowercase(),
+                item.value.clone(),
+                item.source.clone(),
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    let mut added = 0usize;
+    for item in loaded {
+        let key = (
+            item.data_file.to_ascii_lowercase(),
+            item.field.to_ascii_lowercase(),
+            item.value.clone(),
+            item.source.clone(),
+        );
+        if existing.insert(key) {
+            evidence.metadata_scaffold.row_values.push(item);
+            added += 1;
+        }
+    }
+    Ok((added, archive_members_added))
 }
 
 const PRIDEQC_ACTION: &str = "RUN_PRIDEQC_TMT_REPORTER_EVIDENCE";
@@ -23447,6 +23510,30 @@ mod v18_generalization_tests {
         assert!(issues
             .iter()
             .any(|issue| issue.code == "explicit_technical_replicate_applied"));
+    }
+
+    #[test]
+    fn materialized_row_metadata_is_loaded_without_rebuilding_evidence() {
+        let root = scratch("materialized_row_metadata");
+        fs::write(
+            root.join("PXD000001/materialized.row_metadata.tsv"),
+            "accession\tdata_file\tfield\tvalue\tsource_file\tsource_sheet\tsource_row\nPXD000001\tsample.raw\torganism\tHomo sapiens\tsamples.xlsx\tSheet1\t4\n",
+        )
+        .unwrap();
+
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.raw_files = vec![raw("sample.raw", "RAW")];
+        let (row_values_added, archive_members_added) =
+            refresh_materialized_row_metadata(&mut evidence, &root).unwrap();
+
+        assert_eq!(row_values_added, 1);
+        assert_eq!(archive_members_added, 0);
+        assert_eq!(evidence.metadata_scaffold.row_values.len(), 1);
+        assert_eq!(
+            evidence.metadata_scaffold.row_values[0].value,
+            "Homo sapiens"
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
