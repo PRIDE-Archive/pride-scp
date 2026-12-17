@@ -12975,6 +12975,16 @@ fn serialized_label_value(value: &str) -> String {
         return "not available".into();
     }
     let lower = v.to_ascii_lowercase().replace(['–', '—', '‑', '‐'], "-");
+    if (lower.contains("hdx")
+        || lower.contains("hydrogen-deuterium exchange")
+        || lower.contains("hydrogen deuterium exchange"))
+        && (lower.contains("d2o") || lower.contains("deuterium"))
+    {
+        // HDX describes exchange chemistry, not a PRIDE sample-label ontology
+        // term. Keep the controlled label column valid without inventing an
+        // isotope-label term for the experiment.
+        return "NT=label free sample;AC=MS:1002038".into();
+    }
     if lower.contains("heavy-labeled reference peptide")
         || lower.contains("heavy labeled reference peptide")
         || lower.contains("heavy-labelled reference peptide")
@@ -20785,6 +20795,12 @@ mod tests {
                 "C13, N15 isotope labelled heavy lysine bearing the modification group"
             ),
             "NT=isotope labeling;AC=PRIDE:0000310"
+        );
+        assert_eq!(
+            serialized_label_value(
+                "Hydrogen-Deuterium Exchange (HDX) labeling using D2O for labeled conditions and H2O for reference conditions"
+            ),
+            "NT=label free sample;AC=MS:1002038"
         );
         assert_eq!(
             serialized_label_value("label-free"),
