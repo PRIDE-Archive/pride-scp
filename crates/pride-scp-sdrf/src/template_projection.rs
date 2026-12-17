@@ -1709,6 +1709,58 @@ pub(crate) fn branch_instrument_from_evidence(
     )
 }
 
+fn add_proven_instrument_filename_families(
+    table: &mut HashMap<(String, String), (String, String)>,
+    files: &BTreeSet<String>,
+) {
+    let token_re =
+        Regex::new(r"(?:^|_)([A-Za-z]+[0-9]+)(?:_|\.)").expect("static filename token regex");
+    let mut families: HashMap<String, (String, String, usize)> = HashMap::new();
+    for ((file, field), (value, source)) in table.iter() {
+        if field != "instrument" {
+            continue;
+        }
+        for token in token_re
+            .captures_iter(file)
+            .map(|capture| capture[1].to_ascii_lowercase())
+        {
+            let entry = families
+                .entry(token)
+                .or_insert_with(|| (value.clone(), source.clone(), 0));
+            if entry.0 == *value {
+                entry.2 += 1;
+            } else {
+                entry.2 = 0;
+            }
+        }
+    }
+    let proven: Vec<(String, String, String)> = families
+        .into_iter()
+        .filter(|(_, (_, _, count))| *count >= 2)
+        .map(|(token, (value, source, _))| (token, value, source))
+        .collect();
+    for file in files {
+        let lower = file.to_ascii_lowercase();
+        if table.contains_key(&(lower.clone(), "instrument".into())) {
+            continue;
+        }
+        let Some((token, value, source)) = proven.iter().find(|(token, _, _)| {
+            lower
+                .split('_')
+                .any(|part| part.eq_ignore_ascii_case(token))
+        }) else {
+            continue;
+        };
+        table.insert(
+            (lower, "instrument".into()),
+            (
+                value.clone(),
+                format!("{source}; repeated filename family {token}"),
+            ),
+        );
+    }
+}
+
 /// Instrument vendor of a PRIDE instrument name, when exactly one matches.
 fn instrument_vendor(name: &str) -> Option<&'static str> {
     let n = name.to_ascii_lowercase();
@@ -3285,6 +3337,7 @@ pub(crate) fn project_to_templates(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    let unique_file_set: BTreeSet<String> = unique_files.iter().cloned().collect();
     let run_label_organism = run_label_organisms(facts, &ctx.run_labels, &unique_files);
     let mut explicit_run_values = explicit_run_label_values(&ctx.run_labels, &unique_files);
     for (key, value) in explicit_run_label_free_values(&ctx.run_labels, &unique_files) {
@@ -3346,6 +3399,7 @@ pub(crate) fn project_to_templates(
             (v.value.trim().to_string(), v.source.clone()),
         );
     }
+    add_proven_instrument_filename_families(&mut table, &unique_file_set);
     let table_tech_files: BTreeSet<String> = unique_files
         .iter()
         .filter(|file| {
@@ -3407,7 +3461,10 @@ pub(crate) fn project_to_templates(
         inferred
     };
     if !unique_files.is_empty()
-        && (tech_reps
+        && (columns
+            .iter()
+            .any(|column| column.name == "comment[technical replicate]")
+            || tech_reps
             || covered_tech_files.len() == unique_files.len()
             || (lettered_prmt1_project && !covered_tech_files.is_empty()))
         && !ordered
@@ -6372,6 +6429,29 @@ mod tests {
             &facts("samples were spiked with synthetic peptides containing an isotopically labeled amino acid"),
             &files
         ));
+    }
+
+    #[test]
+    fn repeated_filename_family_propagates_only_unanimous_instrument_evidence() {
+        let mut table = HashMap::from([
+            (
+                ("230327_QE1_a.raw".into(), "instrument".into()),
+                ("NT=Q Exactive Plus;AC=MS:1002634".into(), "header".into()),
+            ),
+            (
+                ("230327_QE1_b.raw".into(), "instrument".into()),
+                ("NT=Q Exactive Plus;AC=MS:1002634".into(), "header".into()),
+            ),
+        ]);
+        let files = BTreeSet::from(["230327_QE1_c.raw".into(), "230327_EC1_d.raw".into()]);
+        add_proven_instrument_filename_families(&mut table, &files);
+        assert_eq!(
+            table
+                .get(&("230327_qe1_c.raw".into(), "instrument".into()))
+                .map(|v| v.0.as_str()),
+            Some("NT=Q Exactive Plus;AC=MS:1002634")
+        );
+        assert!(!table.contains_key(&("230327_ec1_d.raw".into(), "instrument".into())));
     }
 
     #[test]
