@@ -174,9 +174,50 @@ fn search_source_candidate_present(evidence: &DatasetEvidence) -> bool {
         "parameters.txt",
         ".pdresult",
         ".fdr.xlsx",
+        ".zip",
+        "proteingroups.txt",
     ]
     .into_iter()
     .any(|marker| inventory.contains(marker))
+}
+
+fn organism_evidence_is_present(evidence: &DatasetEvidence) -> bool {
+    let project_organisms = evidence_project_values(evidence, "organisms");
+    let scaffold_organism = evidence
+        .metadata_scaffold
+        .values
+        .get("organism")
+        .map(String::as_str)
+        .unwrap_or_default();
+    if project_organisms.len() <= 1 && !value_is_unresolved(scaffold_organism) {
+        return true;
+    }
+
+    let raw_files: BTreeSet<String> = evidence
+        .raw_files
+        .iter()
+        .map(|raw| raw.file_name.to_ascii_lowercase())
+        .collect();
+    if raw_files.is_empty() {
+        return false;
+    }
+    let row_files: BTreeSet<String> = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|row| {
+            row.field.eq_ignore_ascii_case("organism") && !value_is_unresolved(&row.value)
+        })
+        .map(|row| row.data_file.to_ascii_lowercase())
+        .collect();
+    raw_files.iter().all(|raw| {
+        row_files.iter().any(|row| {
+            row == raw
+                || row.ends_with(raw)
+                || raw.ends_with(row)
+                || Path::new(row).file_name().and_then(|name| name.to_str()) == Some(raw)
+        })
+    })
 }
 
 fn preflight_search_sources(
@@ -184,17 +225,31 @@ fn preflight_search_sources(
     evidence: &mut DatasetEvidence,
     attempted: &mut BTreeSet<String>,
 ) -> Vec<EvidenceActionResult> {
-    if cleavage_evidence_is_present(evidence) || !search_source_candidate_present(evidence) {
+    let cleavage_missing = !cleavage_evidence_is_present(evidence);
+    let organism_missing = !organism_evidence_is_present(evidence)
+        && evidence_project_values(evidence, "organisms").len() > 1;
+    if (!cleavage_missing && !organism_missing) || !search_source_candidate_present(evidence) {
         return Vec::new();
+    }
+
+    let mut target_concepts = Vec::new();
+    let mut terms = Vec::new();
+    if cleavage_missing {
+        target_concepts.push("cleavage_agent_details".into());
+        terms.extend(["enzyme", "cleavage", "trypsin"].map(str::to_string));
+    }
+    if organism_missing {
+        target_concepts.push("organism".into());
+        terms.extend(["fasta", "organism", "human", "mouse", "yeast"].map(str::to_string));
     }
 
     let action = AgentEvidenceAction {
         action: "MATERIALIZE_SEARCH_SOURCES".into(),
-        reason: "deterministic preflight: the cleavage field is unresolved and the repository inventory contains bounded search-parameter candidates; materialize them before baseline compilation".into(),
-        target_concepts: vec!["cleavage_agent_details".into()],
+        reason: "deterministic preflight: unresolved SDRF fields have bounded search-source candidates in the repository inventory; materialize them before baseline compilation".into(),
+        target_concepts,
         queries: vec![EvidenceQuery {
             match_kind: "terms_any".into(),
-            terms: vec!["enzyme".into(), "cleavage".into(), "trypsin".into()],
+            terms,
             document_hint: "search".into(),
             ..Default::default()
         }],
@@ -13582,6 +13637,39 @@ mod tests {
             .values
             .insert("cleavage_agent_details".into(), "not applicable".into());
         assert!(cleavage_evidence_is_present(&evidence));
+    }
+
+    #[test]
+    fn mixed_organism_project_without_row_values_is_unresolved() {
+        let root = std::env::temp_dir().join(format!(
+            "pride_scp_organism_candidate_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let inventory = root.join("files.json");
+        fs::write(&inventory, r#"[{"fileName":"proteinGroups.txt"}]"#).unwrap();
+        let mut evidence = evidence_with(Vec::new(), vec!["a.raw", "b.raw"]);
+        evidence.files_json_path = inventory.display().to_string();
+        evidence.evidence = vec![
+            EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[0].name".into(),
+                text: "Homo sapiens".into(),
+            },
+            EvidenceItem {
+                id: "E0002".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[1].name".into(),
+                text: "Mus musculus".into(),
+            },
+        ];
+        assert!(!organism_evidence_is_present(&evidence));
+        assert!(search_source_candidate_present(&evidence));
+        let _ = fs::remove_dir_all(root);
     }
 
     fn claim(concept_type: &str, value: &str, scope: &str, branch_id: &str) -> ScientificClaim {
