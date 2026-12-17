@@ -4242,9 +4242,23 @@ fn apply_depositor_row_values(
                         || current.contains(" and ")
                         || current.contains(" or "))
                     && current.to_ascii_lowercase().contains(&row_name);
+                // A project-level instrument claim may list related but not
+                // identical models (for example `Q Exactive` versus the
+                // header's exact `Q Exactive HF`). When the exact filename
+                // linkage has one unanimous instrument value, prefer that
+                // row evidence over the synthesized list. Other conflicts
+                // remain fail-closed below.
+                let unanimous_exact_instrument_evidence = item.field == "instrument"
+                    && (current.contains(',')
+                        || current.contains(" and ")
+                        || current.contains(" or "))
+                    && matching_values
+                        .get(item.field.as_str())
+                        .is_some_and(|values| values.len() == 1);
                 if is_missing_cell_value(&current)
                     || project_level
                     || names_row_value_in_list
+                    || unanimous_exact_instrument_evidence
                     || (uniform_columns.contains(&j)
                         && row_values
                             .iter()
@@ -24901,6 +24915,37 @@ mod v18_generalization_tests {
         assert!(issues
             .iter()
             .any(|i| i.code == "depositor_row_values_applied"));
+    }
+
+    #[test]
+    fn unanimous_exact_instrument_row_evidence_overrides_project_instrument_list() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.values.insert(
+            "instrument".into(),
+            "LTQ Orbitrap Elite and Q Exactive".into(),
+        );
+        scaffold.row_values = vec![DepositorRowValue {
+            data_file: "sample.raw".into(),
+            field: "instrument".into(),
+            value: "NT=Q Exactive HF;AC=MS:1002523".into(),
+            source: "sample.raw:RAW file header".into(),
+        }];
+        let evidence = evidence_with(scaffold);
+        let mut headers = vec![
+            "comment[instrument]".to_string(),
+            "comment[data file]".to_string(),
+        ];
+        let mut rows = vec![vec![
+            "LTQ Orbitrap Elite and Q Exactive".into(),
+            "sample.raw".into(),
+        ]];
+
+        let issues = apply_depositor_row_values(&mut headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][0], "NT=Q Exactive HF;AC=MS:1002523");
+        assert!(!issues
+            .iter()
+            .any(|issue| issue.code == "depositor_row_value_conflict"));
     }
 
     #[test]
