@@ -58,6 +58,7 @@ import io
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -1026,8 +1027,13 @@ def read_member(url: str, method: int, csize: int, offset: int, limit: int) -> b
         with tempfile.TemporaryDirectory(prefix="sdrf-zip-") as directory:
             archive = Path(directory) / "member.zip"
             archive.write_bytes(local + data + central + eocd)
+            extractor = shutil.which("unzip") or shutil.which("7z") or shutil.which("7zz")
+            if extractor is None:
+                raise FileNotFoundError("neither unzip nor 7z is available for Deflate64 members")
+            command = ([extractor, "-p", str(archive)] if Path(extractor).name == "unzip"
+                       else [extractor, "x", "-so", str(archive)])
             result = subprocess.run(
-                ["unzip", "-p", str(archive)],
+                command,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 timeout=120,
