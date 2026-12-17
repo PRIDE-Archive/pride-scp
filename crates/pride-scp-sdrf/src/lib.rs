@@ -4712,7 +4712,7 @@ fn canonical_depositor_value(
             if Regex::new(r"^NT=[^;]+;AC=MS:\d+$").unwrap().is_match(v) {
                 Some(v.to_string())
             } else {
-                project_declared_instrument(&evidence.evidence, v)
+                canonical_depositor_instrument(v, evidence)
             }
         }
         "biological_replicate" | "fraction_identifier" | "technical_replicate" => {
@@ -4772,6 +4772,30 @@ fn canonical_depositor_value(
         }
         _ => None,
     }
+}
+
+/// Convert exact row-level depositor workbook labels to PSI-MS terms.
+///
+/// These short labels are emitted by the PXD069095 submission workbook. They
+/// are accepted only as exact values, never from filenames or project-level
+/// instrument lists, because the workbook is the row-scoped source.
+fn canonical_depositor_instrument(value: &str, evidence: &DatasetEvidence) -> Option<String> {
+    let key = value
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>();
+    let alias = match key.as_str() {
+        "eclipse" => Some("NT=Orbitrap Eclipse;AC=MS:1003029"),
+        "lumos" => Some("NT=Orbitrap Fusion Lumos;AC=MS:1002732"),
+        "exploris" | "exploris480" => Some("NT=Orbitrap Exploris 480;AC=MS:1003028"),
+        "qexactive" | "qexactiveplus" => Some("NT=Q Exactive Plus;AC=MS:1002634"),
+        _ => None,
+    };
+    alias
+        .map(str::to_string)
+        .or_else(|| project_declared_instrument(&evidence.evidence, value))
 }
 
 /// Normalize an explicit per-file organism claim against the project's
@@ -25270,6 +25294,22 @@ mod v18_generalization_tests {
         // Not declared by the project (generic or other model): unresolved.
         assert_eq!(c("instrument", "Orbitrap"), None);
         assert_eq!(c("instrument", "timsTOF HT"), None);
+        assert_eq!(
+            c("instrument", "Eclipse").as_deref(),
+            Some("NT=Orbitrap Eclipse;AC=MS:1003029")
+        );
+        assert_eq!(
+            c("instrument", "Lumos").as_deref(),
+            Some("NT=Orbitrap Fusion Lumos;AC=MS:1002732")
+        );
+        assert_eq!(
+            c("instrument", "Exploris").as_deref(),
+            Some("NT=Orbitrap Exploris 480;AC=MS:1003028")
+        );
+        assert_eq!(
+            c("instrument", "Q Exactive +").as_deref(),
+            Some("NT=Q Exactive Plus;AC=MS:1002634")
+        );
     }
 
     #[test]

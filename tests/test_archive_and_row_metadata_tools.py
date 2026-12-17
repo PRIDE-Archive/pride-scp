@@ -34,6 +34,18 @@ SEARCH = load("fetch_search_parameters")
 DEPOSITOR = load("fetch_depositor_sources")
 
 
+class DepositorSourceTest(unittest.TestCase):
+    def test_pdf_text_extracts_searchable_supplementary_methods(self):
+        result = SimpleNamespace(returncode=0, stdout=b"Trypsin digestion\n", stderr=b"")
+        with patch.object(DEPOSITOR.subprocess, "run", return_value=result) as run:
+            self.assertEqual(DEPOSITOR.pdf_text(b"pdf"), b"Trypsin digestion\n")
+        self.assertEqual(run.call_args.args[0], ["pdftotext", "-layout", "-", "-"])
+
+    def test_pdf_text_fails_closed_when_converter_is_unavailable(self):
+        with patch.object(DEPOSITOR.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertIsNone(DEPOSITOR.pdf_text(b"pdf"))
+
+
 class RawHeaderInstrumentTest(unittest.TestCase):
     @staticmethod
     def header(*strings: str) -> bytes:
@@ -1324,6 +1336,56 @@ class SearchParametersTest(unittest.TestCase):
             ],
         )
         self.assertEqual(result["cleavage_values"], 3)
+
+    def test_mzidentml_dominant_organism_uses_result_file_and_raw_name(self):
+        organisms = [
+            ("Saccharomyces cerevisiae", "baker's yeast", "4932"),
+            ("Homo sapiens", "human", "9606"),
+        ]
+        db = "".join(
+            f'<DBSequence accession="P{i}_YEAST" />' for i in range(20)
+        ) + '<DBSequence accession="P999_HUMAN" />'
+        text = (
+            "<MzIdentML><Inputs><SpectraData location=\"001_Pilot_3ul__F068277_.mgf\" />"
+            f"</Inputs><SequenceCollection>{db}</SequenceCollection></MzIdentML>"
+        )
+        self.assertEqual(SEARCH.mzid_organism(text, organisms), "Saccharomyces cerevisiae")
+        balanced = "".join(
+            f'<DBSequence accession="P{i}_YEAST" />' for i in range(10)
+        ) + "".join(
+            f'<DBSequence accession="P{i}_HUMAN" />' for i in range(10)
+        )
+        self.assertIsNone(SEARCH.mzid_organism(
+            text.replace(db, balanced), organisms
+        ))
+        self.assertEqual(
+            SEARCH.mzid_source_stems("search_001_Pilot_3ul__F068277_.mzid", []),
+            ["001_pilot_3ul"],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text('[{"fileName": "001_Pilot_3ul.raw"}]')
+            projects = root / "projects"
+            projects.mkdir()
+            (projects / "PXD000001.json").write_text(json.dumps({"organisms": [
+                {"name": "Saccharomyces cerevisiae (baker's yeast)", "accession": "NEWT:4932"},
+                {"name": "Homo sapiens (human)", "accession": "NEWT:9606"},
+            ]}))
+            src = root / "PXD000001" / "sources"
+            src.mkdir(parents=True)
+            (src / "search_001_Pilot_3ul__F068277_.mzid").write_text(text)
+            (src / "search_manifest.tsv").write_text(
+                "url\tmember\tfile\tstatus\nu\t\tsearch_001_Pilot_3ul__F068277_.mzid\tok\n"
+            )
+            SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            out = root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv"
+            rows = list(csv.DictReader(out.read_text().splitlines(), delimiter="\t"))
+        self.assertEqual(
+            [(r["data_file"], r["field"], r["value"]) for r in rows],
+            [("001_Pilot_3ul.raw", "organism", "Saccharomyces cerevisiae")],
+        )
 
     def test_search_parameter_filters_include_parameter_text_and_pepxml_budget(self):
         self.assertIsNotNone(SEARCH.PARAM_FILE.search("txt/parameters.txt"))

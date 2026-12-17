@@ -549,6 +549,66 @@ def parse_mzid(text: str) -> tuple[str | None, list[str]]:
     return trypsin, spectra
 
 
+def mzid_organism(text: str, organisms: list[tuple[str, str, str]]) -> str | None:
+    """Return one dominant declared organism from mzIdentML DBSequence text.
+
+    The project can declare several organisms and the search database can name
+    one of them per result file.  Count organism markers on DBSequence records,
+    not arbitrary XML text, and require a ten-fold margin over the runner-up.
+    This accepts a search database with a small contaminant set while refusing
+    ambiguous mixed databases.
+    """
+    if len(organisms) < 2:
+        return organisms[0][0] if organisms else None
+    counts = {scientific: 0 for scientific, _, _ in organisms}
+    blocks = re.findall(
+        r"(?is)<(?:\w+:)?DBSequence\b[^>]*>.*?</(?:\w+:)?DBSequence>"
+        r"|<(?:\w+:)?DBSequence\b[^>]*/>",
+        text,
+    )
+    for block in blocks:
+        hay = block.lower()
+        matches = []
+        for scientific, common, taxid in organisms:
+            markers = [scientific]
+            if common:
+                markers.append(common)
+            if taxid:
+                markers.append(taxid)
+            normalized_scientific = scientific.casefold()
+            if normalized_scientific == "saccharomyces cerevisiae":
+                markers.append("yeast")
+            elif normalized_scientific == "homo sapiens":
+                markers.append("human")
+            normalized = re.sub(r"[^a-z0-9]", "", hay)
+            if any(
+                re.sub(r"[^a-z0-9]", "", marker.lower()) in normalized
+                for marker in markers
+                if marker
+            ):
+                matches.append(scientific)
+        if len(matches) == 1:
+            counts[matches[0]] += 1
+    ranked = sorted(counts.items(), key=lambda item: item[1], reverse=True)
+    if not ranked or ranked[0][1] == 0:
+        return None
+    runner_up = ranked[1][1] if len(ranked) > 1 else 0
+    if runner_up and ranked[0][1] < runner_up * 10:
+        return None
+    return ranked[0][0]
+
+
+def mzid_source_stems(source_name: str, spectra: list[str]) -> list[str]:
+    """Candidate raw stems for a deposited mzIdentML result file."""
+    candidates = list(spectra)
+    base = re.sub(r"(?i)^search_", "", Path(source_name).name)
+    base = re.sub(r"(?i)\.mzid(?:\.gz)?$", "", base)
+    base = re.sub(r"(?i)__f\d+_?$", "", base)
+    if base:
+        candidates.append(base.lower())
+    return list(dict.fromkeys(candidates))
+
+
 def parse_pepxml(text: str) -> dict[str, str | None]:
     """Raw-file stem to sample enzyme from a pepXML search result.
 
@@ -1154,7 +1214,14 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
                         organism_by_file.setdefault(data_file, {})[next(iter(matched))] = path.name
         if lower.endswith(".mzid"):
             enzyme, spectra = parse_mzid(text)
-            add_enzymes(2, {stem: enzyme for stem in spectra} or {"": enzyme}, path.name)
+            stems = mzid_source_stems(path.name, spectra)
+            add_enzymes(2, {stem: enzyme for stem in stems} or {"": enzyme}, path.name)
+            if organisms:
+                matched = mzid_organism(text, organisms)
+                if matched:
+                    for stem in stems:
+                        for data_file in by_stem.get(stem, []):
+                            organism_by_file.setdefault(data_file, {})[matched] = path.name
             continue
         if lower.endswith(".pep.xml"):
             add_enzymes(2, parse_pepxml(text), path.name)
