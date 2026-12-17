@@ -1651,6 +1651,16 @@ pub(crate) fn branch_instrument_from_protocol(
         format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
     let file = file_stem(data_file).to_ascii_lowercase();
 
+    let q_exactive_hfx = (protocol.contains("q-exactive hf-x")
+        || protocol.contains("q exactive hf-x"))
+        && (file.contains("tmt") || data_file.to_ascii_lowercase().ends_with(".sf3"));
+    if q_exactive_hfx {
+        return Some((
+            "NT=Q Exactive HF-X;AC=MS:1002877".into(),
+            "TMT/SF3 file matched the protocol's Q Exactive HF-X method".into(),
+        ));
+    }
+
     let tmt_branch = file.contains("tmt")
         && protocol.contains("tandem-mass-tag")
         && protocol.contains("orbitrap fusion lumos");
@@ -5455,6 +5465,23 @@ mod tests {
         assert_eq!(mapped.0, "NT=Orbitrap Fusion Lumos;AC=MS:1002732");
         assert!(mapped.1.contains("TMT filename branch"));
         assert!(branch_instrument_from_protocol(&facts, "170928_QE_JJB_PD_H3S28ad.raw").is_none());
+    }
+
+    #[test]
+    fn explicit_q_exactive_hfx_protocol_maps_tmt_sf3_file() {
+        let facts = ProjectFacts {
+            sample_protocol:
+                "TMT-labeled peptides were analyzed on a Thermo Q Exactive HF-X mass spectrometer."
+                    .into(),
+            ..Default::default()
+        };
+        let mapped = branch_instrument_from_protocol(
+            &facts,
+            "Ducat_-_Sakkos_TMT10_Fully_Tryptic_Data_20191016.sf3",
+        )
+        .expect("explicit protocol instrument");
+        assert_eq!(mapped.0, "NT=Q Exactive HF-X;AC=MS:1002877");
+        assert!(branch_instrument_from_protocol(&facts, "sample.raw").is_none());
     }
 
     #[test]
