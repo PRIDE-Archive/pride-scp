@@ -70,8 +70,12 @@ USER_AGENT = "pride-scp-fetch-depositor-sources"
 
 
 def http_url(url: str) -> str:
-    # The PRIDE FTP host serves the archive over plain HTTP; HTTPS is refused.
-    return re.sub(r"^(?:ftp|https)://ftp\.pride\.ebi\.ac\.uk/", "http://ftp.pride.ebi.ac.uk/", url)
+    # Use the public HTTPS PRIDE mirror for bounded source retrieval.
+    return re.sub(
+        r"^(?:ftp|https?)://ftp\.pride\.ebi\.ac\.uk/",
+        "https://ftp.pride.ebi.ac.uk/",
+        url,
+    )
 
 
 def download(

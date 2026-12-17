@@ -67,9 +67,25 @@ def fetch_http(url: str, start: int, length: int, timeout: float, retries: int) 
             req = urllib.request.Request(url, headers={"Range": f"bytes={start}-{start + length - 1}"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = resp.read(length + 1)
-                if resp.status != 206 or len(data) != length:
+                if resp.status != 206:
                     raise RuntimeError(f"server did not honor range (status={resp.status}, bytes={len(data)})")
-                return data
+                if len(data) == length:
+                    return data
+                content_range = resp.headers.get("Content-Range", "")
+                match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+|\*)", content_range)
+                is_valid_final_range = (
+                    match is not None
+                    and int(match.group(1)) == start
+                    and int(match.group(2)) == start + len(data) - 1
+                    and match.group(3) != "*"
+                    and int(match.group(2)) + 1 >= int(match.group(3))
+                    and len(data) <= length
+                )
+                if is_valid_final_range:
+                    return data
+                raise RuntimeError(
+                    f"server did not honor range (status={resp.status}, bytes={len(data)}, content-range={content_range!r})"
+                )
         except Exception as exc:  # transient network failure
             err = exc
             if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:

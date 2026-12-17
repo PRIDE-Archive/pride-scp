@@ -134,6 +134,81 @@ fn load_agent_inputs(
     }
 }
 
+fn value_is_unresolved(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "not available" | "unknown" | "n/a"
+    )
+}
+
+fn cleavage_evidence_is_present(evidence: &DatasetEvidence) -> bool {
+    evidence
+        .metadata_scaffold
+        .values
+        .iter()
+        .any(|(field, value)| {
+            matches!(
+                field.to_ascii_lowercase().as_str(),
+                "cleavage_agent_details" | "search_cleavage_agent"
+            ) && !value_is_unresolved(value)
+        })
+        || evidence.metadata_scaffold.row_values.iter().any(|row| {
+            matches!(
+                row.field.to_ascii_lowercase().as_str(),
+                "cleavage_agent_details" | "search_cleavage_agent"
+            ) && !value_is_unresolved(&row.value)
+        })
+}
+
+fn search_source_candidate_present(evidence: &DatasetEvidence) -> bool {
+    let Ok(inventory) = fs::read_to_string(&evidence.files_json_path) else {
+        return false;
+    };
+    let inventory = inventory.to_ascii_lowercase();
+    [
+        ".mzid",
+        ".pep.xml",
+        "mqpar",
+        "summary.txt",
+        "experimentaldesign",
+        "parameters.txt",
+        ".pdresult",
+        ".fdr.xlsx",
+    ]
+    .into_iter()
+    .any(|marker| inventory.contains(marker))
+}
+
+fn preflight_search_sources(
+    opts: &SdrfScientificAgentOptions,
+    evidence: &mut DatasetEvidence,
+    attempted: &mut BTreeSet<String>,
+) -> Vec<EvidenceActionResult> {
+    if cleavage_evidence_is_present(evidence) || !search_source_candidate_present(evidence) {
+        return Vec::new();
+    }
+
+    let action = AgentEvidenceAction {
+        action: "MATERIALIZE_SEARCH_SOURCES".into(),
+        reason: "deterministic preflight: the cleavage field is unresolved and the repository inventory contains bounded search-parameter candidates; materialize them before baseline compilation".into(),
+        target_concepts: vec!["cleavage_agent_details".into()],
+        queries: vec![EvidenceQuery {
+            match_kind: "terms_any".into(),
+            terms: vec!["enzyme".into(), "cleavage".into(), "trypsin".into()],
+            document_hint: "search".into(),
+            ..Default::default()
+        }],
+        evidence_refs: Vec::new(),
+    };
+    execute_scientific_agent_actions(
+        evidence,
+        &[action],
+        0,
+        attempted,
+        Some(opts.annotations_dir.as_path()),
+    )
+}
+
 /// Per-channel rows from a channel layout the publication states in text
 /// (kit, carrier/empty channels and cells per set). Fails closed to no rows.
 fn with_text_channel_layout(
@@ -12252,8 +12327,6 @@ async fn run_one_scientific_agent(
     for path in directories {
         fs::create_dir_all(path)?;
     }
-    fs::write(&evidence_path, serde_json::to_string_pretty(&evidence)?)?;
-    fs::write(workspace_dir.join("action_history.json"), "[]\n")?;
     fs::write(workspace_dir.join("command_history.json"), "[]\n")?;
     fs::write(workspace_dir.join("validation_history.json"), "[]\n")?;
 
@@ -12294,6 +12367,12 @@ async fn run_one_scientific_agent(
         serde_json::to_string_pretty(&state)?,
     )?;
     let mut attempted = BTreeSet::new();
+    trace.evidence_action_results = preflight_search_sources(opts, &mut evidence, &mut attempted);
+    fs::write(&evidence_path, serde_json::to_string_pretty(&evidence)?)?;
+    fs::write(
+        workspace_dir.join("action_history.json"),
+        serde_json::to_string_pretty(&trace.evidence_action_results)?,
+    )?;
     let max_turns = opts.max_agent_turns.max(1);
     let max_actions = opts.max_tool_actions.max(1);
     let max_validator_cycles = opts.max_validator_cycles.max(1);
@@ -13475,6 +13554,34 @@ mod tests {
             prideqc_runtime: None,
             template_context: Default::default(),
         }
+    }
+
+    #[test]
+    fn search_source_candidates_are_detected_from_repository_inventory() {
+        let root = std::env::temp_dir().join(format!(
+            "pride_scp_search_candidate_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let inventory = root.join("files.json");
+        fs::write(&inventory, r#"[{"fileName":"search-results.mzid.gz"}]"#).unwrap();
+        let mut evidence = evidence_with(Vec::new(), vec!["run.raw"]);
+        evidence.files_json_path = inventory.display().to_string();
+        assert!(search_source_candidate_present(&evidence));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn explicit_not_applicable_cleavage_does_not_trigger_search_preflight() {
+        let mut evidence = evidence_with(Vec::new(), vec!["run.raw"]);
+        evidence
+            .metadata_scaffold
+            .values
+            .insert("cleavage_agent_details".into(), "not applicable".into());
+        assert!(cleavage_evidence_is_present(&evidence));
     }
 
     fn claim(concept_type: &str, value: &str, scope: &str, branch_id: &str) -> ScientificClaim {

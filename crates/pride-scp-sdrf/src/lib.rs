@@ -7203,6 +7203,10 @@ fn source_file_is_relevant_to_action(path: &Path, action: &str) -> bool {
             name.contains("parameter")
                 || name.contains("search")
                 || name.contains("pepxml")
+                || name.contains(".mzid")
+                || name.contains("mqpar")
+                || name.contains("summary")
+                || name.contains("experimentaldesign")
                 || name.contains("evidence")
         }
         "SEARCH_SAMPLE_INFORMATION" => {
@@ -16827,6 +16831,22 @@ mod tests {
         assert!(evidence[0].text.contains("single-cell evidence"));
         assert!(!evidence[0].text.contains("PXD999999"));
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn mzidentml_and_search_parameter_files_are_relevant_search_sources() {
+        assert!(source_file_is_relevant_to_action(
+            Path::new("search-results.mzid.gz"),
+            "SEARCH_SEARCH_PARAMETERS"
+        ));
+        assert!(source_file_is_relevant_to_action(
+            Path::new("mqpar.xml"),
+            "SEARCH_SEARCH_PARAMETERS"
+        ));
+        assert!(source_file_is_relevant_to_action(
+            Path::new("summary.txt"),
+            "SEARCH_SEARCH_PARAMETERS"
+        ));
     }
 
     #[test]
