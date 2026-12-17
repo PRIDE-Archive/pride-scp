@@ -3413,7 +3413,12 @@ pub(crate) fn project_to_templates(
         ));
     }
     let (mut project_rows, multiplex_expanded) =
-        match crate::template_multiplex::expand_multiplex_rows(headers, &rows, facts) {
+        match crate::template_multiplex::expand_multiplex_rows(
+            headers,
+            &rows,
+            facts,
+            &evidence.manuscript_sources,
+        ) {
             Some((expanded, expansion_issues)) => {
                 issues.extend(expansion_issues);
                 (expanded, true)
