@@ -7509,9 +7509,21 @@ fn materialize_registered_sources(
         MATERIALIZE_SEARCH_SOURCES_ACTION => "fetch_search_parameters.py",
         _ => bail!("unsupported source materialization action {action}"),
     };
-    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tools")
-        .join(script_name);
+    let manifest_tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
+    let executable_tools = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(|parent| parent.join("tools")));
+    let configured_tools = std::env::var_os("PRIDE_SCP_TOOLS_DIR").map(PathBuf::from);
+    let script = [configured_tools, executable_tools, Some(manifest_tools)]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join(script_name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tools")
+                .join(script_name)
+        });
     if !script.is_file() {
         bail!(
             "source materialization tool is missing: {}",

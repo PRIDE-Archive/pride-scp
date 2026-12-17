@@ -18,6 +18,7 @@
 #   each accession's declared templates),
 #   TEMPLATES (sdrf-agent --templates: auto (default), single-cell, or a list),
 #   SINGULARITY_MODULE (module to load, for example singularityce/4.1.0),
+#   PRIDE_SCP_TOOLS_DIR (optional staged Python source-materialization tools),
 #   DESIGN_LEGEND=1 (run the design legend step), ONTOLOGY_LABELS (label TSV from
 #   tools/export_ontology_labels.py, for the legend's ontology gate)
 #
@@ -89,6 +90,7 @@ done
 AGENT_ENV=()
 [ "${DESIGN_LEGEND:-}" = 1 ] && AGENT_ENV+=("PRIDE_SCP_DESIGN_LEGEND=1")
 [ -n "${ONTOLOGY_LABELS:-}" ] && AGENT_ENV+=("PRIDE_SCP_ONTOLOGY_LABELS=$ONTOLOGY_LABELS")
+[ -n "${PRIDE_SCP_TOOLS_DIR:-}" ] && AGENT_ENV+=("PRIDE_SCP_TOOLS_DIR=$PRIDE_SCP_TOOLS_DIR")
 CLI=("$CONTAINER_BIN" exec --cleanenv "${BINDS[@]}" "$PRIDE_SCP_SIF" /usr/bin/env "HOME=$TEMP/home" "${AGENT_ENV[@]}")
 
 # The validator must run inside the container, so check it there.
