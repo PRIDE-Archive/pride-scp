@@ -1651,6 +1651,14 @@ pub(crate) fn branch_instrument_from_protocol(
         format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
     let file = file_stem(data_file).to_ascii_lowercase();
 
+    let autoflex_mzxml = protocol.contains("all mass spectra were acquired with an autoflex")
+        && data_file.to_ascii_lowercase().ends_with(".mzxml");
+    if autoflex_mzxml {
+        return Some((
+            "NT=autoflex;AC=MS:1001555".into(),
+            "mzXML file matched the protocol's explicit Autoflex acquisition".into(),
+        ));
+    }
     let q_exactive_hfx = (protocol.contains("q-exactive hf-x")
         || protocol.contains("q exactive hf-x"))
         && (file.contains("tmt") || data_file.to_ascii_lowercase().ends_with(".sf3"));
@@ -5624,6 +5632,21 @@ mod tests {
             projected_rows[0][instrument],
             "NT=Q Exactive HF;AC=MS:1002523"
         );
+    }
+
+    #[test]
+    fn explicit_autoflex_protocol_maps_mzxml_files() {
+        let facts = ProjectFacts {
+            data_protocol:
+                "All mass spectra were acquired with an Autoflex (Bruker Daltonics) mass spectrometer."
+                    .into(),
+            ..Default::default()
+        };
+        let mapped = branch_instrument_from_protocol(&facts, "sample-flex.mzXML")
+            .expect("explicit Autoflex protocol");
+        assert_eq!(mapped.0, "NT=autoflex;AC=MS:1001555");
+        assert!(mapped.1.contains("explicit Autoflex"));
+        assert!(branch_instrument_from_protocol(&facts, "sample.raw").is_none());
     }
 
     #[test]
