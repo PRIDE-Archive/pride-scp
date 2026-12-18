@@ -4783,6 +4783,7 @@ fn canonical_depositor_instrument(value: &str, evidence: &DatasetEvidence) -> Op
     let key = value
         .trim()
         .to_ascii_lowercase()
+        .replace('+', "plus")
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect::<String>();
