@@ -35,6 +35,17 @@ DEPOSITOR = load("fetch_depositor_sources")
 
 
 class DepositorSourceTest(unittest.TestCase):
+    def test_search_sources_use_plain_http_pride_ranges(self):
+        item = {
+            "publicFileLocations": [
+                {"value": "ftp://ftp.pride.ebi.ac.uk/pride/data/archive/PXD/file.mzid.gz"}
+            ]
+        }
+        self.assertEqual(
+            SEARCH.file_url(item),
+            "http://ftp.pride.ebi.ac.uk/pride/data/archive/PXD/file.mzid.gz",
+        )
+
     def test_curated_publication_evidence_is_explicit_and_scoped(self):
         evidence = DEPOSITOR.curated_publication_evidence("PXD007190")
         self.assertIn("10.1016/j.jprot.2018.07.014", evidence)
