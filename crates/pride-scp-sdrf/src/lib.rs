@@ -22760,7 +22760,10 @@ mod tests {
             ),
             "not applicable"
         );
-        assert_eq!(validator_compatible_cell_type("olfactory bulb tissue"), "olfactory bulb tissue");
+        assert_eq!(
+            validator_compatible_cell_type("olfactory bulb tissue"),
+            "olfactory bulb tissue"
+        );
 
         let mut proposal = SdrfProposal {
             cell_type: "Pooled olfactory bulb tissue; no specific cell type isolated".into(),
@@ -22768,9 +22771,9 @@ mod tests {
         };
         let issues = apply_publication_compatibility_normalization(&mut proposal);
         assert_eq!(proposal.cell_type, "not applicable");
-        assert!(issues.iter().any(|issue| {
-            issue.code == "validator_compatible_cell_type_serialization_applied"
-        }));
+        assert!(issues
+            .iter()
+            .any(|issue| { issue.code == "validator_compatible_cell_type_serialization_applied" }));
     }
 
     #[test]
