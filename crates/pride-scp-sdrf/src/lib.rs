@@ -4790,7 +4790,8 @@ fn canonical_depositor_instrument(value: &str, evidence: &DatasetEvidence) -> Op
         "eclipse" => Some("NT=Orbitrap Eclipse;AC=MS:1003029"),
         "lumos" => Some("NT=Orbitrap Fusion Lumos;AC=MS:1002732"),
         "exploris" | "exploris480" => Some("NT=Orbitrap Exploris 480;AC=MS:1003028"),
-        "qexactive" | "qexactiveplus" => Some("NT=Q Exactive Plus;AC=MS:1002634"),
+        "qexactive" => Some("NT=Q Exactive;AC=MS:1001911"),
+        "qexactiveplus" => Some("NT=Q Exactive Plus;AC=MS:1002634"),
         _ => None,
     };
     alias
@@ -5859,6 +5860,9 @@ fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String,
     let srm_refs = refs_for_predicate(evidence, "proteomics_data_acquisition_method", |hay| {
         hay.contains("selected reaction monitoring") || hay.contains("scheduled srm")
     });
+    if !prm_refs.is_empty() && !srm_refs.is_empty() {
+        return None;
+    }
     if !prm_refs.is_empty() {
         return Some((
             "NT=Parallel reaction monitoring;AC=PRIDE:0000629".into(),
@@ -13197,10 +13201,13 @@ fn serialized_label_value(value: &str) -> String {
         // isotope-label term for the experiment.
         return "NT=label free sample;AC=MS:1002038".into();
     }
-    if lower.contains("heavy-labeled reference peptide")
+    if (lower.contains("heavy-labeled reference peptide")
         || lower.contains("heavy labeled reference peptide")
         || lower.contains("heavy-labelled reference peptide")
-        || lower.contains("heavy labelled reference peptide")
+        || lower.contains("heavy labelled reference peptide"))
+        && !lower.contains("not added")
+        && !lower.contains("were not added")
+        && !lower.contains("was not added")
     {
         return "NT=isotope labeling;AC=PRIDE:0000310".into();
     }
