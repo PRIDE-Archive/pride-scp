@@ -166,6 +166,10 @@ PUBLICATION_ENZYME_PATTERNS = {
 # Keep the network fetch bounded and explicit rather than downloading every
 # project's supplementary package during a 100-accession run.
 PUBLICATION_SUPPLEMENT_ACCESSIONS = {"PXD035400"}
+# PXD037117 has one mzIdentML result per raw file. Its organism assignment is
+# encoded in each SearchDatabase, so truncating the source set leaves valid
+# rows unresolved. Keep the full download bounded to this known project.
+FULL_MZID_ACCESSIONS = {"PXD037117"}
 # MaxQuant names that differ from the Unimod name.
 ALIASES = {"deamidation": "Deamidated", "glygly": "GG"}
 # Isobaric and SILAC label names. The SDRF gives labels in comment[label].
@@ -403,6 +407,13 @@ def deposited_publication_enzyme_values(accession: str, project_path: Path) -> s
         pmcid = record.get("pmcid") or ""
         if not pmcid:
             continue
+        full_text, _status = depositor.download(
+            f"{depositor.EUROPE_PMC}/{pmcid}/fullTextXML", 20 << 20, timeout=60
+        )
+        if full_text:
+            values.update(publication_enzyme_values(full_text.decode("utf-8", "replace")))
+            if values:
+                break
         members, _status = depositor.supplement_tables(pmcid, 300 << 20, 32 << 20)
         for name, body in members:
             if name.lower().endswith(".pdf.txt"):
@@ -1192,7 +1203,9 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 except Exception as err:  # recorded, not fatal
                     status = f"error:{type(err).__name__}:{err}"
                 manifest.append({"url": url, "member": "", "file": local.name if status == "ok" else "", "status": status})
-            elif MZID_FILE.search(name) and mzids < args.max_mzid:
+            elif MZID_FILE.search(name) and mzids < (
+                len(items) if accession.upper() in FULL_MZID_ACCESSIONS else args.max_mzid
+            ):
                 mzids += 1
                 stem_name = re.sub(r"(?i)\.gz$", "", name)
                 local = src_dir / f"search_{depositor.safe_name(stem_name)}"
