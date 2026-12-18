@@ -19,6 +19,8 @@
 #   TEMPLATES (sdrf-agent --templates: auto (default), single-cell, or a list),
 #   SINGULARITY_MODULE (module to load, for example singularityce/4.1.0),
 #   PRIDE_SCP_TOOLS_DIR (optional staged Python source-materialization tools),
+#   SOURCE_MATERIALIZATION=1 (run depositor/search/header materializers before
+#   the agent; requires PRIDE_SCP_TOOLS_DIR),
 #   DESIGN_LEGEND=1 (run the design legend step), ONTOLOGY_LABELS (label TSV from
 #   tools/export_ontology_labels.py, for the legend's ontology gate)
 #
@@ -58,6 +60,29 @@ command -v ss >/dev/null 2>&1 || { echo "ERROR: ss (iproute2) is required to ver
 
 LOGS=$OUT/logs
 mkdir -p "$OUT" "$LOGS"
+ANNOTATIONS=$INPUT_BUNDLE/annotations
+if [ "${SOURCE_MATERIALIZATION:-}" = 1 ] && [ -n "${PRIDE_SCP_TOOLS_DIR:-}" ]; then
+  ANNOTATIONS=$OUT/annotations
+  mkdir -p "$ANNOTATIONS"
+  if [ -d "$INPUT_BUNDLE/annotations" ]; then
+    cp -a "$INPUT_BUNDLE/annotations/." "$ANNOTATIONS/"
+  fi
+  python3 "$PRIDE_SCP_TOOLS_DIR/fetch_depositor_sources.py" \
+    --snapshot "$INPUT_BUNDLE/snapshot" \
+    --accessions-file "$ACCESSIONS" \
+    --annotations-dir "$ANNOTATIONS" \
+    --reuse > "$LOGS/depositor_sources.log" 2>&1
+  python3 "$PRIDE_SCP_TOOLS_DIR/fetch_search_parameters.py" \
+    --snapshot "$INPUT_BUNDLE/snapshot" \
+    --accessions-file "$ACCESSIONS" \
+    --annotations-dir "$ANNOTATIONS" \
+    --reuse > "$LOGS/search_parameters.log" 2>&1
+  python3 "$PRIDE_SCP_TOOLS_DIR/raw_header_instruments.py" \
+    --snapshot "$INPUT_BUNDLE/snapshot" \
+    --accessions-file "$ACCESSIONS" \
+    --annotations-dir "$ANNOTATIONS" \
+    --workers "${SOURCE_MATERIALIZATION_WORKERS:-8}" > "$LOGS/raw_header_instruments.log" 2>&1
+fi
 TEMP=$(mktemp -d "${SLURM_TMPDIR:-${TMPDIR:-/tmp}}/pride-scp-sdrf-XXXXXX")
 SERVER_PID=
 cleanup() {
@@ -79,7 +104,7 @@ BINDS=()
 declare -A BOUND=()
 BIN_DIR=
 if [ -f "$PRIDE_SCP_BIN" ]; then BIN_DIR=$(dirname "$PRIDE_SCP_BIN"); fi
-for d in "$INPUT_BUNDLE" "$OUT" "$(dirname "$ACCESSIONS")" "$TEMP" \
+for d in "$INPUT_BUNDLE" "$OUT" "$ANNOTATIONS" "$(dirname "$ACCESSIONS")" "$TEMP" \
          ${RESOLVED_SDRF_DIR:+"$RESOLVED_SDRF_DIR"} ${DESIGN_DISCOVERY_DIR:+"$DESIGN_DISCOVERY_DIR"} \
          ${PRIDEQC_WORK_DIR:+"$PRIDEQC_WORK_DIR"} ${ONTOLOGY_LABELS:+"$(dirname "$ONTOLOGY_LABELS")"} \
          ${BIN_DIR:+"$BIN_DIR"} ${EXTRA_BINDS:-}; do
@@ -153,7 +178,7 @@ set +e
   --accessions-file "$ACCESSIONS" \
   --snapshot "$INPUT_BUNDLE/snapshot" \
   --publication-manifest "$INPUT_BUNDLE/publication_manifest.tsv" \
-  --annotations-dir "$INPUT_BUNDLE/annotations" \
+  --annotations-dir "$ANNOTATIONS" \
   "${OPTIONAL[@]}" \
   --output "$OUT" \
   --model "$MODEL" --ollama-url "http://$HOST/api/generate" --timeout 1200 \
