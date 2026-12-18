@@ -1333,6 +1333,12 @@ class SearchParametersTest(unittest.TestCase):
         padded = gzip.compress(("<!--" + "x" * (3 << 20) + "-->" + head).encode())
         url = ArchiveMemberListingTest.serve(self, padded)
         self.assertIn(b"</Inputs>", SEARCH.read_mzid_head(url, len(padded), True, 1 << 20))
+        # A real PXD037117 result places Inputs well into a large gzip stream.
+        # Stop at that boundary instead of inflating the complete mzIdentML
+        # past the bounded head limit.
+        deep = gzip.compress(("<!--" + "x" * (18 << 20) + "-->" + head + "y" * (20 << 20)).encode())
+        url = ArchiveMemberListingTest.serve(self, deep)
+        self.assertIn(b"</Inputs>", SEARCH.read_mzid_head(url, len(deep), True, 8 << 20))
         # Deposited metadata can overstate a file size. Retry the final range
         # after refreshing the actual remote size instead of losing the source.
         body = b"x" * ((2 << 20) + (1 << 19))

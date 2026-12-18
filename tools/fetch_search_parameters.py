@@ -1163,12 +1163,16 @@ def read_mzid_head(url: str, size: int, gz: bool, limit: int) -> bytes:
         offset += len(chunk)
         if inflater is None:
             out += chunk
+        found_inputs = False
         while inflater is not None and chunk:
             out += inflater.decompress(chunk, 1 << 20)
             chunk = inflater.unconsumed_tail
+            if b"</Inputs>" in out or b":Inputs>" in out:
+                found_inputs = True
+                break
             if len(out) > 4 * limit:
                 raise ValueError(f"mzIdentML head inflates to more than {4 * limit} bytes")
-        if b"</Inputs>" in out or b":Inputs>" in out or (inflater and inflater.eof):
+        if found_inputs or b"</Inputs>" in out or b":Inputs>" in out or (inflater and inflater.eof):
             break
     return out
 
