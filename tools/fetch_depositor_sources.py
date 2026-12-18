@@ -78,6 +78,10 @@ CURATED_PUBLICATION_EVIDENCE = {
         "10.1016/j.jprot.2018.07.014",
         "Protein samples were digested with trypsin before SWATH-MS analysis.",
     ),
+    "PXD035400": (
+        "10.1073/pnas.2208457119; supplementary methods PMCID PMC9436332",
+        "Tryptic digestion methods state that trypsin was added to each sample and the samples were digested overnight.",
+    ),
 }
 
 

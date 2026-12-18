@@ -39,7 +39,9 @@ class DepositorSourceTest(unittest.TestCase):
         evidence = DEPOSITOR.curated_publication_evidence("PXD007190")
         self.assertIn("10.1016/j.jprot.2018.07.014", evidence)
         self.assertIn("digested with trypsin", evidence)
-        self.assertEqual(DEPOSITOR.curated_publication_evidence("PXD035400"), "")
+        pxd035400 = DEPOSITOR.curated_publication_evidence("PXD035400")
+        self.assertIn("10.1073/pnas.2208457119", pxd035400)
+        self.assertIn("trypsin was added", pxd035400)
 
     def test_pdf_text_extracts_searchable_supplementary_methods(self):
         result = SimpleNamespace(returncode=0, stdout=b"Trypsin digestion\n", stderr=b"")
