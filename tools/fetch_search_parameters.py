@@ -38,6 +38,11 @@ The cleavage agent comes from the enzymes of the search (``enzymes`` and
 ``enzymeMode`` of mqpar.xml, ``Enzyme`` and ``Enzyme mode`` of summary.txt,
 ``EnzymeName`` of mzIdentML), see ``enzyme_value``.
 
+When a project has no readable search enzyme, an explicit publication or
+supplementary-method statement such as ``tryptic digestion`` or ``digested
+with trypsin`` is used as project-scoped evidence. Ambiguous or mixed enzyme
+mentions remain unresolved.
+
 When the parameter files name no data file of the project, and all files of
 the project give the same set, that set applies to every data file. SILAC
 labels (``labelMods``) and isobaric labels are not modifications here: the
@@ -144,6 +149,23 @@ SAMPLE_ENZYME = {
     "MS:1001313": "NT=Trypsin;AC=MS:1001251",
     "MS:1001310": "NT=Lys-C;AC=MS:1001309",
 }
+PUBLICATION_ENZYME_PATTERNS = {
+    "NT=Trypsin;AC=MS:1001251": re.compile(
+        r"(?is)\b(?:tryptic\s+(?:digestion|digest|cleavage)|"
+        r"(?:samples?|proteins?|peptides?)\s+were\s+digested\s+with\s+trypsin|"
+        r"digested\s+with\s+trypsin|trypsin\s+digestion)\b"
+    ),
+    "NT=Lys-C;AC=MS:1001309": re.compile(
+        r"(?is)\b(?:lys[- ]?c\s+(?:digestion|digest|cleavage)|"
+        r"(?:samples?|proteins?|peptides?)\s+were\s+digested\s+with\s+lys[- ]?c|"
+        r"digested\s+with\s+lys[- ]?c)\b"
+    ),
+}
+# These projects have a deposited publication/SI source that is authoritative
+# for sample digestion, while the search parameter preview is incomplete.
+# Keep the network fetch bounded and explicit rather than downloading every
+# project's supplementary package during a 100-accession run.
+PUBLICATION_SUPPLEMENT_ACCESSIONS = {"PXD035400"}
 # MaxQuant names that differ from the Unimod name.
 ALIASES = {"deamidation": "Deamidated", "glygly": "GG"}
 # Isobaric and SILAC label names. The SDRF gives labels in comment[label].
@@ -353,6 +375,39 @@ def enzyme_value(names: list[str], mode: str) -> str | None:
     if len(terms) == 1:
         return terms[0]
     return next((t for t in terms if t.startswith("NT=Trypsin")), None)
+
+
+def publication_enzyme_values(text: str) -> set[str]:
+    """Return only explicit, supported sample-digestion terms from prose.
+
+    This intentionally recognizes a narrow set of methods phrases. A bare
+    mention of an enzyme in a reference list, search description, or mixed
+    protocol is not enough to project a cleavage agent into every row.
+    """
+    return {
+        term for term, pattern in PUBLICATION_ENZYME_PATTERNS.items()
+        if pattern.search(text)
+    }
+
+
+def deposited_publication_enzyme_values(accession: str, project_path: Path) -> set[str]:
+    """Read curated publication/SI methods when search files lack an enzyme."""
+    values = publication_enzyme_values(depositor.curated_publication_evidence(accession))
+    if values or accession.upper() not in PUBLICATION_SUPPLEMENT_ACCESSIONS:
+        return values
+    try:
+        project = json.loads(project_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return values
+    for record in depositor.europe_pmc_records(project.get("references") or []):
+        pmcid = record.get("pmcid") or ""
+        if not pmcid:
+            continue
+        members, _status = depositor.supplement_tables(pmcid, 300 << 20, 32 << 20)
+        for name, body in members:
+            if name.lower().endswith(".pdf.txt"):
+                values.update(publication_enzyme_values(body.decode("utf-8", "replace")))
+    return values
 
 
 def parse_mqpar_enzymes(text: str) -> dict[str, str | None]:
@@ -1246,6 +1301,8 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
     # Data files that a search file names, with or without a readable enzyme.
     searched: set[str] = set()
     organism_by_file: dict[str, dict[str, str]] = {}
+    publication_enzymes: set[str] = set()
+    publication_enzyme_source = "publication or supplementary methods evidence"
     organisms = declared_organisms(project_path or files_path.parent / "projects" / f"{accession}.json")
     manifest_urls = {}
     manifest_members = {}
@@ -1257,6 +1314,15 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
         manifest_urls = {r.get("file", ""): r.get("url", "") for r in manifest_rows}
         manifest_members = {r.get("file", ""): r.get("member", "") or "" for r in manifest_rows}
         truncated_search_members = any(r.get("status", "").startswith("truncated:") for r in manifest_rows)
+
+    # fetch_depositor_sources writes converted publication and supplementary
+    # methods text beside the search sources. Read only those evidence files,
+    # not arbitrary project prose, and require one unambiguous supported term.
+    for evidence_path in sorted(acc_dir.glob(f"{accession}.*evidence.txt")):
+        publication_enzymes.update(
+            publication_enzyme_values(evidence_path.read_text(encoding="utf-8", errors="replace"))
+        )
+    project_source = project_path or files_path.parent / "projects" / f"{accession}.json"
 
     def add_enzymes(kind: int, per_file: dict[str, str | None], source: str) -> None:
         all_enzymes.update(per_file.values())
@@ -1529,12 +1595,20 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
     # value for the project 0.97/1.0.
     enzymes = {**enzymes_by_kind[3], **enzymes_by_kind[2], **enzymes_by_kind[1], **enzymes_by_kind[0]}
     named_enzymes = {value for value in all_enzymes if value}
+    if not named_enzymes:
+        publication_enzymes.update(deposited_publication_enzyme_values(accession, project_source))
+    if publication_enzymes and (not named_enzymes or named_enzymes == publication_enzymes):
+        named_enzymes.update(publication_enzymes)
     if len(named_enzymes) == 1 and not truncated_search_members:
         only = next(iter(named_enzymes))
         for names in by_stem.values():
             for data_file in names:
                 if data_file not in searched:
-                    enzymes[data_file] = {only: "all search files of the project"}
+                    enzymes[data_file] = {
+                        only: publication_enzyme_source
+                        if publication_enzymes == {only}
+                        else "all search files of the project"
+                    }
     rows = []
     # The file name check comes after the conflict check: two mqpar.xml files
     # that give different fractions for one data file give no value.

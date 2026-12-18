@@ -1354,6 +1354,51 @@ class SearchParametersTest(unittest.TestCase):
         )
         self.assertEqual(result["cleavage_values"], 3)
 
+    def test_explicit_publication_cleavage_fills_unmapped_project_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text('[{"fileName": "run_01.raw"}, {"fileName": "run_02.raw"}]')
+            acc = root / "PXD000001"
+            sources = acc / "sources"
+            sources.mkdir(parents=True)
+            (acc / "PXD000001.supplement.evidence.txt").write_text(
+                "Supplementary methods: samples were digested with trypsin before LC-MS/MS."
+            )
+            (sources / "search_manifest.tsv").write_text(
+                "url\tmember\tfile\tstatus\n"
+            )
+            result = SEARCH.extract_accession("PXD000001", files, acc)
+            rows = list(csv.DictReader(
+                (acc / "PXD000001.search_params.row_metadata.tsv").read_text().splitlines(),
+                delimiter="\t",
+            ))
+        self.assertEqual(result["cleavage_values"], 2)
+        self.assertEqual(
+            [(row["data_file"], row["value"]) for row in rows],
+            [
+                ("run_01.raw", "NT=Trypsin;AC=MS:1001251"),
+                ("run_02.raw", "NT=Trypsin;AC=MS:1001251"),
+            ],
+        )
+
+    def test_mixed_publication_cleavage_evidence_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text('[{"fileName": "run_01.raw"}]')
+            acc = root / "PXD000001"
+            sources = acc / "sources"
+            sources.mkdir(parents=True)
+            (acc / "PXD000001.publication.evidence.txt").write_text(
+                "Samples were digested with trypsin. A second workflow used Lys-C digestion."
+            )
+            (sources / "search_manifest.tsv").write_text(
+                "url\tmember\tfile\tstatus\n"
+            )
+            result = SEARCH.extract_accession("PXD000001", files, acc)
+        self.assertEqual(result["cleavage_values"], 0)
+
     def test_mzidentml_dominant_organism_uses_result_file_and_raw_name(self):
         organisms = [
             ("Saccharomyces cerevisiae", "baker's yeast", "4932"),
