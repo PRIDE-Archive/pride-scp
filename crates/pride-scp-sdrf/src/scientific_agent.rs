@@ -94,7 +94,13 @@ fn load_agent_inputs(
             }
         }
     }
-    let evidence = build_evidence(&annotate_opts, accession)?;
+    let mut evidence = build_evidence(&annotate_opts, accession)?;
+    // The HPC wrapper materializes depositor, search, and RAW-header row
+    // metadata immediately before invoking the agent. Re-read the annotation
+    // directory here so those files are part of the evidence snapshot even
+    // when the initial builder raced a materializer write or was run against
+    // a reused annotation directory.
+    refresh_materialized_row_metadata(&mut evidence, &opts.annotations_dir)?;
     if let Some(path) = opts.explicit_row_mapping_manifest.as_deref() {
         if !path.is_file() {
             bail!(
