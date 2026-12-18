@@ -1333,6 +1333,22 @@ class SearchParametersTest(unittest.TestCase):
         padded = gzip.compress(("<!--" + "x" * (3 << 20) + "-->" + head).encode())
         url = ArchiveMemberListingTest.serve(self, padded)
         self.assertIn(b"</Inputs>", SEARCH.read_mzid_head(url, len(padded), True, 1 << 20))
+        # Deposited metadata can overstate a file size. Retry the final range
+        # after refreshing the actual remote size instead of losing the source.
+        body = b"x" * ((2 << 20) + (1 << 19))
+        calls = []
+
+        def stale_size_fetch(_url, start, length):
+            calls.append((start, length))
+            if start + length > len(body):
+                raise RuntimeError("range read failed HTTP Error 416")
+            return body[start:start + length]
+
+        with patch.object(SEARCH.archives, "fetch", side_effect=stale_size_fetch), patch.object(
+            SEARCH.archives, "remote_size", return_value=len(body)
+        ):
+            self.assertEqual(SEARCH.read_mzid_head("stale", len(body) + (1 << 20), False, 4 << 20), body)
+        self.assertEqual(calls[-1], (2 << 20, 1 << 19))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             files = root / "files.json"

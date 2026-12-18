@@ -1135,11 +1135,29 @@ def read_mzid_head(url: str, size: int, gz: bool, limit: int) -> bytes:
     (after the search protocol), in 1 MB range requests. ``limit`` is the
     largest number of file bytes to read. A gz stream that inflates to more
     than 4 x ``limit`` before ``Inputs`` raises ``ValueError`` (recorded as
-    an error, not as a truncated head)."""
+    an error, not as a truncated head).
+
+    PRIDE metadata occasionally reports a stale file size. If that size makes
+    the final range extend past the object actually served by the FTP mirror,
+    refresh the remote size and retry the shortened range instead of dropping
+    the source."""
     inflater = zlib.decompressobj(16 + zlib.MAX_WBITS) if gz else None
     out, offset, end = b"", 0, min(size or limit, limit)
+    refreshed_size = False
     while offset < end:
-        chunk = archives.fetch(url, offset, min(1 << 20, end - offset))
+        try:
+            chunk = archives.fetch(url, offset, min(1 << 20, end - offset))
+        except RuntimeError as err:
+            if refreshed_size or "HTTP Error 416" not in str(err):
+                raise
+            actual_size = archives.remote_size(url)
+            refreshed_size = True
+            if not actual_size:
+                raise
+            end = min(actual_size, limit)
+            if offset >= end:
+                break
+            continue
         if not chunk:
             break
         offset += len(chunk)
