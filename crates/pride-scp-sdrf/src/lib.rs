@@ -8488,6 +8488,25 @@ fn validator_compatible_acquisition_method(value: &str) -> String {
     }
 }
 
+/// A source can explicitly describe a pooled tissue preparation as having no
+/// isolated cell type. That is a statement that the cell-type dimension does
+/// not apply, not an ontology cell-type term. Preserve the source meaning
+/// while serializing the SDRF reserved value accepted by the sample template.
+fn validator_compatible_cell_type(value: &str) -> String {
+    let text = value.trim();
+    let lower = text.to_ascii_lowercase();
+    let explicitly_no_cell_type = lower.contains("no specific cell type")
+        || lower.contains("no cell type isolated")
+        || lower.contains("cell type was not isolated");
+    let pooled_tissue = lower.contains("pooled")
+        && (lower.contains("tissue") || lower.contains("sample") || lower.contains("bulb"));
+    if explicitly_no_cell_type && pooled_tissue {
+        "not applicable".into()
+    } else {
+        text.into()
+    }
+}
+
 fn normalize_isolation_method_value(value: &str) -> String {
     let trimmed = value.trim();
     let normalized = trimmed.to_ascii_lowercase();
@@ -8579,6 +8598,22 @@ fn apply_publication_compatibility_normalization(
     proposal: &mut SdrfProposal,
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
+    let old_cell_type = proposal.cell_type.clone();
+    let new_cell_type = validator_compatible_cell_type(&old_cell_type);
+    if new_cell_type != old_cell_type.trim() {
+        proposal.cell_type = new_cell_type.clone();
+        proposal.evidence_refs.remove("cell_type");
+        issues.push(ValidationIssue {
+            level: "warning".into(),
+            code: "validator_compatible_cell_type_serialization_applied".into(),
+            row: 0,
+            column: "cell_type".into(),
+            message: format!(
+                "serialized explicit no-cell-type preparation '{}' as '{}'",
+                old_cell_type, new_cell_type
+            ),
+        });
+    }
     let old_cleavage = proposal.cleavage_agent_details.clone();
     let new_cleavage = validator_compatible_cleavage_agent(&old_cleavage);
     if new_cleavage != old_cleavage.trim() {
@@ -22715,6 +22750,27 @@ mod tests {
         );
         assert_eq!(proposal.sample_type, "not available");
         assert_eq!(issues.len(), 2);
+    }
+
+    #[test]
+    fn publication_compatibility_normalizes_pooled_tissue_without_cell_type() {
+        assert_eq!(
+            validator_compatible_cell_type(
+                "Pooled olfactory bulb tissue; no specific cell type isolated"
+            ),
+            "not applicable"
+        );
+        assert_eq!(validator_compatible_cell_type("olfactory bulb tissue"), "olfactory bulb tissue");
+
+        let mut proposal = SdrfProposal {
+            cell_type: "Pooled olfactory bulb tissue; no specific cell type isolated".into(),
+            ..SdrfProposal::default()
+        };
+        let issues = apply_publication_compatibility_normalization(&mut proposal);
+        assert_eq!(proposal.cell_type, "not applicable");
+        assert!(issues.iter().any(|issue| {
+            issue.code == "validator_compatible_cell_type_serialization_applied"
+        }));
     }
 
     #[test]

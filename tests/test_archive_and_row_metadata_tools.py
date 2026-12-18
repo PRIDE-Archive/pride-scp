@@ -93,6 +93,23 @@ class RawHeaderInstrumentTest(unittest.TestCase):
         )
         self.assertIsNone(RAW_HEADER.header_instrument(text, ["Q Exactive HF"], RAW_HEADER.MODEL_TERMS))
 
+    def test_exact_unlisted_model_can_be_read_as_consensus_candidate(self):
+        text = RAW_HEADER.header_text(self.header("Thermo Orbitrap Fusion", "Orbitrap Fusion"))
+        self.assertIsNone(
+            RAW_HEADER.header_instrument(
+                text, ["LTQ Orbitrap Elite", "Q Exactive"], RAW_HEADER.MODEL_TERMS
+            )
+        )
+        self.assertEqual(
+            RAW_HEADER.header_instrument(
+                text,
+                ["LTQ Orbitrap Elite", "Q Exactive"],
+                RAW_HEADER.MODEL_TERMS,
+                allow_unlisted_exact_model=True,
+            ),
+            "NT=Orbitrap Fusion;AC=MS:1002416",
+        )
+
 
 class BinarySearchEnzymeTest(unittest.TestCase):
     def test_pd_processing_parameter_not_enzyme_catalogue(self):
