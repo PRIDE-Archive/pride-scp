@@ -14783,8 +14783,6 @@ fn draft_rows_with_explicit_mappings(
         let fraction_identifier =
             if !fraction_value.is_empty() && fraction_value.chars().all(|c| c.is_ascii_digit()) {
                 fraction_value.to_string()
-            } else if one_per_file {
-                "1".to_string()
             } else {
                 "not available".to_string()
             };
@@ -14792,8 +14790,6 @@ fn draft_rows_with_explicit_mappings(
         let technical_replicate =
             if !technical_value.is_empty() && technical_value.chars().all(|c| c.is_ascii_digit()) {
                 technical_value.to_string()
-            } else if one_per_file {
-                "1".to_string()
             } else {
                 "not available".to_string()
             };
