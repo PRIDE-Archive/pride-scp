@@ -3910,6 +3910,19 @@ fn structured_project_cv_term(
         }) {
             continue;
         }
+        let name = if object == "organisms" {
+            normalize_project_organism(name.to_string())
+        } else {
+            name.to_string()
+        };
+        let accession = if accession
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("newt:"))
+        {
+            format!("NCBITaxon:{}", &accession[5..])
+        } else {
+            accession.to_string()
+        };
         let term = format!("NT={name};AC={accession}");
         let refs = terms.entry(term).or_default();
         for reference in [&item.id, &accession_item.id] {
@@ -23947,13 +23960,13 @@ mod v18_generalization_tests {
                 "E0001",
                 "pride_project",
                 "project:organisms[0].name",
-                "Canis familiaris",
+                "Canis familiaris (dog)",
             ),
             item(
                 "E0002",
                 "pride_project",
                 "project:organisms[0].accession",
-                "NCBITaxon:9615",
+                "NEWT:9615",
             ),
             item(
                 "E0003",
