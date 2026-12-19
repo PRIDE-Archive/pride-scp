@@ -3878,10 +3878,9 @@ fn structured_text_field_value(
     let mut values = BTreeMap::<String, (String, Vec<String>)>::new();
     for item in evidence {
         for line in item.text.lines() {
-            let Some(rest) = line.trim().strip_prefix('-') else {
-                continue;
-            };
-            let Some((label, value)) = rest.trim().split_once(':') else {
+            let line = line.trim();
+            let rest = line.strip_prefix('-').map(str::trim).unwrap_or(line);
+            let Some((label, value)) = rest.split_once(':') else {
                 continue;
             };
             if label.trim().to_ascii_lowercase() != wanted {
@@ -3999,11 +3998,7 @@ fn normalize_project_organism(value: String) -> String {
             break;
         }
     }
-    if trimmed.eq_ignore_ascii_case("Rhizobium meliloti") {
-        "Sinorhizobium meliloti".into()
-    } else {
-        trimmed
-    }
+    trimmed
 }
 
 /// Kingdom-level or broader taxa (`Bacteria`, NCBITaxon:2) that submitters
@@ -10682,6 +10677,22 @@ fn run_name_tokens(file_name: &str) -> Vec<String> {
 
 /// Name of the archive that holds the run, from comment[file uri], when the
 /// URI does not point at the run itself.
+fn explicit_run_number_token(value: &str, kind: &str) -> Option<String> {
+    let pattern = match kind {
+        "technical" => r"(?i)(?:technical[_ -]?(?:replicate|rep|r)|(?:rep|r))\s*([1-9]\d{0,2})\b",
+        "fraction" => r"(?i)(?:fraction|frac|fr|f)\s*([1-9]\d{0,2})\b",
+        _ => return None,
+    };
+    let re = Regex::new(pattern).expect("static run number regex");
+    let mut numbers = re
+        .captures_iter(value)
+        .filter_map(|captures| captures.get(1).map(|m| m.as_str().to_string()))
+        .collect::<BTreeSet<_>>();
+    (numbers.len() == 1).then(|| numbers.pop_first().unwrap())
+}
+
+/// Name of the archive that holds the run, from comment[file uri], when the
+/// URI does not point at the run itself.
 fn row_archive_name(row: &[String], uri_idx: Option<usize>, file_idx: usize) -> Option<String> {
     let uri = row.get(uri_idx?)?.trim();
     let name = uri.rsplit('/').next()?.trim();
@@ -13962,15 +13973,30 @@ fn enrich_existing_sdrf_rows(
                 Some(proposal.technical_replicate.trim().to_string()),
             );
         }
-        // Source identifiers (including plate/well coordinates) and row occurrences
-        // are not biological-replicate evidence. Preserve imported unknowns here;
-        // concrete replicates require source values or structured row mappings.
-        set_missing(
-            row,
-            idx("comment[technical replicate]"),
-            Some(source_occurrence.to_string()),
-        );
-        set_missing(row, idx("comment[fraction identifier]"), Some("1".into()));
+        // Do not turn row order into technical-replicate or fraction evidence. Infer
+        // these fields only from explicit number-bearing tokens in the deposited
+        // source/data-file names. Otherwise leave them unresolved for later
+        // evidence-backed passes.
+        if let Some(j) = idx("comment[technical replicate]") {
+            if is_missing_cell_value(&row[j]) {
+                if let Some(number) = explicit_run_number_token(
+                    &format!("{} {}", source_name, data_file_name),
+                    "technical",
+                ) {
+                    row[j] = number;
+                }
+            }
+        }
+        if let Some(j) = idx("comment[fraction identifier]") {
+            if is_missing_cell_value(&row[j]) {
+                if let Some(number) = explicit_run_number_token(
+                    &format!("{} {}", source_name, data_file_name),
+                    "fraction",
+                ) {
+                    row[j] = number;
+                }
+            }
+        }
         set_missing(
             row,
             idx(SC_CARRIER_CHANNEL),
@@ -25931,6 +25957,39 @@ mod v18_generalization_tests {
         assert!(!scaffold.values.contains_key("label"));
         assert!(!scaffold.values.contains_key("fraction_identifier"));
         assert!(!scaffold.values.contains_key("technical_replicate"));
+    }
+
+    #[test]
+    fn source_backed_plain_metadata_lines_fill_core_fields() {
+        let evidence = vec![item(
+            "E1",
+            "manuscript_text",
+            "methods",
+            "Organism: Mus musculus (mouse)\nInstrument: Orbitrap Exploris 480\nGrowth condition: serum-free",
+        )];
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold.values.get("organism").map(String::as_str),
+            Some("Mus musculus")
+        );
+        assert_eq!(scaffold.values.get("instrument").map(String::as_str), None);
+        assert_eq!(
+            scaffold.values.get("growth_condition").map(String::as_str),
+            Some("serum-free")
+        );
+    }
+
+    #[test]
+    fn organism_normalization_does_not_rewrite_taxa_by_accession_specific_exception() {
+        assert_eq!(
+            normalize_project_organism("Rhizobium meliloti".into()),
+            "Rhizobium meliloti"
+        );
+        assert_eq!(
+            normalize_project_organism("Mus musculus (mouse)".into()),
+            "Mus musculus"
+        );
     }
 
     #[test]
