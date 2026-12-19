@@ -3869,6 +3869,63 @@ fn structured_project_value(
     Some((value, refs))
 }
 
+/// Return one source-linked PRIDE CV term when a structured project object
+/// contains exactly one unambiguous name/accession pair. Keeping the pair
+/// together is important: a plain display name can be an obsolete synonym,
+/// while the accession identifies the validator's accepted ontology term.
+fn structured_project_cv_term(
+    evidence: &[EvidenceItem],
+    object: &str,
+    accession_prefixes: &[&str],
+) -> Option<(String, Vec<String>)> {
+    let name_re = Regex::new(&format!(r"^project:{object}\[(\d+)\]\.name$"))
+        .expect("static structured project CV name regex");
+    let mut terms = BTreeMap::<String, Vec<String>>::new();
+    for item in evidence
+        .iter()
+        .filter(|item| item.source_kind == "pride_project")
+    {
+        let Some(index) = name_re
+            .captures(&item.source_label)
+            .and_then(|captures| captures.get(1))
+            .map(|capture| capture.as_str())
+        else {
+            continue;
+        };
+        let name = item.text.trim();
+        if name.is_empty() || is_missing_cell_value(name) {
+            continue;
+        }
+        let accession_label = format!("project:{object}[{index}].accession");
+        let Some(accession_item) = evidence.iter().find(|candidate| {
+            candidate.source_kind == "pride_project" && candidate.source_label == accession_label
+        }) else {
+            continue;
+        };
+        let accession = accession_item.text.trim();
+        if !accession_prefixes.iter().any(|prefix| {
+            accession
+                .to_ascii_lowercase()
+                .starts_with(&prefix.to_ascii_lowercase())
+        }) {
+            continue;
+        }
+        let term = format!("NT={name};AC={accession}");
+        let refs = terms.entry(term).or_default();
+        for reference in [&item.id, &accession_item.id] {
+            if !refs.contains(reference) {
+                refs.push(reference.clone());
+            }
+        }
+    }
+    if terms.len() != 1 {
+        return None;
+    }
+    let (term, mut refs) = terms.into_iter().next()?;
+    refs.sort();
+    Some((term, refs))
+}
+
 fn generic_organism_part_value(value: &str) -> bool {
     matches!(
         value.trim().to_ascii_lowercase().as_str(),
@@ -5708,10 +5765,17 @@ fn acquisition_text_is_dda(hay: &str) -> bool {
         || ((hay.contains("decision-tree-based") || hay.contains("decision tree based"))
             && hay.contains("cid")
             && hay.contains("etd"))
-        || (hay.contains("orbitrap") && (hay.contains("lc-ms/ms") || hay.contains("lc ms/ms")))
+        || (hay.contains("orbitrap")
+            && (hay.contains("lc-ms/ms")
+                || hay.contains("lc ms/ms")
+                || hay.contains("lc-msms")
+                || hay.contains("lc msms")
+                || hay.contains("lc/ms/ms")
+                || hay.contains("lc/msms")))
         || hay.contains("top-down proteomics")
         || hay.contains("shotgun proteomics")
         || hay.contains("ce-ms/ms")
+        || hay.contains("ce-msms")
 }
 
 fn acquisition_text_is_dia(hay: &str) -> bool {
@@ -5793,6 +5857,34 @@ fn structured_project_label(evidence: &[EvidenceItem]) -> Option<(String, Vec<St
     refs.sort();
     refs.dedup();
     Some((value, refs))
+}
+
+/// Infer a run-level label only from explicit project chemistry. This keeps
+/// free-text reagent descriptions out of the SDRF while preserving source
+/// provenance and refusing mixed chemistry that cannot be assigned safely.
+fn inferred_project_label(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    let isotope = refs_for_predicate(evidence, "label", |hay| {
+        (hay.contains("isotope label")
+            || hay.contains("isotope-label")
+            || hay.contains("isotope labelled")
+            || hay.contains("isotope-labeled")
+            || hay.contains("18o labeling")
+            || hay.contains("18o labelling")
+            || hay.contains("15n labeling")
+            || hay.contains("15n labelling"))
+            && !hay.contains("isotope-coded crosslink")
+            && !hay.contains("isotope labelled dss")
+            && !hay.contains("isotope-labeled dss")
+    });
+    let mut chemistry = Vec::new();
+    if !isotope.is_empty() {
+        chemistry.push(("NT=isotope labeling;AC=PRIDE:0000310", isotope));
+    }
+    if chemistry.len() != 1 {
+        return None;
+    }
+    let (term, refs) = chemistry.pop().unwrap();
+    Some((term.to_string(), refs))
 }
 
 fn structured_project_single_cell_multiplex_refs(evidence: &[EvidenceItem]) -> Vec<String> {
@@ -5917,6 +6009,79 @@ fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String,
     }
 }
 
+fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
+    let mut terms = BTreeSet::new();
+    let patterns = [
+        ("lys-c", "Lys-C"),
+        ("lys c", "Lys-C"),
+        ("lysyl endopeptidase", "Lys-C"),
+        ("trypsin", "trypsin"),
+        ("tryptic", "trypsin"),
+        ("chymotrypsin", "Chymotrypsin"),
+        ("chymotryptic", "Chymotrypsin"),
+        ("glu-c", "glutamyl endopeptidase"),
+        ("glu c", "glutamyl endopeptidase"),
+        ("v8 protease", "glutamyl endopeptidase"),
+        ("asp-n", "Asp-N"),
+        ("asp n", "Asp-N"),
+        ("arg-c", "Arg-C"),
+        ("arg c", "Arg-C"),
+        ("lys-n", "Lys-N"),
+        ("lys n", "Lys-N"),
+        ("pepsin", "pepsin"),
+        ("thermolysin", "Thermolysin"),
+    ];
+    for (needle, term) in patterns {
+        if hay.contains(needle) {
+            terms.insert(term);
+        }
+    }
+    terms
+}
+
+fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    let mut terms = BTreeSet::new();
+    let mut refs = Vec::new();
+    for item in evidence {
+        if !evidence_relevant_to_field("cleavage_agent_details", item) {
+            continue;
+        }
+        let hay = evidence_hay(item);
+        let found = source_cleavage_terms(&hay);
+        if found.is_empty() {
+            continue;
+        }
+        terms.extend(found);
+        refs.push(item.id.clone());
+    }
+    if terms.is_empty() {
+        return None;
+    }
+    // Keep only the source-supported enzyme set. Conflicting protocols are
+    // deliberately left unresolved instead of broadcasting one enzyme.
+    let ordered = [
+        "Lys-C",
+        "trypsin",
+        "Chymotrypsin",
+        "glutamyl endopeptidase",
+        "Asp-N",
+        "Arg-C",
+        "Lys-N",
+        "pepsin",
+        "Thermolysin",
+    ];
+    let values = ordered
+        .into_iter()
+        .filter(|term| terms.contains(term))
+        .collect::<Vec<_>>();
+    if values.is_empty() {
+        return None;
+    }
+    refs.sort();
+    refs.dedup();
+    Some((values.join(";"), refs))
+}
+
 /// DIA stated by the depositor's own PRIDE protocol wins over DDA hints that
 /// are not acquisition statements: the generic PRIDE experiment type
 /// "Shotgun proteomics" (which covers DIA too) and summary keyword lists of
@@ -5954,7 +6119,8 @@ fn infer_deterministic_metadata_scaffold(
 ) -> DeterministicMetadataScaffold {
     let mut out = DeterministicMetadataScaffold::default();
 
-    let organism = structured_text_field_value(evidence, "Organism")
+    let organism = structured_project_cv_term(evidence, "organisms", &["ncbitaxon:", "newt:"])
+        .or_else(|| structured_text_field_value(evidence, "Organism"))
         .or_else(|| {
             structured_project_value(
                 evidence,
@@ -6002,9 +6168,15 @@ fn infer_deterministic_metadata_scaffold(
             metadata_scaffold_insert(&mut out, field, value, refs);
         }
     }
-    if let Some((value, refs)) =
+    let instrument = structured_project_cv_term(evidence, "instruments", &["ms:"]).or_else(|| {
         structured_project_value(evidence, &["instrument.name", "instruments", "instrument"])
-    {
+            .and_then(|(value, refs)| {
+                project_declared_instrument(evidence, &value)
+                    .map(|term| (term, refs.clone()))
+                    .or(Some((value, refs)))
+            })
+    });
+    if let Some((value, refs)) = instrument {
         metadata_scaffold_insert(&mut out, "instrument", value, refs);
     }
 
@@ -6015,6 +6187,11 @@ fn infer_deterministic_metadata_scaffold(
         if let Some((value, refs)) = structured_single_cell_run_metadata(evidence, design) {
             metadata_scaffold_insert(&mut out, "fraction_identifier", value.clone(), refs.clone());
             metadata_scaffold_insert(&mut out, "technical_replicate", value, refs);
+        }
+    }
+    if !out.values.contains_key("label") {
+        if let Some((value, refs)) = inferred_project_label(evidence) {
+            metadata_scaffold_insert(&mut out, "label", value, refs);
         }
     }
 
@@ -6134,58 +6311,64 @@ fn infer_deterministic_metadata_scaffold(
         metadata_scaffold_insert(&mut out, "proteomics_data_acquisition_method", value, refs);
     }
 
-    let sequential_cleavage_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
-        hay.contains("lys-c") && hay.contains("trypsin")
-    });
-    if !sequential_cleavage_refs.is_empty() {
-        metadata_scaffold_insert(
-            &mut out,
-            "cleavage_agent_details",
-            "Lys-C;trypsin".into(),
-            sequential_cleavage_refs,
-        );
+    if let Some((value, refs)) = infer_source_cleavage(evidence) {
+        metadata_scaffold_insert(&mut out, "cleavage_agent_details", value, refs);
     } else {
-        let pepsin_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
-            hay.contains("pepsin")
-                && (hay.contains("hdx")
-                    || hay.contains("hydrogen-deuterium exchange")
-                    || hay.contains("hydrogen deuterium exchange")
-                    || hay.contains("exchange mass spectrometry")
-                    || hay.contains("exchange-ms"))
-        });
-        if !pepsin_refs.is_empty() {
+        let sequential_cleavage_refs =
+            refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
+                hay.contains("lys-c") && hay.contains("trypsin")
+            });
+        if !sequential_cleavage_refs.is_empty() {
             metadata_scaffold_insert(
                 &mut out,
                 "cleavage_agent_details",
-                "pepsin".into(),
-                pepsin_refs,
+                "Lys-C;trypsin".into(),
+                sequential_cleavage_refs,
             );
         } else {
-            let trypsin_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
-                hay.contains("trypsin")
-                    || hay.contains("tryptic")
-                    || hay.contains("sample_enzyme name=\"trypsin\"")
+            let pepsin_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
+                hay.contains("pepsin")
+                    && (hay.contains("hdx")
+                        || hay.contains("hydrogen-deuterium exchange")
+                        || hay.contains("hydrogen deuterium exchange")
+                        || hay.contains("exchange mass spectrometry")
+                        || hay.contains("exchange-ms"))
             });
-            if !trypsin_refs.is_empty() {
+            if !pepsin_refs.is_empty() {
                 metadata_scaffold_insert(
                     &mut out,
                     "cleavage_agent_details",
-                    "trypsin".into(),
-                    trypsin_refs,
+                    "pepsin".into(),
+                    pepsin_refs,
                 );
             } else {
-                let top_down_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
-                    hay.contains("top-down proteomics")
-                        || hay.contains("intact protein")
-                        || hay.contains("intact proteins")
+                let trypsin_refs = refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
+                    hay.contains("trypsin")
+                        || hay.contains("tryptic")
+                        || hay.contains("sample_enzyme name=\"trypsin\"")
                 });
-                if !top_down_refs.is_empty() {
+                if !trypsin_refs.is_empty() {
                     metadata_scaffold_insert(
                         &mut out,
                         "cleavage_agent_details",
-                        "not applicable".into(),
-                        top_down_refs,
+                        "trypsin".into(),
+                        trypsin_refs,
                     );
+                } else {
+                    let top_down_refs =
+                        refs_for_predicate(evidence, "cleavage_agent_details", |hay| {
+                            hay.contains("top-down proteomics")
+                                || hay.contains("intact protein")
+                                || hay.contains("intact proteins")
+                        });
+                    if !top_down_refs.is_empty() {
+                        metadata_scaffold_insert(
+                            &mut out,
+                            "cleavage_agent_details",
+                            "not applicable".into(),
+                            top_down_refs,
+                        );
+                    }
                 }
             }
         }
@@ -13381,6 +13564,24 @@ fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
     }
     if lower.contains("pepsin") {
         values.push("NT=PepsinA;AC=MS:1001311".into());
+    }
+    if lower.contains("chymotrypsin") || lower.contains("chymotryptic") {
+        values.push("NT=Chymotrypsin;AC=MS:1001306".into());
+    }
+    if lower.contains("glu-c") || lower.contains("glu c") || lower.contains("v8 protease") {
+        values.push("NT=glutamyl endopeptidase;AC=MS:1001917".into());
+    }
+    if lower.contains("asp-n") || lower.contains("asp n") {
+        values.push("NT=Asp-N;AC=MS:1001304".into());
+    }
+    if lower.contains("arg-c") || lower.contains("arg c") {
+        values.push("NT=Arg-C;AC=MS:1001303".into());
+    }
+    if lower.contains("lys-n") || lower.contains("lys n") {
+        values.push("NT=Lys-N;AC=MS:1003093".into());
+    }
+    if lower.contains("thermolysin") {
+        values.push("NT=Thermolysin;AC=MS:1001308".into());
     }
     if values.is_empty() && !v.is_empty() {
         values.push(v.to_string());
@@ -23700,6 +23901,46 @@ mod v18_generalization_tests {
             prideqc_runtime: None,
             template_context: Default::default(),
         }
+    }
+
+    #[test]
+    fn structured_project_cv_accessions_are_preserved_for_organism_and_instrument() {
+        let evidence = vec![
+            item(
+                "E0001",
+                "pride_project",
+                "project:organisms[0].name",
+                "Canis familiaris",
+            ),
+            item(
+                "E0002",
+                "pride_project",
+                "project:organisms[0].accession",
+                "NCBITaxon:9615",
+            ),
+            item(
+                "E0003",
+                "pride_project",
+                "project:instruments[0].name",
+                "Q Exactive",
+            ),
+            item(
+                "E0004",
+                "pride_project",
+                "project:instruments[0].accession",
+                "MS:1001911",
+            ),
+        ];
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold.values.get("organism").map(String::as_str),
+            Some("NT=Canis familiaris;AC=NCBITaxon:9615")
+        );
+        assert_eq!(
+            scaffold.values.get("instrument").map(String::as_str),
+            Some("NT=Q Exactive;AC=MS:1001911")
+        );
     }
 
     #[test]
