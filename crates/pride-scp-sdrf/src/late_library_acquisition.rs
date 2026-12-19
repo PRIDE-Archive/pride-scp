@@ -112,6 +112,9 @@ pub(crate) fn apply_file_named_acquisition_rows(
     let swath_file =
         Regex::new(r"(?i)(?:^|[_\-.])sw(?:[_\-.]|$)").expect("static SW filename token regex");
     let swath = normalized_text.contains("swath") && normalized_text.contains("srm");
+    let prm = Regex::new(r"(?i)\bprm\b|parallel[- ]reaction monitoring")
+        .expect("static PRM protocol regex")
+        .is_match(&normalized_text);
     let mut applied = 0usize;
     let mut sources = BTreeSet::new();
     for row in rows.iter_mut() {
@@ -133,6 +136,15 @@ pub(crate) fn apply_file_named_acquisition_rows(
             )
         } else if swath && swath_file.is_match(&name) {
             ("Data-independent acquisition", refs(&["swath", "srm"]))
+        } else if prm
+            && archive_name_tokens(&name).iter().any(|token| {
+                token == "prm" || (token.starts_with("prm") && token[3..].chars().all(|c| c == 'r'))
+            })
+        {
+            (
+                "NT=Parallel reaction monitoring;AC=PRIDE:0000629",
+                refs(&["prm", "parallel reaction", "parallel-reaction"]),
+            )
         } else {
             continue;
         };
@@ -256,6 +268,27 @@ mod tests {
         assert_eq!(rows[1][0], "Data-independent acquisition");
     }
 
+    #[test]
+    fn file_names_with_prm_tokens_use_matching_protocol_evidence() {
+        let headers = vec![
+            "comment[proteomics data acquisition method]".into(),
+            "comment[data file]".into(),
+        ];
+        let mut rows = vec![
+            vec!["not available".into(), "000_Full_PRM_C18.raw".into()],
+            vec!["not available".into(), "000_Full_PRMr_C18.raw".into()],
+            vec!["not available".into(), "000_Full_PRMrr_C18.raw".into()],
+        ];
+        let evidence = vec![item(
+            "P",
+            "Peptides were specifically monitored using LC-MS and parallel-reaction monitoring.",
+        )];
+        let issues = apply_file_named_acquisition_rows(&headers, &mut rows, &evidence);
+        assert_eq!(issues.len(), 1);
+        assert!(rows
+            .iter()
+            .all(|row| { row[0] == "NT=Parallel reaction monitoring;AC=PRIDE:0000629" }));
+    }
     #[test]
     fn file_names_without_protocol_are_left_unresolved() {
         let headers = vec![

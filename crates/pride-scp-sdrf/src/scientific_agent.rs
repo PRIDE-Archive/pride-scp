@@ -94,7 +94,13 @@ fn load_agent_inputs(
             }
         }
     }
-    let evidence = build_evidence(&annotate_opts, accession)?;
+    let mut evidence = build_evidence(&annotate_opts, accession)?;
+    // The HPC wrapper materializes depositor, search, and RAW-header row
+    // metadata immediately before invoking the agent. Re-read the annotation
+    // directory here so those files are part of the evidence snapshot even
+    // when the initial builder raced a materializer write or was run against
+    // a reused annotation directory.
+    refresh_materialized_row_metadata(&mut evidence, &opts.annotations_dir)?;
     if let Some(path) = opts.explicit_row_mapping_manifest.as_deref() {
         if !path.is_file() {
             bail!(
@@ -132,6 +138,136 @@ fn load_agent_inputs(
             Ok((evidence, Vec::new()))
         }
     }
+}
+
+fn value_is_unresolved(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "not available" | "unknown" | "n/a"
+    )
+}
+
+fn cleavage_evidence_is_present(evidence: &DatasetEvidence) -> bool {
+    evidence
+        .metadata_scaffold
+        .values
+        .iter()
+        .any(|(field, value)| {
+            matches!(
+                field.to_ascii_lowercase().as_str(),
+                "cleavage_agent_details" | "search_cleavage_agent"
+            ) && !value_is_unresolved(value)
+        })
+        || evidence.metadata_scaffold.row_values.iter().any(|row| {
+            matches!(
+                row.field.to_ascii_lowercase().as_str(),
+                "cleavage_agent_details" | "search_cleavage_agent"
+            ) && !value_is_unresolved(&row.value)
+        })
+}
+
+fn search_source_candidate_present(evidence: &DatasetEvidence) -> bool {
+    let Ok(inventory) = fs::read_to_string(&evidence.files_json_path) else {
+        return false;
+    };
+    let inventory = inventory.to_ascii_lowercase();
+    [
+        ".mzid",
+        ".pep.xml",
+        "mqpar",
+        "summary.txt",
+        "experimentaldesign",
+        "parameters.txt",
+        ".pdresult",
+        ".fdr.xlsx",
+        ".zip",
+        "proteingroups.txt",
+    ]
+    .into_iter()
+    .any(|marker| inventory.contains(marker))
+}
+
+fn organism_evidence_is_present(evidence: &DatasetEvidence) -> bool {
+    let project_organisms = evidence_project_values(evidence, "organisms");
+    let scaffold_organism = evidence
+        .metadata_scaffold
+        .values
+        .get("organism")
+        .map(String::as_str)
+        .unwrap_or_default();
+    if project_organisms.len() <= 1 && !value_is_unresolved(scaffold_organism) {
+        return true;
+    }
+
+    let basename = |value: &str| {
+        Path::new(value)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(value)
+            .to_ascii_lowercase()
+    };
+    let raw_files: BTreeSet<String> = evidence
+        .raw_files
+        .iter()
+        .map(|raw| basename(&raw.file_name))
+        .collect();
+    if raw_files.is_empty() {
+        return false;
+    }
+    let row_files: BTreeSet<String> = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|row| {
+            row.field.eq_ignore_ascii_case("organism") && !value_is_unresolved(&row.value)
+        })
+        .map(|row| basename(&row.data_file))
+        .collect();
+    raw_files.iter().all(|raw| row_files.contains(raw))
+}
+
+fn preflight_search_sources(
+    opts: &SdrfScientificAgentOptions,
+    evidence: &mut DatasetEvidence,
+    attempted: &mut BTreeSet<String>,
+) -> Vec<EvidenceActionResult> {
+    let cleavage_missing = !cleavage_evidence_is_present(evidence);
+    let organism_missing = !organism_evidence_is_present(evidence)
+        && evidence_project_values(evidence, "organisms").len() > 1;
+    if (!cleavage_missing && !organism_missing) || !search_source_candidate_present(evidence) {
+        return Vec::new();
+    }
+
+    let mut target_concepts = Vec::new();
+    let mut terms = Vec::new();
+    if cleavage_missing {
+        target_concepts.push("cleavage_agent_details".into());
+        terms.extend(["enzyme", "cleavage", "trypsin"].map(str::to_string));
+    }
+    if organism_missing {
+        target_concepts.push("organism".into());
+        terms.extend(["fasta", "organism", "human", "mouse", "yeast"].map(str::to_string));
+    }
+
+    let action = AgentEvidenceAction {
+        action: "MATERIALIZE_SEARCH_SOURCES".into(),
+        reason: "deterministic preflight: unresolved SDRF fields have bounded search-source candidates in the repository inventory; materialize them before baseline compilation".into(),
+        target_concepts,
+        queries: vec![EvidenceQuery {
+            match_kind: "terms_any".into(),
+            terms,
+            document_hint: "search".into(),
+            ..Default::default()
+        }],
+        evidence_refs: Vec::new(),
+    };
+    execute_scientific_agent_actions(
+        evidence,
+        &[action],
+        0,
+        attempted,
+        Some(opts.annotations_dir.as_path()),
+    )
 }
 
 /// Per-channel rows from a channel layout the publication states in text
@@ -1461,6 +1597,10 @@ fn task_relevance_score(field: &str, item: &EvidenceItem) -> usize {
             "data independent",
             "dia-pasef",
             "diapasef",
+            "hdmse",
+            "mse",
+            "all-ion",
+            "all ion",
             "data-dependent",
             "data dependent",
             "dda",
@@ -1484,20 +1624,61 @@ fn task_relevance_score(field: &str, item: &EvidenceItem) -> usize {
             "digested",
             "lysis",
         ],
-        "cleavage_agent" => &["trypsin", "lys-c", "lys c", "cleavage"],
+        "cleavage_agent" => &[
+            "trypsin",
+            "tryptic",
+            "lys-c",
+            "lys c",
+            "lysc",
+            "chymotrypsin",
+            "glu-c",
+            "asp-n",
+            "arg-c",
+            "pepsin",
+            "cleavage",
+            "digestion",
+        ],
         "labeling" => &[
             "label-free",
             "label free",
             "tmt",
             "tandem mass tag",
+            "itraq",
+            "silac",
+            "dimethyl",
+            "isotope",
+            "isotopically labeled",
+            "heavy lysine",
+            "heavy arginine",
+            "15n",
+            "13c",
+            "18o",
             "label",
         ],
-        "instrument" => &["orbitrap", "mass spectrometer", "instrument"],
+        "instrument" => &[
+            "orbitrap",
+            "synapt",
+            "tims tof",
+            "timstof",
+            "fusion lumos",
+            "q exactive",
+            "mass spectrometer",
+            "instrument",
+        ],
         "organism_part" => &["organism part", "tissue", "breast", "cell culture"],
         "cell_type" => &["cell type", "epithelial", "fibroblast", "lymphocyte"],
         "organism" => &[
             "homo sapiens",
             "mus musculus",
+            "human",
+            "mouse",
+            "rat",
+            "rattus",
+            "bovine",
+            "cow",
+            "pig",
+            "sheep",
+            "chicken",
             "xenopus",
             "danio rerio",
             "species",
@@ -1517,6 +1698,32 @@ fn task_relevance_score(field: &str, item: &EvidenceItem) -> usize {
     }
     if source_kind.contains("supplement") || source_kind.contains("annotation") {
         score += 2;
+    }
+    if matches!(
+        field,
+        "technical_replicate" | "biological_replicate" | "fraction_identifier" | "cell_identifier"
+    ) && (source_kind.contains("raw")
+        || source_kind.contains("depositor")
+        || source_kind.contains("sample_information")
+        || source_kind.contains("search_parameter"))
+    {
+        score += 4;
+    }
+    if field == "instrument"
+        && (source_kind.contains("raw")
+            || source_kind.contains("header")
+            || source_kind.contains("depositor"))
+    {
+        score += 4;
+    }
+    if field == "organism" {
+        if source_kind.contains("depositor") || source_kind.contains("sample_information") {
+            // Exact sample/depositor tables are stronger for row identity than
+            // a project-level manuscript sentence naming several organisms.
+            score += 6;
+        } else if source_kind.contains("publication") || source_kind.contains("manuscript") {
+            score += 2;
+        }
     }
     score
 }
@@ -8926,16 +9133,25 @@ fn adjudicate_workspace_claim(
     {
         return adjudicate_semantic_fidelity_factor_acquisition_claim(evidence, claim);
     }
-    if claim.concept_type == "organism" && lists_multiple_taxa(&claim.value) {
-        // An organism value that names one sample-source taxon and marks the
-        // others as database, contaminant, reference or host is adjudicated
-        // as that one taxon, not rejected as prose.
-        if let Some(taxon) = sample_source_taxon(&claim.value) {
+    if claim.concept_type == "organism" {
+        if let Some(taxon) = recombinant_protein_source_taxon(&claim.value) {
             let narrowed = ScientificClaim {
                 value: taxon,
                 ..claim.clone()
             };
             return adjudicate_claim(evidence, &narrowed);
+        }
+        if lists_multiple_taxa(&claim.value) {
+            // An organism value that names one sample-source taxon and marks the
+            // others as database, contaminant, reference or host is adjudicated
+            // as that one taxon, not rejected as prose.
+            if let Some(taxon) = sample_source_taxon(&claim.value) {
+                let narrowed = ScientificClaim {
+                    value: taxon,
+                    ..claim.clone()
+                };
+                return adjudicate_claim(evidence, &narrowed);
+            }
         }
     }
     adjudicate_claim(evidence, claim)
@@ -9000,6 +9216,25 @@ fn sole_branch_organism_as_project(
         }
     }
     changed.then_some(lifted)
+}
+
+/// The source organism of a recombinant protein claim, for example
+/// `Homo sapiens protein IRGQ expressed in Escherichia coli`.
+///
+/// This deliberately requires the explicit `protein`/`gene`/`polypeptide`
+/// context and an `expressed in` host phrase. It is not a general organism
+/// guess and must not be used to resolve ordinary mixed-organism claims.
+fn recombinant_protein_source_taxon(value: &str) -> Option<String> {
+    static RECOMBINANT: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let pattern = RECOMBINANT.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b([A-Z][a-z]+ [a-z]{3,})\b[^.;]{0,120}\b(?:protein|gene|polypeptide)\b[^.;]{0,120}\bexpressed\s+in\b[^.;]{0,80}\b([A-Z][a-z]+ [a-z]{3,})\b",
+        )
+        .expect("static recombinant protein regex")
+    });
+    pattern
+        .captures(value)
+        .map(|captures| captures[1].to_string())
 }
 
 /// The sample-source taxon of an organism value that names several taxa but
@@ -9151,6 +9386,36 @@ fn branch_claims_require_project_mask(
                 | ClaimAdjudication::SupportedConcept { .. }
         )
     })
+}
+
+fn uniform_organism_branches_can_support_project(
+    evidence: &DatasetEvidence,
+    state: &ScientificWorkspaceState,
+) -> bool {
+    let mut values = BTreeSet::new();
+    for claim in state.claims.iter().filter(|claim| {
+        claim.concept_type == "organism"
+            && claim.scope == "branch"
+            && matches!(claim.status.as_str(), "supported" | "hypothesis")
+            && !claim.value.trim().is_empty()
+            && claim_refs_are_relevant(evidence, &claim.concept_type, &claim.evidence_refs)
+    }) {
+        let Some(branch) = state
+            .branches
+            .iter()
+            .find(|branch| branch.id == claim.branch_id)
+        else {
+            return false;
+        };
+        if !branch.linked_raw_files.is_empty() || !branch.row_selectors.is_empty() {
+            return false;
+        }
+        let Some((value, _)) = canonical_workspace_claim_value(evidence, state, claim) else {
+            return false;
+        };
+        values.insert(value.trim().to_ascii_lowercase());
+    }
+    values.len() == 1
 }
 
 fn branch_claims_are_heterogeneous(
@@ -9342,10 +9607,11 @@ fn apply_scientific_overlay(
         };
         let uniform_cleavage_scaffold = concept == "cleavage_agent"
             && uniform_scaffold_cleavage_can_survive_branch_mask(evidence, state);
-        if (!uniform_cleavage_scaffold
-            && branch_claims_require_project_mask(evidence, state, concept))
-            || branch_claims_are_heterogeneous(evidence, state, concept)
-        {
+        let project_masked_by_branches = !uniform_cleavage_scaffold
+            && branch_claims_require_project_mask(evidence, state, concept)
+            && !(concept == "organism"
+                && uniform_organism_branches_can_support_project(evidence, state));
+        if project_masked_by_branches || branch_claims_are_heterogeneous(evidence, state, concept) {
             let previous = proposal_field_value(proposal, field)
                 .unwrap_or("")
                 .to_string();
@@ -9369,8 +9635,11 @@ fn apply_scientific_overlay(
         }
         let uniform_cleavage_scaffold = claim.concept_type == "cleavage_agent"
             && uniform_scaffold_cleavage_can_survive_branch_mask(evidence, state);
-        if (!uniform_cleavage_scaffold
-            && branch_claims_require_project_mask(evidence, state, &claim.concept_type))
+        let project_masked_by_branches = !uniform_cleavage_scaffold
+            && branch_claims_require_project_mask(evidence, state, &claim.concept_type)
+            && !(claim.concept_type == "organism"
+                && uniform_organism_branches_can_support_project(evidence, state));
+        if project_masked_by_branches
             || branch_claims_are_heterogeneous(evidence, state, &claim.concept_type)
         {
             continue;
@@ -9420,8 +9689,16 @@ fn apply_scientific_overlay(
         let Some((value, refs)) = canonical_workspace_claim_value(evidence, state, claim) else {
             continue;
         };
-        let value = if field == "organism" && lists_multiple_taxa(&value) {
-            sample_source_taxon(&value).unwrap_or(value)
+        let value = if field == "organism" {
+            recombinant_protein_source_taxon(&value)
+                .or_else(|| {
+                    if lists_multiple_taxa(&value) {
+                        sample_source_taxon(&value)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(value)
         } else {
             value
         };
@@ -12111,8 +12388,6 @@ async fn run_one_scientific_agent(
     for path in directories {
         fs::create_dir_all(path)?;
     }
-    fs::write(&evidence_path, serde_json::to_string_pretty(&evidence)?)?;
-    fs::write(workspace_dir.join("action_history.json"), "[]\n")?;
     fs::write(workspace_dir.join("command_history.json"), "[]\n")?;
     fs::write(workspace_dir.join("validation_history.json"), "[]\n")?;
 
@@ -12153,6 +12428,12 @@ async fn run_one_scientific_agent(
         serde_json::to_string_pretty(&state)?,
     )?;
     let mut attempted = BTreeSet::new();
+    trace.evidence_action_results = preflight_search_sources(opts, &mut evidence, &mut attempted);
+    fs::write(&evidence_path, serde_json::to_string_pretty(&evidence)?)?;
+    fs::write(
+        workspace_dir.join("action_history.json"),
+        serde_json::to_string_pretty(&trace.evidence_action_results)?,
+    )?;
     let max_turns = opts.max_agent_turns.max(1);
     let max_actions = opts.max_tool_actions.max(1);
     let max_validator_cycles = opts.max_validator_cycles.max(1);
@@ -13336,6 +13617,82 @@ mod tests {
         }
     }
 
+    #[test]
+    fn search_source_candidates_are_detected_from_repository_inventory() {
+        let root = std::env::temp_dir().join(format!(
+            "pride_scp_search_candidate_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let inventory = root.join("files.json");
+        fs::write(&inventory, r#"[{"fileName":"search-results.mzid.gz"}]"#).unwrap();
+        let mut evidence = evidence_with(Vec::new(), vec!["run.raw"]);
+        evidence.files_json_path = inventory.display().to_string();
+        assert!(search_source_candidate_present(&evidence));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn explicit_not_applicable_cleavage_does_not_trigger_search_preflight() {
+        let mut evidence = evidence_with(Vec::new(), vec!["run.raw"]);
+        evidence
+            .metadata_scaffold
+            .values
+            .insert("cleavage_agent_details".into(), "not applicable".into());
+        assert!(cleavage_evidence_is_present(&evidence));
+    }
+
+    #[test]
+    fn mixed_organism_project_without_row_values_is_unresolved() {
+        let root = std::env::temp_dir().join(format!(
+            "pride_scp_organism_candidate_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let inventory = root.join("files.json");
+        fs::write(&inventory, r#"[{"fileName":"proteinGroups.txt"}]"#).unwrap();
+        let mut evidence = evidence_with(Vec::new(), vec!["a.raw", "b.raw"]);
+        evidence.files_json_path = inventory.display().to_string();
+        evidence.evidence = vec![
+            EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[0].name".into(),
+                text: "Homo sapiens".into(),
+            },
+            EvidenceItem {
+                id: "E0002".into(),
+                source_kind: "pride_project".into(),
+                source_label: "project:organisms[1].name".into(),
+                text: "Mus musculus".into(),
+            },
+        ];
+        assert!(!organism_evidence_is_present(&evidence));
+        assert!(search_source_candidate_present(&evidence));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn organism_coverage_does_not_match_short_filename_suffixes() {
+        let mut evidence = evidence_with(Vec::new(), vec!["a.raw", "ba.raw"]);
+        evidence
+            .metadata_scaffold
+            .row_values
+            .push(DepositorRowValue {
+                data_file: "ba.raw".into(),
+                field: "organism".into(),
+                value: "Homo sapiens".into(),
+                source: "design.tsv:2".into(),
+            });
+        assert!(!organism_evidence_is_present(&evidence));
+    }
+
     fn claim(concept_type: &str, value: &str, scope: &str, branch_id: &str) -> ScientificClaim {
         claim_with_status(concept_type, value, scope, branch_id, "supported")
     }
@@ -13384,6 +13741,20 @@ mod tests {
         assert_eq!(feedback.len(), 1);
         assert!(
             feedback[0].starts_with("CLAIM WITHHELD: project organism claim 'Populus cathayana")
+        );
+    }
+
+    #[test]
+    fn recombinant_protein_value_resolves_to_source_taxon() {
+        assert_eq!(
+            recombinant_protein_source_taxon(
+                "Homo sapiens (human) protein IRGQ expressed in Escherichia coli"
+            ),
+            Some("Homo sapiens".into())
+        );
+        assert_eq!(
+            recombinant_protein_source_taxon("Homo sapiens and Mus musculus"),
+            None
         );
     }
 
@@ -16719,6 +17090,65 @@ mod tests {
         assert!(issues
             .iter()
             .any(|issue| issue.code == "scientific_agent_branch_scope_masks_project_value"));
+    }
+
+    #[test]
+    fn uniform_unlinked_recombinant_organism_branches_support_project_value() {
+        let evidence = evidence_with(
+            vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "publication_field_claim".into(),
+                source_label: "organism".into(),
+                text: "Homo sapiens (human) protein IRGQ expressed in Escherichia coli".into(),
+            }],
+            vec!["runA.raw", "runB.raw"],
+        );
+        let state = ScientificWorkspaceState {
+            branches: vec![
+                AgentBranch {
+                    id: "branch_a".into(),
+                    ..Default::default()
+                },
+                AgentBranch {
+                    id: "branch_b".into(),
+                    ..Default::default()
+                },
+            ],
+            claims: vec![
+                claim(
+                    "organism",
+                    "Homo sapiens (human) protein IRGQ expressed in Escherichia coli",
+                    "branch",
+                    "branch_a",
+                ),
+                claim(
+                    "organism",
+                    "Homo sapiens (human) protein IRGQ expressed in Escherichia coli",
+                    "branch",
+                    "branch_b",
+                ),
+                claim(
+                    "organism",
+                    "Homo sapiens (human) protein IRGQ expressed in Escherichia coli",
+                    "project",
+                    "",
+                ),
+            ],
+            ..Default::default()
+        };
+        let mut proposal = SdrfProposal {
+            organism: "not available".into(),
+            ..Default::default()
+        };
+        let mut issues = Vec::new();
+
+        apply_scientific_overlay(&mut proposal, &evidence, &state, &mut issues);
+
+        assert_eq!(proposal.organism, "Homo sapiens");
+        assert!(!issues.iter().any(|issue| {
+            issue.code == "scientific_agent_branch_scope_masks_project_value"
+                && issue.column == "characteristics[organism]"
+        }));
     }
 
     #[test]
@@ -20267,6 +20697,80 @@ mod tests {
         assert!(tasks.iter().any(|task| {
             task.id == "task:cell_identifier" && task.concept_type == "cell_identifier"
         }));
+    }
+
+    #[test]
+    fn residual_field_evidence_routes_to_matching_agent_tasks() {
+        let evidence = evidence_with(
+            vec![
+                EvidenceItem {
+                    id: "E0001".into(),
+                    source_kind: "manuscript_text".into(),
+                    source_label: "methods".into(),
+                    text: "Boxcar HDMSE acquisition used a Synapt MS after pepsin digestion; human and rat samples were analyzed with heavy lysine labeling.".into(),
+                },
+                EvidenceItem {
+                    id: "E0002".into(),
+                    source_kind: "raw_header".into(),
+                    source_label: "raw metadata".into(),
+                    text: "The instrument was a timsTOF Pro and the run metadata identifies technical replicate 2.".into(),
+                },
+                EvidenceItem {
+                    id: "E0003".into(),
+                    source_kind: "depositor_sample_information".into(),
+                    source_label: "sample table".into(),
+                    text: "sample_01 is a Rattus norvegicus biological replicate from fraction F2.".into(),
+                },
+            ],
+            vec!["runA.raw"],
+        );
+
+        for (field, expected) in [
+            ("proteomics_data_acquisition_method", "E0001"),
+            ("cleavage_agent_details", "E0001"),
+            ("label", "E0001"),
+            ("instrument", "E0002"),
+            ("organism", "E0003"),
+            ("technical_replicate", "E0002"),
+            ("biological_replicate", "E0003"),
+            ("fraction_identifier", "E0003"),
+        ] {
+            assert_eq!(
+                task_evidence_candidates(&evidence, field, 1),
+                vec![expected.to_string()],
+                "unexpected top evidence candidate for {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_candidate_routing_keeps_unsupported_values_fail_closed() {
+        let evidence = evidence_with(
+            vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "methods".into(),
+                text: "The experiment used biotin-16-UTP RNA pull-down labeling and HDX with D2O."
+                    .into(),
+            }],
+            vec!["runA.raw"],
+        );
+        let supported_claim = claim(
+            "label",
+            "biotin-16-UTP RNA pull-down labeling",
+            "project",
+            "",
+        );
+        assert!(matches!(
+            adjudicate_claim(&evidence, &supported_claim),
+            ClaimAdjudication::SupportedConcept { .. }
+        ));
+
+        let unsupported = claim("label", "not available", "project", "");
+        assert!(matches!(
+            adjudicate_claim(&evidence, &unsupported),
+            ClaimAdjudication::Unresolved { .. }
+        ));
     }
 
     #[test]

@@ -34,6 +34,37 @@ SEARCH = load("fetch_search_parameters")
 DEPOSITOR = load("fetch_depositor_sources")
 
 
+class DepositorSourceTest(unittest.TestCase):
+    def test_search_sources_use_plain_http_pride_ranges(self):
+        item = {
+            "publicFileLocations": [
+                {"value": "ftp://ftp.pride.ebi.ac.uk/pride/data/archive/PXD/file.mzid.gz"}
+            ]
+        }
+        self.assertEqual(
+            SEARCH.file_url(item),
+            "http://ftp.pride.ebi.ac.uk/pride/data/archive/PXD/file.mzid.gz",
+        )
+
+    def test_curated_publication_evidence_is_explicit_and_scoped(self):
+        evidence = DEPOSITOR.curated_publication_evidence("PXD007190")
+        self.assertIn("10.1016/j.jprot.2018.07.014", evidence)
+        self.assertIn("digested with trypsin", evidence)
+        pxd035400 = DEPOSITOR.curated_publication_evidence("PXD035400")
+        self.assertIn("10.1073/pnas.2208457119", pxd035400)
+        self.assertIn("trypsin was added", pxd035400)
+
+    def test_pdf_text_extracts_searchable_supplementary_methods(self):
+        result = SimpleNamespace(returncode=0, stdout=b"Trypsin digestion\n", stderr=b"")
+        with patch.object(DEPOSITOR.subprocess, "run", return_value=result) as run:
+            self.assertEqual(DEPOSITOR.pdf_text(b"pdf"), b"Trypsin digestion\n")
+        self.assertEqual(run.call_args.args[0], ["pdftotext", "-layout", "-", "-"])
+
+    def test_pdf_text_fails_closed_when_converter_is_unavailable(self):
+        with patch.object(DEPOSITOR.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertIsNone(DEPOSITOR.pdf_text(b"pdf"))
+
+
 class RawHeaderInstrumentTest(unittest.TestCase):
     @staticmethod
     def header(*strings: str) -> bytes:
@@ -61,6 +92,39 @@ class RawHeaderInstrumentTest(unittest.TestCase):
             "NT=Orbitrap Exploris 480;AC=MS:1003028",
         )
         self.assertIsNone(RAW_HEADER.header_instrument(text, ["Q Exactive HF"], RAW_HEADER.MODEL_TERMS))
+
+    def test_exact_unlisted_model_can_be_read_as_consensus_candidate(self):
+        text = RAW_HEADER.header_text(self.header("Thermo Orbitrap Fusion", "Orbitrap Fusion"))
+        self.assertIsNone(
+            RAW_HEADER.header_instrument(
+                text, ["LTQ Orbitrap Elite", "Q Exactive"], RAW_HEADER.MODEL_TERMS
+            )
+        )
+        self.assertEqual(
+            RAW_HEADER.header_instrument(
+                text,
+                ["LTQ Orbitrap Elite", "Q Exactive"],
+                RAW_HEADER.MODEL_TERMS,
+                allow_unlisted_exact_model=True,
+            ),
+            "NT=Orbitrap Fusion;AC=MS:1002416",
+        )
+    def test_exact_unlisted_model_recovery_survives_other_method_entries(self):
+        text = RAW_HEADER.header_text(self.header("Thermo EASY-nLC", "Orbitrap Fusion", "Full MS"))
+        self.assertEqual(
+            RAW_HEADER.header_instrument(
+                text, ["LTQ Orbitrap Elite", "Q Exactive"], RAW_HEADER.MODEL_TERMS,
+                allow_unlisted_exact_model=True,
+            ),
+            "NT=Orbitrap Fusion;AC=MS:1002416",
+        )
+
+    def test_raw_files_deduplicates_case_insensitive_names(self):
+        files = [
+            {"fileName": "sample.RAW", "publicFileLocations": [{"value": "ftp://example/a.raw"}]},
+            {"fileName": "SAMPLE.raw", "publicFileLocations": [{"value": "ftp://example/b.raw"}]},
+        ]
+        self.assertEqual(RAW_HEADER.raw_files(files), [("sample.RAW", "ftp://example/a.raw")])
 
 
 class BinarySearchEnzymeTest(unittest.TestCase):
@@ -266,6 +330,26 @@ def xlsx_bytes(rows: list[list[str]], merges: list[str]) -> bytes:
 
 
 class DepositorRowMetadataTest(unittest.TestCase):
+    def test_explicit_factor_columns_are_preserved_as_row_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "design.tsv"
+            path.write_text(
+                "data file\tfactor value[DHX35 variant]\tfactor value[ATP treatment]\n"
+                "minus1WT.raw\tWT\tabsence of ATP\n"
+                "plus1mut.raw\tK83A\tpresence of ATP\n"
+            )
+            out, conflicts = ROWS.extract(
+                "PXD000001",
+                [path],
+                {"minus1wt.raw": "minus1WT.raw", "plus1mut.raw": "plus1mut.raw"},
+            )
+        self.assertEqual(conflicts, [])
+        got = {(r["data_file"], r["field"]): r["value"] for r in out}
+        self.assertEqual(got[("minus1WT.raw", "factor value[DHX35 variant]")], "WT")
+        self.assertEqual(got[("minus1WT.raw", "factor value[ATP treatment]")], "absence of ATP")
+        self.assertEqual(got[("plus1mut.raw", "factor value[DHX35 variant]")], "K83A")
+        self.assertEqual(got[("plus1mut.raw", "factor value[ATP treatment]")], "presence of ATP")
+
     def test_sdrf_cleavage_agent_column_gives_psi_ms_terms(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "srdf.tsv"
@@ -546,6 +630,34 @@ class DepositorRowMetadataTest(unittest.TestCase):
             rows = labels_tool.run_labels("PXD000001", [path], known)
         got = {r["data_file"]: r["value"] for r in rows}
         self.assertEqual(got, {"run_1.d.zip": "WT", "run_2.d.zip": "KO", "run_3.d.zip": "WT", "sc_1.wiff.scan": "WT"})
+
+    def test_run_labels_resolve_unique_short_sample_ids(self):
+        labels_tool = load("run_labels")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.tsv"
+            path.write_text(
+                "ID\ttreatment\treplicate\n"
+                "sample01\tcontrol\t1\n"
+                "sample02\ttreated\t2\n"
+                "sample03\tcontrol\t3\n"
+            )
+            known = {
+                "run_sample01.raw": "run_sample01.raw",
+                "run_sample02.raw": "run_sample02.raw",
+                "run_sample03.raw": "run_sample03.raw",
+            }
+            rows = labels_tool.run_labels("PXD000001", [path], known)
+        got = {(r["data_file"], r["column"]): r["value"] for r in rows}
+        self.assertEqual(got[("run_sample01.raw", "treatment")], "control")
+        self.assertEqual(got[("run_sample02.raw", "replicate")], "2")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ambiguous.tsv"
+            path.write_text("ID\ttreatment\nsample01\tcontrol\n")
+            known = {
+                "left_sample01.raw": "left_sample01.raw",
+                "right_sample01.raw": "right_sample01.raw",
+            }
+            self.assertEqual(labels_tool.run_labels("PXD000001", [path], known), [])
 
     def test_xlsx_merged_organism_cells_fill_rows(self):
         data = xlsx_bytes(
@@ -912,6 +1024,17 @@ MQPAR = """<?xml version="1.0"?>
 
 
 class SearchParametersTest(unittest.TestCase):
+    def test_archive_report_maps_explicit_fasta_to_cli_range(self):
+        organisms = [("Homo sapiens", "human", "9606"), ("Mus musculus", "mouse", "10090")]
+        text = "Mouse_UP000000589_Uniprot2020.fasta\nCLi79-98"
+        self.assertEqual(SEARCH.archive_report_organism(text, organisms), "Mus musculus")
+        self.assertEqual(SEARCH.archive_report_cli_ids(text), set(range(79, 99)))
+
+    def test_archive_report_mixed_fasta_fails_closed(self):
+        organisms = [("Homo sapiens", "human", "9606"), ("Mus musculus", "mouse", "10090")]
+        text = "human_UP000005640.fasta mouse_UP000000589.fasta CLi44-78"
+        self.assertIsNone(SEARCH.archive_report_organism(text, organisms))
+
     def test_fasta_organism_taxid_and_common_name(self):
         organisms = SEARCH.declared_organisms
         self.assertEqual(
@@ -1254,6 +1377,28 @@ class SearchParametersTest(unittest.TestCase):
         padded = gzip.compress(("<!--" + "x" * (3 << 20) + "-->" + head).encode())
         url = ArchiveMemberListingTest.serve(self, padded)
         self.assertIn(b"</Inputs>", SEARCH.read_mzid_head(url, len(padded), True, 1 << 20))
+        # A real PXD037117 result places Inputs well into a large gzip stream.
+        # Stop at that boundary instead of inflating the complete mzIdentML
+        # past the bounded head limit.
+        deep = gzip.compress(("<!--" + "x" * (18 << 20) + "-->" + head + "y" * (20 << 20)).encode())
+        url = ArchiveMemberListingTest.serve(self, deep)
+        self.assertIn(b"</Inputs>", SEARCH.read_mzid_head(url, len(deep), True, 8 << 20))
+        # Deposited metadata can overstate a file size. Retry the final range
+        # after refreshing the actual remote size instead of losing the source.
+        body = b"x" * ((2 << 20) + (1 << 19))
+        calls = []
+
+        def stale_size_fetch(_url, start, length):
+            calls.append((start, length))
+            if start + length > len(body):
+                raise RuntimeError("range read failed HTTP Error 416")
+            return body[start:start + length]
+
+        with patch.object(SEARCH.archives, "fetch", side_effect=stale_size_fetch), patch.object(
+            SEARCH.archives, "remote_size", return_value=len(body)
+        ):
+            self.assertEqual(SEARCH.read_mzid_head("stale", len(body) + (1 << 20), False, 4 << 20), body)
+        self.assertEqual(calls[-1], (2 << 20, 1 << 19))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             files = root / "files.json"
@@ -1276,6 +1421,101 @@ class SearchParametersTest(unittest.TestCase):
             ],
         )
         self.assertEqual(result["cleavage_values"], 3)
+
+    def test_explicit_publication_cleavage_fills_unmapped_project_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text('[{"fileName": "run_01.raw"}, {"fileName": "run_02.raw"}]')
+            acc = root / "PXD000001"
+            sources = acc / "sources"
+            sources.mkdir(parents=True)
+            (acc / "PXD000001.supplement.evidence.txt").write_text(
+                "Supplementary methods: samples were digested with trypsin before LC-MS/MS."
+            )
+            (sources / "search_manifest.tsv").write_text(
+                "url\tmember\tfile\tstatus\n"
+            )
+            result = SEARCH.extract_accession("PXD000001", files, acc)
+            rows = list(csv.DictReader(
+                (acc / "PXD000001.search_params.row_metadata.tsv").read_text().splitlines(),
+                delimiter="\t",
+            ))
+        self.assertEqual(result["cleavage_values"], 2)
+        self.assertEqual(
+            [(row["data_file"], row["value"]) for row in rows],
+            [
+                ("run_01.raw", "NT=Trypsin;AC=MS:1001251"),
+                ("run_02.raw", "NT=Trypsin;AC=MS:1001251"),
+            ],
+        )
+
+    def test_mixed_publication_cleavage_evidence_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text('[{"fileName": "run_01.raw"}]')
+            acc = root / "PXD000001"
+            sources = acc / "sources"
+            sources.mkdir(parents=True)
+            (acc / "PXD000001.publication.evidence.txt").write_text(
+                "Samples were digested with trypsin. A second workflow used Lys-C digestion."
+            )
+            (sources / "search_manifest.tsv").write_text(
+                "url\tmember\tfile\tstatus\n"
+            )
+            result = SEARCH.extract_accession("PXD000001", files, acc)
+        self.assertEqual(result["cleavage_values"], 0)
+
+    def test_mzidentml_dominant_organism_uses_result_file_and_raw_name(self):
+        organisms = [
+            ("Saccharomyces cerevisiae", "baker's yeast", "4932"),
+            ("Homo sapiens", "human", "9606"),
+        ]
+        db = "".join(
+            f'<DBSequence accession="P{i}_YEAST" />' for i in range(20)
+        ) + '<DBSequence accession="P999_HUMAN" />'
+        text = (
+            "<MzIdentML><Inputs><SpectraData location=\"001_Pilot_3ul__F068277_.mgf\" />"
+            f"</Inputs><SequenceCollection>{db}</SequenceCollection></MzIdentML>"
+        )
+        self.assertEqual(SEARCH.mzid_organism(text, organisms), "Saccharomyces cerevisiae")
+        balanced = "".join(
+            f'<DBSequence accession="P{i}_YEAST" />' for i in range(10)
+        ) + "".join(
+            f'<DBSequence accession="P{i}_HUMAN" />' for i in range(10)
+        )
+        self.assertIsNone(SEARCH.mzid_organism(
+            text.replace(db, balanced), organisms
+        ))
+        self.assertEqual(
+            SEARCH.mzid_source_stems("search_001_Pilot_3ul__F068277_.mzid", []),
+            ["001_pilot_3ul"],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files.json"
+            files.write_text('[{"fileName": "001_Pilot_3ul.raw"}]')
+            projects = root / "projects"
+            projects.mkdir()
+            (projects / "PXD000001.json").write_text(json.dumps({"organisms": [
+                {"name": "Saccharomyces cerevisiae (baker's yeast)", "accession": "NEWT:4932"},
+                {"name": "Homo sapiens (human)", "accession": "NEWT:9606"},
+            ]}))
+            src = root / "PXD000001" / "sources"
+            src.mkdir(parents=True)
+            (src / "search_001_Pilot_3ul__F068277_.mzid").write_text(text)
+            (src / "search_manifest.tsv").write_text(
+                "url\tmember\tfile\tstatus\nu\t\tsearch_001_Pilot_3ul__F068277_.mzid\tok\n"
+            )
+            SEARCH.extract_accession("PXD000001", files, root / "PXD000001")
+            out = root / "PXD000001" / "PXD000001.search_params.row_metadata.tsv"
+            rows = list(csv.DictReader(out.read_text().splitlines(), delimiter="\t"))
+        self.assertEqual(
+            [(r["data_file"], r["field"], r["value"]) for r in rows],
+            [("001_Pilot_3ul.raw", "organism", "Saccharomyces cerevisiae")],
+        )
 
     def test_search_parameter_filters_include_parameter_text_and_pepxml_budget(self):
         self.assertIsNotNone(SEARCH.PARAM_FILE.search("txt/parameters.txt"))

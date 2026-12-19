@@ -66,8 +66,8 @@ FILE_HEADER = re.compile(
     r"(?i)^\s*(file ?name|raw ?file(?: ?name)?|data ?file|file|r\.file ?name|sample_id)\s*$"
 )
 FIELD_HEADERS = {
-    "organism": re.compile(r"(?i)^\s*(organism|species)\s*$"),
-    "label_channels": re.compile(r"(?i)^\s*label\s*$"),
+    "organism": re.compile(r"(?i)^\s*(?:organism|organism[ _-]?name|species)\s*$"),
+    "label_channels": re.compile(r"(?i)^\s*(?:label|label[ _-]?channels?)\s*$"),
     "proteomics_data_acquisition_method": re.compile(r"(?i)^\s*(scan mode|acquisition( mode| method)?)\s*$"),
     "instrument": re.compile(r"(?i)^\s*instrument\s*$"),
     "target_sample": re.compile(r"(?i)^\s*target\s*$"),
@@ -144,6 +144,7 @@ def cleavage_term(value: str) -> str | None:
 # SDRF-style headers (`characteristics[organism]`, `comment[data file]`) name
 # the field inside the brackets.
 SDRF_HEADER = re.compile(r"(?i)^\s*(?:characteristics|comment|factor ?value)\s*\[(.*)\]\s*$")
+FACTOR_HEADER = re.compile(r"(?i)^\s*factor\s*value\s*\[(.+)\]\s*$")
 CELLOSAURUS = re.compile(r"^CVCL_[A-Z0-9]{4}$")
 DIANN_TRYPSIN_CUT = re.compile(r"--cut\s+['\"]?K\*,R\*(?:,!\*P)?['\"]?(?:\s|$)")
 TRYPSIN = "NT=Trypsin;AC=MS:1001251"
@@ -597,10 +598,26 @@ def stem_index(known: dict[str, str]) -> dict[str, str]:
         unique = set(names)
         if len(unique) == 1:
             index[key] = next(iter(unique))
+    # Depositor sample sheets sometimes identify a run by a short, explicit
+    # sample token such as ``sample01`` while the repository inventory
+    # contains a prefixed acquisition name. Accept only a whole stem token
+    # containing both letters and digits, and only when it identifies one
+    # acquisition. This remains fail-closed for generic or repeated IDs.
+    short: dict[str, list[str]] = {}
+    for stem, names in counts.items():
+        for token in re.findall(r"[a-z0-9]+", stem):
+            if len(token) < 4 or not re.search(r"[a-z]", token) or not re.search(r"\d", token):
+                continue
+            short.setdefault(token, []).extend(names)
+    for token, names in short.items():
+        unique = set(names)
+        if len(unique) == 1:
+            index[SHORT_PREFIX + token] = next(iter(unique))
     return index
 
 
 LOOSE_PREFIX = "\x00"
+SHORT_PREFIX = "\x01"
 
 
 def loose_key(stem: str) -> str:
@@ -610,7 +627,12 @@ def loose_key(stem: str) -> str:
 def resolve(name: str, known: dict[str, str], stems: dict[str, str]) -> str | None:
     lower = name.strip().rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
     stem = ACQUISITION.sub("", lower)
-    return known.get(lower) or stems.get(stem) or stems.get(LOOSE_PREFIX + loose_key(stem))
+    return (
+        known.get(lower)
+        or stems.get(stem)
+        or stems.get(LOOSE_PREFIX + loose_key(stem))
+        or stems.get(SHORT_PREFIX + stem)
+    )
 
 
 def resolve_run_label(
@@ -1020,7 +1042,8 @@ def extract(
                 for value, prov in by_value.items():
                     values.setdefault(key, {}).setdefault(value, prov)
             continue
-        header = [SDRF_HEADER.sub(r"\1", c) for c in rows[header_row]]
+        raw_header = rows[header_row]
+        header = [SDRF_HEADER.sub(r"\1", c) for c in raw_header]
         if found is not None and found[0] == header_row:
             file_col = found[1]
         else:
@@ -1065,6 +1088,13 @@ def extract(
         field_cols = {
             field: i for field, rx in FIELD_HEADERS.items() for i, c in enumerate(header) if rx.match(c)
         }
+        # Preserve arbitrary SDRF factor columns from depositor design tables.
+        # Their names are semantic evidence, so keep the exact factor name and
+        # let the Rust projection layer add the corresponding output column.
+        for i, c in enumerate(raw_header):
+            match = FACTOR_HEADER.match(c)
+            if match:
+                field_cols[f"factor value[{match.group(1).strip()}]"] = i
         range_col = next((i for i, c in enumerate(header) if RANGE_HEADER.match(c)), None)
         archive_col = next((i for i, c in enumerate(header) if ARCHIVE_HEADER.match(c)), None)
         embedded = embedded_fraction_values(rows, header_row, file_col, known, stems)

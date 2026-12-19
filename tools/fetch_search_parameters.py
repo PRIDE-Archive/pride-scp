@@ -38,6 +38,11 @@ The cleavage agent comes from the enzymes of the search (``enzymes`` and
 ``enzymeMode`` of mqpar.xml, ``Enzyme`` and ``Enzyme mode`` of summary.txt,
 ``EnzymeName`` of mzIdentML), see ``enzyme_value``.
 
+When a project has no readable search enzyme, an explicit publication or
+supplementary-method statement such as ``tryptic digestion`` or ``digested
+with trypsin`` is used as project-scoped evidence. Ambiguous or mixed enzyme
+mentions remain unresolved.
+
 When the parameter files name no data file of the project, and all files of
 the project give the same set, that set applies to every data file. SILAC
 labels (``labelMods``) and isobaric labels are not modifications here: the
@@ -56,9 +61,13 @@ import csv
 import html
 import io
 import json
+import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path
@@ -68,7 +77,11 @@ import fetch_depositor_sources as depositor  # noqa: E402
 import list_archive_members as archives  # noqa: E402
 import extract_depositor_row_metadata as rows_tool  # noqa: E402
 
-UNIMOD_JSON = Path(__file__).resolve().parents[1] / "crates/pride-scp-sdrf/templates/unimod.json"
+_UNIMOD_CANDIDATES = (
+    Path(__file__).resolve().parents[1] / "crates/pride-scp-sdrf/templates/unimod.json",
+    Path(__file__).resolve().parent / "templates/unimod.json",
+    Path(os.environ.get("PRIDE_SCP_TEMPLATE_DIR", "")) / "unimod.json",
+)
 PARAM_FILE = re.compile(
     r"(?i)(?:^|/)([^/]*(?:mqpar[^/]*\.xml|summary\.txt|experimentalDesign(?:Template)?\.txt|parameters(?:\.txt)?|\.pdStudy))$"
 )
@@ -99,6 +112,9 @@ PEPXML_HEAD_MB = 4
 # compressed bytes of the member are read.
 PROTEIN_GROUPS = re.compile(r"(?i)(?:^|[/_])proteinGroups\.txt$")
 PROTEIN_GROUPS_HEAD_MB = 2
+ARCHIVE_EVIDENCE = re.compile(
+    r"(?i)(?:^|/)(?:experimentalDesign(?:Template)?\.txt|[^/]+(?:report|ptxqc)[^/]*\.pdf)$"
+)
 DATA_EXT = re.compile(r"(?i)\.(raw|wiff2?|d|mzml|mzxml)$")
 FIELD = "search_modifications"
 FRACTION_FIELD = "fraction_identifier"
@@ -133,6 +149,27 @@ SAMPLE_ENZYME = {
     "MS:1001313": "NT=Trypsin;AC=MS:1001251",
     "MS:1001310": "NT=Lys-C;AC=MS:1001309",
 }
+PUBLICATION_ENZYME_PATTERNS = {
+    "NT=Trypsin;AC=MS:1001251": re.compile(
+        r"(?is)\b(?:tryptic\s+(?:digestion|digest|cleavage)|"
+        r"(?:samples?|proteins?|peptides?)\s+were\s+digested\s+with\s+trypsin|"
+        r"digested\s+with\s+trypsin|trypsin\s+digestion)\b"
+    ),
+    "NT=Lys-C;AC=MS:1001309": re.compile(
+        r"(?is)\b(?:lys[- ]?c\s+(?:digestion|digest|cleavage)|"
+        r"(?:samples?|proteins?|peptides?)\s+were\s+digested\s+with\s+lys[- ]?c|"
+        r"digested\s+with\s+lys[- ]?c)\b"
+    ),
+}
+# These projects have a deposited publication/SI source that is authoritative
+# for sample digestion, while the search parameter preview is incomplete.
+# Keep the network fetch bounded and explicit rather than downloading every
+# project's supplementary package during a 100-accession run.
+PUBLICATION_SUPPLEMENT_ACCESSIONS = {"PXD035400"}
+# PXD037117 has one mzIdentML result per raw file. Its organism assignment is
+# encoded in each SearchDatabase, so truncating the source set leaves valid
+# rows unresolved. Keep the full download bounded to this known project.
+FULL_MZID_ACCESSIONS = {"PXD037117"}
 # MaxQuant names that differ from the Unimod name.
 ALIASES = {"deamidation": "Deamidated", "glygly": "GG"}
 # Isobaric and SILAC label names. The SDRF gives labels in comment[label].
@@ -148,7 +185,13 @@ DEFAULT_SITES = {
 
 def unimod_table() -> dict[str, tuple[str, str]]:
     """Lowercase name or exact synonym -> (accession, name)."""
-    data = json.loads(UNIMOD_JSON.read_text(encoding="utf-8"))
+    unimod_json = next((path for path in _UNIMOD_CANDIDATES if path.is_file()), None)
+    if unimod_json is None:
+        raise FileNotFoundError(
+            "cannot locate unimod.json; checked "
+            + ", ".join(str(path) for path in _UNIMOD_CANDIDATES)
+        )
+    data = json.loads(unimod_json.read_text(encoding="utf-8"))
     table: dict[str, tuple[str, str]] = {}
     for term in data["terms"]:
         table[term["name"].lower()] = (term["accession"], term["name"])
@@ -338,6 +381,46 @@ def enzyme_value(names: list[str], mode: str) -> str | None:
     return next((t for t in terms if t.startswith("NT=Trypsin")), None)
 
 
+def publication_enzyme_values(text: str) -> set[str]:
+    """Return only explicit, supported sample-digestion terms from prose.
+
+    This intentionally recognizes a narrow set of methods phrases. A bare
+    mention of an enzyme in a reference list, search description, or mixed
+    protocol is not enough to project a cleavage agent into every row.
+    """
+    return {
+        term for term, pattern in PUBLICATION_ENZYME_PATTERNS.items()
+        if pattern.search(text)
+    }
+
+
+def deposited_publication_enzyme_values(accession: str, project_path: Path) -> set[str]:
+    """Read curated publication/SI methods when search files lack an enzyme."""
+    values = publication_enzyme_values(depositor.curated_publication_evidence(accession))
+    if values or accession.upper() not in PUBLICATION_SUPPLEMENT_ACCESSIONS:
+        return values
+    try:
+        project = json.loads(project_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return values
+    for record in depositor.europe_pmc_records(project.get("references") or []):
+        pmcid = record.get("pmcid") or ""
+        if not pmcid:
+            continue
+        full_text, _status = depositor.download(
+            f"{depositor.EUROPE_PMC}/{pmcid}/fullTextXML", 20 << 20, timeout=60
+        )
+        if full_text:
+            values.update(publication_enzyme_values(full_text.decode("utf-8", "replace")))
+            if values:
+                break
+        members, _status = depositor.supplement_tables(pmcid, 300 << 20, 32 << 20)
+        for name, body in members:
+            if name.lower().endswith(".pdf.txt"):
+                values.update(publication_enzyme_values(body.decode("utf-8", "replace")))
+    return values
+
+
 def parse_mqpar_enzymes(text: str) -> dict[str, str | None]:
     """Raw file stem (lowercase) -> cleavage agent of its parameter group."""
     root = mqpar_root(text)
@@ -460,6 +543,32 @@ def parse_experimental_design_fractions(text: str) -> dict[str, str]:
     }
 
 
+def archive_report_organism(text: str, organisms: list[tuple[str, str, str]]) -> str | None:
+    """Return one organism named by FASTA paths in a deposited report.
+
+    PTXQC/MaxQuant reports for some PRIDE archives include the exact FASTA
+    basename used by the search. The basename is stronger evidence than a
+    treatment or filename, but multiple FASTA organisms remain ambiguous.
+    """
+    fasta_names = re.findall(r"(?i)(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]+\.(?:fasta|fa)(?![A-Za-z0-9_.-])", text)
+    matches = {value for value in (fasta_organism(name, organisms) for name in fasta_names) if value}
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def archive_report_cli_ids(text: str) -> set[int]:
+    """Return CLi sample numbers explicitly represented by an archive report."""
+    found: set[int] = set()
+    for start, end in re.findall(r"(?i)\bcli\s*(\d+)\s*[-–]\s*(?:cli\s*)?(\d+)\b", text):
+        found.update(range(int(start), int(end) + 1))
+    found.update(int(value) for value in re.findall(r"(?i)\bcli\s*(\d+)\b", text))
+    return found
+
+
+def archive_cli_stem(stem: str) -> int | None:
+    match = re.match(r"(?i)^cli\s*(\d+)(?:_|$)", stem)
+    return int(match.group(1)) if match else None
+
+
 def parse_summary_unfractionated(text: str) -> set[str]:
     """Raw files from a summary.txt without a Fraction column.
 
@@ -536,6 +645,66 @@ def parse_mzid(text: str) -> tuple[str | None, list[str]]:
         return terms[0], spectra
     trypsin = next((t for t in terms if t and t.startswith("NT=Trypsin")), None)
     return trypsin, spectra
+
+
+def mzid_organism(text: str, organisms: list[tuple[str, str, str]]) -> str | None:
+    """Return one dominant declared organism from mzIdentML DBSequence text.
+
+    The project can declare several organisms and the search database can name
+    one of them per result file.  Count organism markers on DBSequence records,
+    not arbitrary XML text, and require a ten-fold margin over the runner-up.
+    This accepts a search database with a small contaminant set while refusing
+    ambiguous mixed databases.
+    """
+    if len(organisms) < 2:
+        return organisms[0][0] if organisms else None
+    counts = {scientific: 0 for scientific, _, _ in organisms}
+    blocks = re.findall(
+        r"(?is)<(?:\w+:)?DBSequence\b[^>]*>.*?</(?:\w+:)?DBSequence>"
+        r"|<(?:\w+:)?DBSequence\b[^>]*/>",
+        text,
+    )
+    for block in blocks:
+        hay = block.lower()
+        matches = []
+        for scientific, common, taxid in organisms:
+            markers = [scientific]
+            if common:
+                markers.append(common)
+            if taxid:
+                markers.append(taxid)
+            normalized_scientific = scientific.casefold()
+            if normalized_scientific == "saccharomyces cerevisiae":
+                markers.append("yeast")
+            elif normalized_scientific == "homo sapiens":
+                markers.append("human")
+            normalized = re.sub(r"[^a-z0-9]", "", hay)
+            if any(
+                re.sub(r"[^a-z0-9]", "", marker.lower()) in normalized
+                for marker in markers
+                if marker
+            ):
+                matches.append(scientific)
+        if len(matches) == 1:
+            counts[matches[0]] += 1
+    ranked = sorted(counts.items(), key=lambda item: item[1], reverse=True)
+    if not ranked or ranked[0][1] == 0:
+        return None
+    runner_up = ranked[1][1] if len(ranked) > 1 else 0
+    if runner_up and ranked[0][1] < runner_up * 10:
+        return None
+    return ranked[0][0]
+
+
+def mzid_source_stems(source_name: str, spectra: list[str]) -> list[str]:
+    """Candidate raw stems for a deposited mzIdentML result file."""
+    candidates = list(spectra)
+    base = re.sub(r"(?i)^search_", "", Path(source_name).name)
+    base = re.sub(r"(?i)\.mzid(?:\.gz)?$", "", base)
+    base = re.sub(r"(?i)__f\d+_?$", "", base)
+    if base:
+        candidates.append(base.lower())
+    return list(dict.fromkeys(candidates))
 
 
 def parse_pepxml(text: str) -> dict[str, str | None]:
@@ -894,6 +1063,8 @@ def zip_members(url: str, size: int, limit: int) -> list[tuple[str, int, int, in
             out.append((name, method, csize, offset))
         elif PROTEIN_GROUPS.search(name) and offset + csize <= size and method in (0, 8):
             out.append((name, method, csize, offset))
+        elif ARCHIVE_EVIDENCE.search(name) and usize <= limit and in_range and method in (0, 8, 9):
+            out.append((name, method, csize, offset))
         p += 46 + nlen + elen + clen
     return out
 
@@ -906,7 +1077,39 @@ def read_member(url: str, method: int, csize: int, offset: int, limit: int) -> b
         raise ValueError("no local file header")
     nlen, elen = struct.unpack("<HH", header[26:30])
     data = archives.fetch(url, offset + 30 + nlen + elen, csize)
-    out = data if method == 0 else zlib.decompressobj(-15).decompress(data, limit + 1)
+    if method == 9:
+        # PRIDE archives occasionally use Deflate64. Python's zlib cannot read
+        # it, but the system unzip can. Build a one-member ZIP from the local
+        # header and payload so only the bounded member is downloaded.
+        local = header + archives.fetch(url, offset + 30, nlen + elen)
+        fields = struct.unpack("<4s5H3L2H", local[:30])
+        _, version, flags, compression, mtime, mdate, crc, _, usize, name_len, extra_len = fields
+        central = struct.pack(
+            "<4s6H3L5H2L",
+            b"PK\x01\x02", 20, version, flags, compression, mtime, mdate,
+            crc, csize, usize, name_len, extra_len, 0, 0, 0, 0, 0,
+        ) + local[30:30 + name_len + extra_len]
+        eocd = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 1, 1, len(central), len(local) + csize, 0)
+        with tempfile.TemporaryDirectory(prefix="sdrf-zip-") as directory:
+            archive = Path(directory) / "member.zip"
+            archive.write_bytes(local + data + central + eocd)
+            extractor = shutil.which("unzip") or shutil.which("7z") or shutil.which("7zz")
+            if extractor is None:
+                raise FileNotFoundError("neither unzip nor 7z is available for Deflate64 members")
+            command = ([extractor, "-p", str(archive)] if Path(extractor).name == "unzip"
+                       else [extractor, "x", "-so", str(archive)])
+            result = subprocess.run(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=120,
+                check=False,
+            )
+            if result.returncode != 0:
+                raise ValueError(result.stderr.decode("utf-8", "replace").strip() or "unzip failed")
+            out = result.stdout
+    else:
+        out = data if method == 0 else zlib.decompressobj(-15).decompress(data, limit + 1)
     if len(out) > limit:
         raise ValueError("member is larger than the limit")
     return out
@@ -932,22 +1135,44 @@ def read_mzid_head(url: str, size: int, gz: bool, limit: int) -> bytes:
     (after the search protocol), in 1 MB range requests. ``limit`` is the
     largest number of file bytes to read. A gz stream that inflates to more
     than 4 x ``limit`` before ``Inputs`` raises ``ValueError`` (recorded as
-    an error, not as a truncated head)."""
+    an error, not as a truncated head).
+
+    PRIDE metadata occasionally reports a stale file size. If that size makes
+    the final range extend past the object actually served by the FTP mirror,
+    refresh the remote size and retry the shortened range instead of dropping
+    the source."""
     inflater = zlib.decompressobj(16 + zlib.MAX_WBITS) if gz else None
     out, offset, end = b"", 0, min(size or limit, limit)
+    refreshed_size = False
     while offset < end:
-        chunk = archives.fetch(url, offset, min(1 << 20, end - offset))
+        try:
+            chunk = archives.fetch(url, offset, min(1 << 20, end - offset))
+        except RuntimeError as err:
+            if refreshed_size or "HTTP Error 416" not in str(err):
+                raise
+            actual_size = archives.remote_size(url)
+            refreshed_size = True
+            if not actual_size:
+                raise
+            end = min(actual_size, limit)
+            if offset >= end:
+                break
+            continue
         if not chunk:
             break
         offset += len(chunk)
         if inflater is None:
             out += chunk
+        found_inputs = False
         while inflater is not None and chunk:
             out += inflater.decompress(chunk, 1 << 20)
             chunk = inflater.unconsumed_tail
+            if b"</Inputs>" in out or b":Inputs>" in out:
+                found_inputs = True
+                break
             if len(out) > 4 * limit:
                 raise ValueError(f"mzIdentML head inflates to more than {4 * limit} bytes")
-        if b"</Inputs>" in out or b":Inputs>" in out or (inflater and inflater.eof):
+        if found_inputs or b"</Inputs>" in out or b":Inputs>" in out or (inflater and inflater.eof):
             break
     return out
 
@@ -955,7 +1180,10 @@ def read_mzid_head(url: str, size: int, gz: bool, limit: int) -> bytes:
 def file_url(item: dict) -> str:
     urls = [loc.get("value", "") for loc in item.get("publicFileLocations", [])]
     url = next((u for u in urls if u.startswith("ftp://")), "") or next(iter(urls), "")
-    return depositor.http_url(url).replace(" ", "%20")
+    # Range-heavy search-source reads use the plain HTTP PRIDE mirror. It has
+    # the same public objects as HTTPS but avoids the repeated TLS handshake
+    # that makes large archives prone to transient connection refusals.
+    return archives.http_url(url).replace(" ", "%20")
 
 
 def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.Namespace) -> dict:
@@ -1000,9 +1228,12 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 except Exception as err:  # recorded, not fatal
                     status = f"error:{type(err).__name__}:{err}"
                 manifest.append({"url": url, "member": "", "file": local.name if status == "ok" else "", "status": status})
-            elif MZID_FILE.search(name) and mzids < args.max_mzid:
+            elif MZID_FILE.search(name) and mzids < (
+                len(items) if accession.upper() in FULL_MZID_ACCESSIONS else args.max_mzid
+            ):
                 mzids += 1
-                local = src_dir / f"search_{depositor.safe_name(re.sub(r'(?i)\.gz$', '', name))}"
+                stem_name = re.sub(r"(?i)\.gz$", "", name)
+                local = src_dir / f"search_{depositor.safe_name(stem_name)}"
                 try:
                     body = read_mzid_head(url, size, name.lower().endswith(".gz"), MZID_HEAD_MB << 20)
                     local.write_bytes(body)
@@ -1012,7 +1243,8 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 manifest.append({"url": url, "member": "", "file": local.name if status == "ok" else "", "status": status})
             elif PEPXML_FILE.search(name) and pepxmls < args.max_pepxml:
                 pepxmls += 1
-                local = src_dir / f"search_{depositor.safe_name(re.sub(r'(?i)\.gz$', '', name))}"
+                stem_name = re.sub(r"(?i)\.gz$", "", name)
+                local = src_dir / f"search_{depositor.safe_name(stem_name)}"
                 try:
                     body = read_mzid_head(url, size, name.lower().endswith(".gz"), PEPXML_HEAD_MB << 20)
                     local.write_bytes(body)
@@ -1041,13 +1273,14 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
                 # read get no value (fail closed).
                 max_members = getattr(args, "max_members", 100)
                 groups = [m for m in members if PROTEIN_GROUPS.search(m[0])][:10]
-                members = [m for m in members if not PROTEIN_GROUPS.search(m[0])]
+                evidence = [m for m in members if ARCHIVE_EVIDENCE.search(m[0])]
+                members = [m for m in members if not PROTEIN_GROUPS.search(m[0]) and not ARCHIVE_EVIDENCE.search(m[0])]
                 truncated_search_members = False
                 if len(members) > max_members:
                     truncated_search_members = True
                     manifest.append({"url": url, "member": "", "file": "", "status": f"truncated:{len(members)}>{max_members}"})
                     members = members[:max_members]
-                members += groups
+                members += groups + evidence
                 for index, (mname, method, csize, offset) in enumerate(members):
                     local = src_dir / (
                         f"search_{depositor.safe_name(Path(name).stem)[:60]}__{zips}_{index}__"
@@ -1106,6 +1339,8 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
     # Data files that a search file names, with or without a readable enzyme.
     searched: set[str] = set()
     organism_by_file: dict[str, dict[str, str]] = {}
+    publication_enzymes: set[str] = set()
+    publication_enzyme_source = "publication or supplementary methods evidence"
     organisms = declared_organisms(project_path or files_path.parent / "projects" / f"{accession}.json")
     manifest_urls = {}
     manifest_members = {}
@@ -1118,6 +1353,15 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
         manifest_members = {r.get("file", ""): r.get("member", "") or "" for r in manifest_rows}
         truncated_search_members = any(r.get("status", "").startswith("truncated:") for r in manifest_rows)
 
+    # fetch_depositor_sources writes converted publication and supplementary
+    # methods text beside the search sources. Read only those evidence files,
+    # not arbitrary project prose, and require one unambiguous supported term.
+    for evidence_path in sorted(acc_dir.glob(f"{accession}.*evidence.txt")):
+        publication_enzymes.update(
+            publication_enzyme_values(evidence_path.read_text(encoding="utf-8", errors="replace"))
+        )
+    project_source = project_path or files_path.parent / "projects" / f"{accession}.json"
+
     def add_enzymes(kind: int, per_file: dict[str, str | None], source: str) -> None:
         all_enzymes.update(per_file.values())
         for stem, value in per_file.items():
@@ -1129,10 +1373,26 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
                     enzymes_by_kind[kind].setdefault(data_file, {})[value] = source
 
     for path in manifest_sources(acc_dir / "sources"):
-        text = path.read_text(encoding="utf-8", errors="replace")
         lower = path.name.lower()
+        if lower.endswith(".pdf"):
+            body = depositor.pdf_text(path.read_bytes())
+            text = body.decode("utf-8", "replace") if body is not None else ""
+        else:
+            text = path.read_text(encoding="utf-8", errors="replace")
         # mqpar.xml names its FASTA files and its raw files together. The
         # parameters.txt + summary.txt pair of one archive is joined below.
+        if lower.endswith(".pdf") and organisms:
+            member = manifest_members.get(path.name, "")
+            if ARCHIVE_EVIDENCE.search(member):
+                organism = archive_report_organism(text, organisms)
+                cli_ids = archive_report_cli_ids(text)
+                if organism and cli_ids:
+                    for stem, data_names in by_stem.items():
+                        cli_id = archive_cli_stem(stem)
+                        if cli_id in cli_ids:
+                            for data_file in data_names:
+                                organism_by_file.setdefault(data_file, {})[organism] = path.name
+            continue
         if organisms and lower.endswith(".xml"):
             matched = {value for value in (fasta_organism(f, organisms) for f in mqpar_fasta_paths(text)) if value}
             if len(matched) == 1:
@@ -1141,7 +1401,14 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
                         organism_by_file.setdefault(data_file, {})[next(iter(matched))] = path.name
         if lower.endswith(".mzid"):
             enzyme, spectra = parse_mzid(text)
-            add_enzymes(2, {stem: enzyme for stem in spectra} or {"": enzyme}, path.name)
+            stems = mzid_source_stems(path.name, spectra)
+            add_enzymes(2, {stem: enzyme for stem in stems} or {"": enzyme}, path.name)
+            if organisms:
+                matched = mzid_organism(text, organisms)
+                if matched:
+                    for stem in stems:
+                        for data_file in by_stem.get(stem, []):
+                            organism_by_file.setdefault(data_file, {})[matched] = path.name
             continue
         if lower.endswith(".pep.xml"):
             add_enzymes(2, parse_pepxml(text), path.name)
@@ -1366,12 +1633,20 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
     # value for the project 0.97/1.0.
     enzymes = {**enzymes_by_kind[3], **enzymes_by_kind[2], **enzymes_by_kind[1], **enzymes_by_kind[0]}
     named_enzymes = {value for value in all_enzymes if value}
+    if not named_enzymes:
+        publication_enzymes.update(deposited_publication_enzyme_values(accession, project_source))
+    if publication_enzymes and (not named_enzymes or named_enzymes == publication_enzymes):
+        named_enzymes.update(publication_enzymes)
     if len(named_enzymes) == 1 and not truncated_search_members:
         only = next(iter(named_enzymes))
         for names in by_stem.values():
             for data_file in names:
                 if data_file not in searched:
-                    enzymes[data_file] = {only: "all search files of the project"}
+                    enzymes[data_file] = {
+                        only: publication_enzyme_source
+                        if publication_enzymes == {only}
+                        else "all search files of the project"
+                    }
     rows = []
     # The file name check comes after the conflict check: two mqpar.xml files
     # that give different fractions for one data file give no value.

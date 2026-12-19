@@ -15,8 +15,10 @@ entry names a model of the PSI-MS vocabulary (vendored in
 ``crates/pride-scp-sdrf/templates/ms_instruments.json``, written by
 ``scripts/vendor_ms_instruments.py``). The comparison ignores case,
 punctuation and the words "LTQ" and "Thermo". Otherwise the file gets no
-value (fail closed). The model can be more exact than the PRIDE record (for
-example ``LTQ Orbitrap XL`` when PRIDE says ``LTQ Orbitrap``).
+value (fail closed). When a stale project instrument list omits an exact model
+name, the tool accepts that model only after it recurs in at least two RAW
+headers. The model can be more exact than the PRIDE record (for example
+``LTQ Orbitrap XL`` when PRIDE says ``LTQ Orbitrap``).
 
 Output: ``<annotations-dir>/<PXD>/<PXD>.raw_header.row_metadata.tsv`` in the
 row metadata format of ``extract_depositor_row_metadata.py`` (field
@@ -68,7 +70,11 @@ def psi_ms_models(path: Path = MODELS) -> dict[str, list[tuple[str, str]]]:
 
 
 def header_instrument(
-    text: str, instruments: list[str], models: dict[str, list[tuple[str, str]]]
+    text: str,
+    instruments: list[str],
+    models: dict[str, list[tuple[str, str]]],
+    *,
+    allow_unlisted_exact_model: bool = False,
 ) -> str | None:
     """``NT=<name>;AC=<accession>`` of the one instrument model that the
     instrument entries of the header name, or None.
@@ -82,6 +88,14 @@ def header_instrument(
         if (m := MODEL_ENTRY.match(line.strip())) and (key := model_key(m.group(1))) in models
     }
     declared = {n.lower() for n in instruments}
+    if allow_unlisted_exact_model:
+        # Keep exact model names available for the recovery pass even when a
+        # header also contains a non-model method entry.
+        keys |= {
+            key
+            for line in text.splitlines()
+            if (key := model_key(line.strip())) and key in models
+        }
     if not keys:
         # Newer headers (Orbitrap Exploris) have no method entries in the
         # first kilobytes, but a line with the instrument name. Such a line
@@ -106,7 +120,7 @@ MODEL_TERMS = psi_ms_models()
 
 
 def raw_files(files: list[dict]) -> list[tuple[str, str]]:
-    out = []
+    out: dict[str, tuple[str, str]] = {}
     for f in files:
         name = str(f.get("fileName", ""))
         if not name.lower().endswith(".raw"):
@@ -114,8 +128,8 @@ def raw_files(files: list[dict]) -> list[tuple[str, str]]:
         urls = [loc.get("value", "") for loc in f.get("publicFileLocations", [])]
         url = next((u for u in urls if u.startswith("ftp://")), "")
         if url:
-            out.append((name, archive_tool.http_url(url)))
-    return out
+            out.setdefault(name.casefold(), (name, archive_tool.http_url(url)))
+    return list(out.values())
 
 
 def instruments_for(accession: str, snapshot: Path, root: Path, header_bytes: int, workers: int) -> dict:
@@ -132,7 +146,16 @@ def instruments_for(accession: str, snapshot: Path, root: Path, header_bytes: in
             text = header_text(archive_tool.fetch(url, 0, header_bytes))
         except Exception as err:  # a failed read gives no value
             return name, None, f"error:{type(err).__name__}"
-        return name, header_instrument(text, instruments, MODEL_TERMS), "ok" if text else "not_thermo"
+        value = header_instrument(text, instruments, MODEL_TERMS)
+        if value:
+            return name, value, "ok"
+        value = header_instrument(
+            text,
+            instruments,
+            MODEL_TERMS,
+            allow_unlisted_exact_model=True,
+        )
+        return name, value, "unlisted" if value else "not_thermo"
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(one, files))
@@ -141,13 +164,18 @@ def instruments_for(accession: str, snapshot: Path, root: Path, header_bytes: in
     for i, (_, _, status) in enumerate(results):
         if status.startswith("error"):
             results[i] = one(files[i])
+    unlisted_files: dict[str, set[str]] = {}
+    for name, value, status in results:
+        if status == "unlisted" and value:
+            unlisted_files.setdefault(value, set()).add(name.casefold())
     rows = [
         {
             "accession": accession, "data_file": name, "field": "instrument", "value": value,
             "source_file": name, "source_sheet": "RAW file header", "source_row": "",
             "range_end": "", "archive_file": "",
         }
-        for name, value, _ in sorted(results) if value
+        for name, value, status in sorted(results)
+        if value and (status == "ok" or len(unlisted_files.get(value, set())) >= 2)
     ]
     if rows:
         out_path.parent.mkdir(parents=True, exist_ok=True)

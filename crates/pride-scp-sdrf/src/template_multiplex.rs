@@ -3,7 +3,8 @@
 use crate::template_projection::ProjectFacts;
 use crate::ValidationIssue;
 use regex::Regex;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 
 fn source_text(facts: &ProjectFacts) -> String {
     let mut text = facts.quantification_methods.join(" ");
@@ -178,10 +179,66 @@ fn inferred_kit(map: &[(String, String)]) -> Option<(&'static str, Vec<String>)>
     })
 }
 
+/// Read a complete pool-specific reporter-channel table from publication text.
+///
+/// The table format is intentionally strict. It must advertise a TMT sample
+/// table, contain one row per channel, and provide a complete six-channel map
+/// for every pool. This prevents ordinary prose containing numbers from being
+/// treated as a sample assignment.
+fn publication_pool_maps(paths: &[String]) -> Option<BTreeMap<String, Vec<(String, String)>>> {
+    let row_re =
+        Regex::new(r"(?i)^\s*\d+\s+(.+?)\s+(126|127|128|129|130|131)\s+(POOL\d+)\s+(.+?)\s*$")
+            .ok()?;
+    let marker_re =
+        Regex::new(r"(?i)table\s+\d+\s+sample\s+table\s+of\s+[^\n]*tmt.*sixplex").ok()?;
+    let mut maps = BTreeMap::<String, Vec<(String, String)>>::new();
+    for path in paths {
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
+        if !marker_re.is_match(&text) {
+            continue;
+        }
+        for line in text.lines() {
+            let Some(caps) = row_re.captures(line) else {
+                continue;
+            };
+            let sample_prefix = caps.get(1)?.as_str().trim();
+            let channel = caps.get(2)?.as_str().to_string();
+            let pool = caps.get(3)?.as_str().to_ascii_uppercase();
+            let category = caps.get(4)?.as_str().trim();
+            let sample = format!("{sample_prefix} {category}");
+            if sample.is_empty() {
+                continue;
+            }
+            let entries = maps.entry(pool).or_default();
+            if entries.iter().any(|(c, _)| c == &channel)
+                || entries.iter().any(|(_, s)| s == &sample)
+            {
+                return None;
+            }
+            entries.push((channel, sample));
+        }
+    }
+    let complete = maps.len() >= 1
+        && maps.values().all(|entries| {
+            entries.len() == 6
+                && entries
+                    .iter()
+                    .map(|(channel, _)| channel.as_str())
+                    .collect::<BTreeSet<_>>()
+                    == ["126", "127", "128", "129", "130", "131"]
+                        .into_iter()
+                        .collect::<BTreeSet<_>>()
+        });
+    complete.then_some(maps)
+}
+
 pub(crate) fn expand_multiplex_rows(
     headers: &[String],
     rows: &[Vec<String>],
     facts: &ProjectFacts,
+    manuscript_sources: &[String],
 ) -> Option<(Vec<Vec<String>>, Vec<ValidationIssue>)> {
     let text = source_text(facts);
     let data_i = headers.iter().position(|h| h == "comment[data file]")?;
@@ -205,6 +262,7 @@ pub(crate) fn expand_multiplex_rows(
         (Some(map), None) | (None, Some(map)) => Some(map.clone()),
         (None, None) => None,
     };
+    let pool_maps = publication_pool_maps(manuscript_sources);
     let declared = channels(&text).or_else(|| file_name_channels(rows, data_i));
     let (source, labels, mapped) = if let Some(map) = parsed_map {
         if let Some((source, labels)) = declared {
@@ -229,24 +287,44 @@ pub(crate) fn expand_multiplex_rows(
     let label_i = headers.iter().position(|h| h == "comment[label]")?;
     let source_i = headers.iter().position(|h| h == "source name")?;
     let assay_i = headers.iter().position(|h| h == "assay name")?;
-    let assignments = mapped.as_deref().unwrap_or(&[]);
-    let expansion_labels: Vec<(String, Option<String>)> = if assignments.is_empty() {
-        labels.into_iter().map(|label| (label, None)).collect()
-    } else {
-        assignments
-            .iter()
-            .map(|(channel, sample)| {
-                let label = if source.starts_with("iTRAQ") {
-                    format!("ITRAQ{channel}")
-                } else {
-                    format!("TMT{channel}")
-                };
-                (label, Some(sample.clone()))
-            })
-            .collect()
-    };
-    let mut out = Vec::with_capacity(rows.len() * expansion_labels.len());
+    let data_i = headers.iter().position(|h| h == "comment[data file]")?;
+    let mut pool_row_assignments = Vec::with_capacity(rows.len());
     for row in rows {
+        let pool_assignments = pool_maps.as_ref().and_then(|maps| {
+            let data_file = row.get(data_i)?;
+            let pool = Regex::new(r"(?i)\bPOOL\d+\b")
+                .ok()?
+                .find(data_file)?
+                .as_str()
+                .to_ascii_uppercase();
+            maps.get(&pool)
+        });
+        pool_row_assignments.push(pool_assignments.cloned());
+    }
+    let pool_mapped = pool_maps.is_some() && pool_row_assignments.iter().all(Option::is_some);
+    let row_assignments = if pool_mapped {
+        pool_row_assignments
+    } else {
+        vec![mapped.clone(); rows.len()]
+    };
+    let mut out = Vec::with_capacity(rows.len() * labels.len());
+    for (row, assignments) in rows.iter().zip(row_assignments) {
+        let expansion_labels: Vec<(String, Option<String>)> = if let Some(assignments) = assignments
+        {
+            assignments
+                .iter()
+                .map(|(channel, sample)| {
+                    let label = if source.starts_with("iTRAQ") {
+                        format!("ITRAQ{channel}")
+                    } else {
+                        format!("TMT{channel}")
+                    };
+                    (label, Some(sample.clone()))
+                })
+                .collect()
+        } else {
+            labels.iter().cloned().map(|label| (label, None)).collect()
+        };
         for (label, sample) in &expansion_labels {
             let mut expanded = row.clone();
             expanded[label_i] = label.clone();
@@ -261,12 +339,7 @@ pub(crate) fn expand_multiplex_rows(
             out.push(expanded);
         }
     }
-    let issues = if assignments.is_empty() {
-        vec![
-        ValidationIssue { level: "warning".into(), code: "template_multiplex_rows_expanded".into(), row: 0, column: "comment[label]".into(), message: format!("expanded rows using {source} channels from source metadata"), },
-        ValidationIssue { level: "error".into(), code: "template_multiplex_sample_map_unresolved".into(), row: 0, column: "source name".into(), message: format!("{source} channels are identified, but channel-to-sample assignments are not identified"), },
-    ]
-    } else {
+    let issues = if pool_mapped || mapped.is_some() {
         vec![ValidationIssue {
             level: "warning".into(),
             code: "template_multiplex_sample_map_applied".into(),
@@ -276,6 +349,11 @@ pub(crate) fn expand_multiplex_rows(
                 "applied explicit {source} channel-to-sample map from source metadata"
             ),
         }]
+    } else {
+        vec![
+            ValidationIssue { level: "warning".into(), code: "template_multiplex_rows_expanded".into(), row: 0, column: "comment[label]".into(), message: format!("expanded rows using {source} channels from source metadata"), },
+            ValidationIssue { level: "error".into(), code: "template_multiplex_sample_map_unresolved".into(), row: 0, column: "source name".into(), message: format!("{source} channels are identified, but channel-to-sample assignments are not identified"), },
+        ]
     };
     Some((out, issues))
 }
@@ -342,7 +420,7 @@ mod tests {
             "run.raw".into(),
             "not available".into(),
         ]];
-        let (out, issues) = expand_multiplex_rows(&headers, &rows, &facts).unwrap();
+        let (out, issues) = expand_multiplex_rows(&headers, &rows, &facts, &[]).unwrap();
         assert_eq!(out.len(), 10);
         assert_eq!(out[0][3], "TMT126");
         assert_eq!(issues[1].code, "template_multiplex_sample_map_unresolved");
@@ -376,13 +454,27 @@ mod tests {
             "run.raw".into(),
             "na".into(),
         ]];
-        let (out, issues) = expand_multiplex_rows(&headers, &rows, &facts).unwrap();
+        let (out, issues) = expand_multiplex_rows(&headers, &rows, &facts, &[]).unwrap();
         assert_eq!(out.len(), 6);
         assert_eq!(out[0][0], "HC_Replicate 1");
         assert_eq!(out[0][3], "TMT126");
         assert_eq!(out[1][0], "MCI_Replicate 1");
         assert_eq!(issues[0].code, "template_multiplex_sample_map_applied");
     }
+
+    #[test]
+    fn publication_pool_table_requires_complete_pool_maps() {
+        let path =
+            std::env::temp_dir().join(format!("pride_scp_tmt_pool_map_{}.txt", std::process::id()));
+        let text = "Table 2\nSample table of two TMT-sixplex pools.\n\n1 A 126 POOL1 tissue\n2 B 127 POOL1 tissue\n3 C 128 POOL1 tissue\n4 D 129 POOL1 tissue\n5 E 130 POOL1 tissue\n6 F 131 POOL1 tissue\n7 G 126 POOL2 tissue\n8 H 127 POOL2 tissue\n9 I 128 POOL2 tissue\n10 J 129 POOL2 tissue\n11 K 130 POOL2 tissue\n12 L 131 POOL2 tissue\n";
+        std::fs::write(&path, text).unwrap();
+        let maps = publication_pool_maps(&[path.display().to_string()]).unwrap();
+        assert_eq!(maps["POOL1"].len(), 6);
+        assert_eq!(maps["POOL1"][0], ("126".into(), "A tissue".into()));
+        assert_eq!(maps["POOL2"][5], ("131".into(), "L tissue".into()));
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn fails_closed_on_conflict() {
         let facts = ProjectFacts {

@@ -249,6 +249,95 @@ pub(crate) fn organism_name(fact: &str) -> String {
     }
 }
 
+/// Resolve the primary sample organism when PRIDE also lists an infection
+/// agent. This is intentionally limited to an explicit host/pathogen context
+/// in the project methods. It does not choose between two co-cultured sample
+/// organisms or between two experimental branches.
+pub(crate) fn contextual_sample_organism(facts: &ProjectFacts) -> Option<String> {
+    if facts.organisms.len() != 2 {
+        return None;
+    }
+    let text = format!(
+        "{}\n{}\n{}\n{}",
+        facts.title, facts.description, facts.sample_protocol, facts.data_protocol
+    )
+    .to_ascii_lowercase();
+    let infection = [
+        "infected with",
+        "infection with",
+        "pathogen",
+        "host-pathogen",
+        "fungal isolate",
+        "bacterial isolate",
+        "viral isolate",
+    ]
+    .iter()
+    .any(|term| text.contains(term));
+    if !infection {
+        return None;
+    }
+    let host_context = [
+        "plant",
+        "seedling",
+        "leaf",
+        "epiderm",
+        "cell culture",
+        "cell pellet",
+        "tissue",
+    ]
+    .iter()
+    .any(|term| text.contains(term));
+    if !host_context {
+        return None;
+    }
+    let names = facts
+        .organisms
+        .iter()
+        .map(|fact| organism_name(fact))
+        .collect::<Vec<_>>();
+    let aliases = facts
+        .organisms
+        .iter()
+        .map(|fact| {
+            let mut names = organism_label_names(fact)
+                .into_iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect::<Vec<_>>();
+            let base = organism_name(fact)
+                .split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            if !base.is_empty() && !names.contains(&base) {
+                names.push(base);
+            }
+            names
+        })
+        .collect::<Vec<_>>();
+    // Strain annotations commonly insert `isolate A6` or append a strain
+    // identifier, so use the binomial or a recognized common name as the
+    // textual identity while retaining the complete declared name as output.
+    let host_index = aliases.iter().enumerate().find_map(|(index, candidates)| {
+        let direct = candidates.iter().any(|candidate| text.contains(candidate));
+        let pathogen_mention = candidates.iter().any(|candidate| {
+            text.contains(&format!("{} isolate", candidate))
+                || text.contains(&format!("infected with {}", candidate))
+                || text.contains(&format!("infection with {}", candidate))
+        });
+        (direct && !pathogen_mention).then_some(index)
+    });
+    let host_index = host_index?;
+    let other_index = (0..names.len()).find(|index| *index != host_index)?;
+    let pathogen_named = aliases[other_index]
+        .iter()
+        .any(|candidate| text.contains(candidate))
+        && (["fungus", "fungal", "bacter", "virus", "isolate"]
+            .iter()
+            .any(|term| text.contains(term)));
+    pathogen_named.then(|| names[host_index].clone())
+}
+
 fn contains_phrase(text: &str, phrase: &str) -> bool {
     let text_lower = text.to_ascii_lowercase();
     let text = text_lower
@@ -284,13 +373,19 @@ fn organism_label_names(fact: &str) -> Vec<String> {
     if let (Some(genus), Some(species)) = (words.next(), words.next()) {
         if let Some(initial) = genus.chars().next() {
             names.push(format!("{initial} {species}"));
+            if let Some(species_initial) = species.chars().next() {
+                names.push(format!("{initial}{species_initial}"));
+            }
         }
     }
-    let normalized = scientific.to_ascii_lowercase();
+    // Match common names against the binomial even when PRIDE appends a
+    // numeric taxonomy identifier, such as `Mus musculus 10090`.
+    let normalized = species.to_ascii_lowercase();
     let common = match normalized.as_str() {
         "homo sapiens" => &["human", "humans"][..],
         "mus musculus" => &["mouse", "mice", "murine"][..],
         "rattus norvegicus" => &["rat", "rats"][..],
+        "hordeum vulgare" => &["barley"][..],
         "saccharomyces cerevisiae" => &["yeast"][..],
         "schizosaccharomyces pombe" => &["s pombe", "fission yeast"][..],
         _ => &[][..],
@@ -403,6 +498,144 @@ fn run_label_organisms(
         });
     }
     resolved
+}
+
+/// Materialize explicit depositor run-label columns when their meaning is
+/// unambiguous from the column name. These values are kept separate from the
+/// model-generated design legend so a free-text label cannot silently become a
+/// biological assignment.
+fn explicit_run_label_values(
+    labels: &[crate::design_legend::RunLabel],
+    files: &[String],
+) -> BTreeMap<(String, String), (String, String)> {
+    let file_set = files
+        .iter()
+        .map(|file| file.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    let mut candidates = BTreeMap::<(String, String), BTreeSet<String>>::new();
+    let mut sources = BTreeMap::<(String, String, String), String>::new();
+    for label in labels {
+        let file = label.data_file.trim().to_ascii_lowercase();
+        if file.is_empty() || !file_set.contains(&file) {
+            continue;
+        }
+        let column = label.column.to_ascii_lowercase();
+        let field = if column == "replicate"
+            || column.contains("biological replicate")
+            || column.contains("biological_replicate")
+        {
+            "characteristics[biological replicate]"
+        } else if column.contains("technical replicate") || column.contains("technical_replicate") {
+            "comment[technical replicate]"
+        } else if column == "label"
+            || column.contains("sample label")
+            || column.contains("sample_label")
+            || column == "condition"
+        {
+            "comment[label]"
+        } else {
+            continue;
+        };
+        let value = label.value.trim();
+        if value.is_empty() || is_missing(value) {
+            continue;
+        }
+        if matches!(
+            field,
+            "characteristics[biological replicate]" | "comment[technical replicate]"
+        ) && value.parse::<u32>().is_ok_and(|n| n > 0)
+        {
+            candidates
+                .entry((file.clone(), field.to_string()))
+                .or_default()
+                .insert(value.to_string());
+            sources.insert(
+                (file, field.to_string(), value.to_string()),
+                format!("depositor run label {}: {}", label.column, label.value),
+            );
+        } else if field == "comment[label]" {
+            candidates
+                .entry((file.clone(), field.to_string()))
+                .or_default()
+                .insert(value.to_string());
+            sources.insert(
+                (file, field.to_string(), value.to_string()),
+                format!("depositor run label {}: {}", label.column, label.value),
+            );
+        }
+    }
+    candidates
+        .into_iter()
+        .filter_map(|((file, field), values)| {
+            if values.len() != 1 {
+                return None;
+            }
+            let value = values.into_iter().next().expect("one run-label value");
+            let source = sources
+                .get(&(file.clone(), field.clone(), value.clone()))
+                .cloned()
+                .unwrap_or_else(|| "depositor run label".into());
+            Some(((file, field), (value, source)))
+        })
+        .collect()
+}
+
+fn explicit_run_label_free_values(
+    labels: &[crate::design_legend::RunLabel],
+    files: &[String],
+) -> BTreeMap<(String, String), (String, String)> {
+    let file_set = files
+        .iter()
+        .map(|file| file.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    let mut columns = BTreeMap::<String, BTreeSet<String>>::new();
+    for label in labels {
+        let file = label.data_file.trim().to_ascii_lowercase();
+        let column = label.column.trim().to_ascii_lowercase();
+        let negative_treatment = label.value.trim() == "-"
+            && (column.contains("tetracyclin")
+                || column.contains("antibiotic")
+                || column.contains("treatment")
+                || column.ends_with("|medium"));
+        if file_set.contains(&file)
+            && !label.value.trim().is_empty()
+            && (!is_missing(&label.value) || negative_treatment)
+        {
+            columns.entry(file).or_default().insert(column);
+        }
+    }
+    columns
+        .into_iter()
+        .filter_map(|(file, names)| {
+            let has_label = names.iter().any(|name| {
+                name == "label"
+                    || name.contains("pulldown")
+                    || name.contains("sample label")
+                    || name.contains("sample_label")
+                    || name == "condition"
+                    || name.contains("channel")
+                    || name.contains("tmt")
+                    || name.contains("itraq")
+            });
+            let has_treatment = names.iter().any(|name| {
+                name.contains("tetracyclin")
+                    || name.contains("antibiotic")
+                    || name.contains("treatment")
+                    || name == "medium"
+            });
+            if has_label || !has_treatment {
+                return None;
+            }
+            Some((
+                (file, "comment[label]".into()),
+                (
+                    "label free sample".into(),
+                    "depositor run table has treatment/replicate metadata but no labeling column"
+                        .into(),
+                ),
+            ))
+        })
+        .collect()
 }
 
 fn single<'a>(values: impl Iterator<Item = &'a String>) -> Option<String> {
@@ -886,6 +1119,41 @@ fn mixed_sample_name(file: &str) -> bool {
                 .is_match(&hay))
 }
 
+/// Resolve a declared organism from a filename prefix or token. This is only
+/// used when exactly one declared organism matches, so mixed or ambiguous
+/// filenames remain unresolved rather than inheriting an arbitrary project
+/// organism.
+fn filename_organism(file: &str, facts: &ProjectFacts) -> Option<(String, String)> {
+    let stem = file_stem(file).to_ascii_lowercase();
+    let matches = facts
+        .organisms
+        .iter()
+        .filter_map(|fact| {
+            let names = organism_label_names(fact);
+            names
+                .iter()
+                .filter(|name| {
+                    let name = name.to_ascii_lowercase();
+                    Regex::new(&format!(
+                        r"(?:^|[_\-. ]){}(?:[_\-. ]|$)",
+                        regex::escape(&name)
+                    ))
+                    .expect("escaped organism filename regex")
+                    .is_match(&stem)
+                })
+                .next()
+                .map(|_| (organism_name(fact), fact.clone()))
+        })
+        .collect::<BTreeMap<_, _>>();
+    (matches.len() == 1).then(|| {
+        let (organism, _) = matches.into_iter().next().expect("one filename organism");
+        (
+            organism.clone(),
+            format!("filename token/prefix identifies declared organism {organism}"),
+        )
+    })
+}
+
 fn fraction_number(file: &str) -> Option<String> {
     let re = Regex::new(r"(?i)(?:^|[_\-. ])(?:f|fr|frac|fraction)[_\-]?0*(\d{1,3})(?:[_\-. ]|$)")
         .unwrap();
@@ -1241,10 +1509,13 @@ fn normalized_label(value: &str) -> Option<&'static str> {
 fn acquisition_from_text(facts: &ProjectFacts) -> Option<(&'static str, String)> {
     let t = format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
     let dda = Regex::new(
-        r"data[- ]dependent|\bdda\b|\btop[- ]?\d{1,2}\b|\d{1,2} most (intense|abundant)|most intense (precursor|ion|peptide)s?|dynamic exclusion",
+        r"data[- ]dependent|information[- ]dependent acquisition|\bdda\b|\bida mode\b|\btop[- ]?\d{1,2}\b|\d{1,2} most (intense|abundant)|most intense (precursor|ion|peptide)s?|dynamic exclusion",
     )
     .unwrap();
-    let dia = Regex::new(r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef").unwrap();
+    let dia = Regex::new(
+        r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef|\b(?:hdmse|mse)\b|\ball[- ]ion\b",
+    )
+    .unwrap();
     match (dda.find(&t), dia.find(&t)) {
         (Some(m), None) => Some((
             "NT=data-dependent acquisition;AC=PRIDE:0000627",
@@ -1261,12 +1532,253 @@ fn acquisition_from_text(facts: &ProjectFacts) -> Option<(&'static str, String)>
     }
 }
 
+/// Recover a dataset-wide acquisition only when trusted publication or
+/// supplement evidence independently agrees on one method.  Evidence that
+/// merely mentions both methods, or unrelated evidence with no method, is
+/// ignored rather than treated as a contradiction.
+fn acquisition_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'static str, String)> {
+    let mut hits = BTreeSet::new();
+    let mut refs = BTreeSet::new();
+    let dda = Regex::new(r"data[- ]dependent|\bdda\b|\btop[- ]?\d{1,2}\b").unwrap();
+    let dia = Regex::new(
+        r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef|\b(?:hdmse|mse)\b|\ball[- ]ion\b",
+    )
+    .unwrap();
+    for item in evidence {
+        let source = format!("{} {}", item.source_kind, item.source_label).to_ascii_lowercase();
+        if !(source.contains("publication")
+            || source.contains("manuscript")
+            || source.contains("supplement"))
+        {
+            continue;
+        }
+        let text = item.text.to_ascii_lowercase();
+        let (d, i) = (dda.is_match(&text), dia.is_match(&text));
+        if d ^ i {
+            hits.insert(if d { "dda" } else { "dia" });
+            refs.insert(item.id.clone());
+        }
+    }
+    (hits.len() == 1).then(|| {
+        if hits.contains("dda") {
+            (
+                "NT=data-dependent acquisition;AC=PRIDE:0000627",
+                format!("publication/supplement evidence {:?}", refs),
+            )
+        } else {
+            (
+                "Data-independent acquisition",
+                format!("publication/supplement evidence {:?}", refs),
+            )
+        }
+    })
+}
+
+/// Recover one label chemistry from publication or supplement evidence only
+/// when all recognized evidence items agree.  This avoids broadcasting a label
+/// mentioned for a comparison arm or an unrelated assay.
+fn label_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'static str, String)> {
+    let patterns = [
+        (
+            "tmt",
+            Regex::new(r"\btmt(?:pro)?(?:[ -]?\d+[ -]?plex)?\b|tandem mass tags?").unwrap(),
+            "NT=TMT;AC=PRIDE:0000314",
+        ),
+        (
+            "itraq",
+            Regex::new(r"\bitraq(?:[ -]?\d+[ -]?plex)?\b").unwrap(),
+            "NT=iTRAQ;AC=PRIDE:0000315",
+        ),
+        (
+            "silac",
+            Regex::new(r"\bsilac\b").unwrap(),
+            "NT=SILAC;AC=PRIDE:0000316",
+        ),
+        (
+            "dimethyl",
+            Regex::new(r"reductive(?:ly)? dimethyl|dimethyl(?:ation)? label").unwrap(),
+            "NT=dimethyl labeling;AC=PRIDE:0000317",
+        ),
+    ];
+    let mut hits = BTreeSet::new();
+    let mut refs = BTreeSet::new();
+    for item in evidence {
+        let source = format!("{} {}", item.source_kind, item.source_label).to_ascii_lowercase();
+        if !(source.contains("publication")
+            || source.contains("manuscript")
+            || source.contains("supplement"))
+        {
+            continue;
+        }
+        let text = item.text.to_ascii_lowercase();
+        let found: Vec<_> = patterns
+            .iter()
+            .filter(|(_, re, _)| re.is_match(&text))
+            .map(|(n, _, _)| *n)
+            .collect();
+        if found.len() == 1 {
+            hits.insert(found[0]);
+            refs.insert(item.id.clone());
+        }
+    }
+    if hits.len() != 1 {
+        return None;
+    }
+    let name = hits.iter().next().copied().unwrap();
+    patterns
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, _, term)| (*term, format!("publication/supplement evidence {:?}", refs)))
+}
+
 /// SDRF instrument term from the PRIDE project record (`name|accession`).
 fn instrument_term(fact: &str) -> Option<String> {
     let accession = fact.split('|').nth(1)?.trim();
     accession
         .starts_with("MS:")
         .then(|| format!("NT={};AC={accession}", name_of(fact)))
+}
+
+/// Instrument named by an explicit protocol branch and an unambiguous file
+/// family.  This is deliberately narrower than project-wide instrument
+/// fallback: methods can name different instruments for DIA, TMT, and SILAC
+/// acquisitions, while deposited split files often carry only the branch
+/// token in their names.  The value is used only when the protocol names one
+/// instrument for that branch and the file name selects that branch.
+pub(crate) fn branch_instrument_from_protocol(
+    facts: &ProjectFacts,
+    data_file: &str,
+) -> Option<(String, String)> {
+    let protocol =
+        format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
+    let file = file_stem(data_file).to_ascii_lowercase();
+
+    let autoflex_mzxml = protocol.contains("all mass spectra were acquired with an autoflex")
+        && data_file.to_ascii_lowercase().ends_with(".mzxml");
+    if autoflex_mzxml {
+        return Some((
+            "NT=autoflex;AC=MS:1001555".into(),
+            "mzXML file matched the protocol's explicit Autoflex acquisition".into(),
+        ));
+    }
+    let q_exactive_hfx = (protocol.contains("q-exactive hf-x")
+        || protocol.contains("q exactive hf-x"))
+        && (file.contains("tmt") || data_file.to_ascii_lowercase().ends_with(".sf3"));
+    if q_exactive_hfx {
+        return Some((
+            "NT=Q Exactive HF-X;AC=MS:1002877".into(),
+            "TMT/SF3 file matched the protocol's Q Exactive HF-X method".into(),
+        ));
+    }
+
+    let tmt_branch = file.contains("tmt")
+        && protocol.contains("tandem-mass-tag")
+        && protocol.contains("orbitrap fusion lumos");
+    if tmt_branch {
+        return Some((
+            "NT=Orbitrap Fusion Lumos;AC=MS:1002732".into(),
+            "TMT filename branch matched the protocol's Orbitrap Fusion LUMOS method".into(),
+        ));
+    }
+
+    let dia_branch = (file.contains("chromfract") || file.contains("boxcar"))
+        && protocol.contains("data independent acquisition")
+        && protocol.contains("orbitrap fusion")
+        && !protocol.contains("orbitrap fusion lumos");
+    dia_branch.then(|| {
+        (
+            "NT=Orbitrap Fusion;AC=MS:1002416".into(),
+            "DIA filename branch matched the protocol's Orbitrap Fusion method".into(),
+        )
+    })
+}
+
+/// Recover the same branch-scoped instrument mapping directly from trusted
+/// source-text evidence. The scientific agent persists evidence items even
+/// when the late projection context has no materialized `ProjectFacts`, so
+/// this fallback keeps the conclusion instead of requiring the agent to repeat
+/// the reasoning. Only publication/manuscript/supplement text is eligible.
+pub(crate) fn branch_instrument_from_evidence(
+    evidence: &[crate::EvidenceItem],
+    data_file: &str,
+) -> Option<(String, String)> {
+    let protocol = evidence
+        .iter()
+        .filter(|item| {
+            let source = format!("{} {}", item.source_kind, item.source_label).to_ascii_lowercase();
+            source.contains("publication")
+                || source.contains("manuscript")
+                || source.contains("supplement")
+                || (source.contains("pride_project")
+                    && (source.contains("sampleprocessingprotocol")
+                        || source.contains("dataprocessingprotocol")))
+        })
+        .map(|item| item.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if protocol.is_empty() {
+        return None;
+    }
+    branch_instrument_from_protocol(
+        &ProjectFacts {
+            sample_protocol: protocol,
+            ..ProjectFacts::default()
+        },
+        data_file,
+    )
+}
+
+fn add_proven_instrument_filename_families(
+    table: &mut HashMap<(String, String), (String, String)>,
+    files: &BTreeSet<String>,
+) {
+    let token_re =
+        Regex::new(r"(?:^|_)([A-Za-z]+[0-9]+)(?:_|\.)").expect("static filename token regex");
+    let mut families: HashMap<String, (String, String, usize)> = HashMap::new();
+    for ((file, field), (value, source)) in table.iter() {
+        if field != "instrument" {
+            continue;
+        }
+        for token in token_re
+            .captures_iter(file)
+            .map(|capture| capture[1].to_ascii_lowercase())
+        {
+            let entry = families
+                .entry(token)
+                .or_insert_with(|| (value.clone(), source.clone(), 0));
+            if entry.0 == *value {
+                entry.2 += 1;
+            } else {
+                entry.2 = 0;
+            }
+        }
+    }
+    let proven: Vec<(String, String, String)> = families
+        .into_iter()
+        .filter(|(_, (_, _, count))| *count >= 2)
+        .map(|(token, (value, source, _))| (token, value, source))
+        .collect();
+    for file in files {
+        let lower = file.to_ascii_lowercase();
+        if table.contains_key(&(lower.clone(), "instrument".into())) {
+            continue;
+        }
+        let Some((token, value, source)) = proven.iter().find(|(token, _, _)| {
+            lower
+                .split('_')
+                .any(|part| part.eq_ignore_ascii_case(token))
+        }) else {
+            continue;
+        };
+        table.insert(
+            (lower, "instrument".into()),
+            (
+                value.clone(),
+                format!("{source}; repeated filename family {token}"),
+            ),
+        );
+    }
 }
 
 /// Instrument vendor of a PRIDE instrument name, when exactly one matches.
@@ -1890,7 +2402,44 @@ fn injection_index_replicates(files: &[String], declared: Option<u32>) -> HashMa
         return HashMap::new();
     }
     let token = Regex::new(r"(?i)(?:^|[_\-. ])n0*(\d{1,2})(?:[_\-. ]|$)").unwrap();
-    let counter = Regex::new(r"_\d+$").unwrap();
+    // Some depositors encode the biological sample as `n1` and put the
+    // technical ordinal after it: `sample_n1_2_3259`. Handle that layout
+    // before the older `sample_1_n2_5996` layout, where `n2` is the ordinal.
+    let grouped_n = Regex::new(r"(?i)^(.*[_\-.]n0*\d{1,2})[_\-.](\d+)[_\-.]\d+$").unwrap();
+    let mut grouped = BTreeMap::<String, Vec<(String, u32)>>::new();
+    if files.iter().all(|file| grouped_n.is_match(file_stem(file))) {
+        for file in files {
+            let stem = file_stem(file);
+            let Some(caps) = grouped_n.captures(stem) else {
+                return HashMap::new();
+            };
+            let Ok(n) = caps[2].parse::<u32>() else {
+                return HashMap::new();
+            };
+            if n == 0 || n > expected {
+                return HashMap::new();
+            }
+            grouped
+                .entry(caps[1].to_ascii_lowercase())
+                .or_default()
+                .push((file.clone(), n));
+        }
+        if grouped.len() >= 2
+            && grouped.values().all(|members| {
+                let numbers: BTreeSet<u32> = members.iter().map(|(_, n)| *n).collect();
+                members.len() == expected as usize
+                    && numbers.len() == expected as usize
+                    && numbers.iter().copied().eq(1..=expected)
+            })
+        {
+            return grouped
+                .values()
+                .flatten()
+                .map(|(file, n)| (file.clone(), n.to_string()))
+                .collect();
+        }
+    }
+    let counter = Regex::new(r"(?:[_\-.]\d+){1,2}$").unwrap();
     let mut groups: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
     for file in files {
         let stem = file_stem(file);
@@ -1925,6 +2474,285 @@ fn injection_index_replicates(files: &[String], declared: Option<u32>) -> HashMa
         .values()
         .flatten()
         .map(|(file, n)| (file.clone(), n.to_string()))
+        .collect()
+}
+
+/// Infer technical replicate numbers from complete repeated filename groups
+/// when the protocol explicitly declares injection-scope technical duplicates
+/// or triplicates. This is deliberately stricter than occurrence numbering:
+/// every group must contain exactly the declared number of files, and every
+/// file in the project must belong to one such group.
+fn repeated_suffix_replicates(
+    files: &[String],
+    injection_tech_reps: bool,
+    declared: Option<u32>,
+) -> HashMap<String, String> {
+    if !injection_tech_reps {
+        return HashMap::new();
+    }
+    let expected = declared.unwrap_or(2);
+    if expected < 2 {
+        return HashMap::new();
+    }
+
+    // Some depositors encode a two-injection pair as `sample.raw` and
+    // `sample_2.raw`, while the sample identifier itself may already end in a
+    // number (`MS150046_1.raw` and `MS150046_1_2.raw`). Require complete pairs
+    // across every file before assigning numbers, so a terminal `_2` that is
+    // merely part of a sample name is never treated as a replicate.
+    if expected == 2 {
+        let by_stem = files
+            .iter()
+            .map(|file| (file_stem(file).to_ascii_lowercase(), file.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let mut groups = BTreeMap::<String, Vec<String>>::new();
+        for file in files {
+            let stem = file_stem(file).to_ascii_lowercase();
+            let Some(base) = stem.strip_suffix("_2") else {
+                continue;
+            };
+            let Some(base_file) = by_stem.get(base) else {
+                continue;
+            };
+            groups
+                .entry(base.to_string())
+                .or_default()
+                .extend([base_file.clone(), file.clone()]);
+        }
+        if groups.len() >= 2 && groups.values().all(|members| members.len() == 2) {
+            let mut out = HashMap::new();
+            for members in groups.values() {
+                out.insert(members[0].clone(), "1".into());
+                out.insert(members[1].clone(), "2".into());
+            }
+            return out;
+        }
+    }
+
+    if declared.is_none() {
+        return HashMap::new();
+    }
+    let suffixes = [
+        Regex::new(r"(?:[_\-.]\d+){2}$").unwrap(),
+        Regex::new(r"(?:[_\-.]\d+){1}$").unwrap(),
+    ];
+    for suffix in suffixes {
+        let mut groups = BTreeMap::<String, Vec<String>>::new();
+        for file in files {
+            let stem = file_stem(file).to_ascii_lowercase();
+            let prefix = suffix.replace(&stem, "");
+            if prefix == stem || prefix.trim_matches(['_', '-', '.']).is_empty() {
+                // A project can contain one-injection files alongside a
+                // complete repeated-suffix family. Ignore those singleton
+                // names here and let the caller assign them replicate 1.
+                continue;
+            }
+            groups
+                .entry(prefix.into_owned())
+                .or_default()
+                .push(file.clone());
+        }
+        if groups.len() < 2
+            || groups
+                .values()
+                .any(|members| members.len() != expected as usize)
+        {
+            continue;
+        }
+        let mut out = HashMap::new();
+        for members in groups.values_mut() {
+            members.sort_by_key(|file| file.to_ascii_lowercase());
+            for (ordinal, file) in members.iter().enumerate() {
+                out.insert(file.clone(), (ordinal + 1).to_string());
+            }
+        }
+        if groups.len() >= 2 && out.len() >= expected as usize * 2 {
+            return out;
+        }
+    }
+    HashMap::new()
+}
+
+/// Infer technical replicate ordinals when the acquisition identifier changes
+/// but the semantic sample name repeats. This occurs in deposits such as
+/// `HFX25-4744_Tieze_BDBB1_Lipo.raw`, where three files share the same sample
+/// descriptor, and in deposits whose final `_1`/`_2`/`_3` suffix is the
+/// injection ordinal after a changing acquisition identifier.
+///
+/// The rule is deliberately narrow: injection-scope replicate wording and a
+/// declared count are required, at least two complete groups must exist, each
+/// group must contain exactly the declared count, and normalized suffix groups
+/// must contain every ordinal from 1 through the declared count. Incomplete
+/// groups remain unresolved and can be assigned only the conservative
+/// singleton value by the caller.
+fn semantic_filename_replicates(
+    files: &[String],
+    injection_tech_reps: bool,
+    declared: Option<u32>,
+) -> HashMap<String, String> {
+    if !injection_tech_reps {
+        return HashMap::new();
+    }
+    let Some(expected) = declared.filter(|n| *n >= 2) else {
+        return HashMap::new();
+    };
+    let acquisition = Regex::new(r"(?i)^[a-z][a-z0-9]*-\d+_(.+)$")
+        .expect("static acquisition-prefixed filename regex");
+    let ordinal_suffix =
+        Regex::new(r"(?i)^(.+?)[_-](\d+)$").expect("static semantic filename ordinal regex");
+    let mut exact = BTreeMap::<String, Vec<String>>::new();
+    let mut suffixed = BTreeMap::<String, Vec<(String, u32)>>::new();
+    for file in files {
+        let stem = file_stem(file);
+        let Some(caps) = acquisition.captures(stem) else {
+            continue;
+        };
+        let descriptor = caps[1].to_string();
+        exact
+            .entry(descriptor.clone())
+            .or_default()
+            .push(file.clone());
+        if let Some(suffix) = ordinal_suffix.captures(&descriptor) {
+            let Ok(number) = suffix[2].parse::<u32>() else {
+                continue;
+            };
+            suffixed
+                .entry(suffix[1].to_ascii_lowercase())
+                .or_default()
+                .push((file.clone(), number));
+        }
+    }
+
+    let mut out = HashMap::new();
+    let mut complete_groups = 0usize;
+    for members in exact.values() {
+        if members.len() != expected as usize {
+            continue;
+        }
+        let mut members = members.clone();
+        members.sort_by_key(|file| file.to_ascii_lowercase());
+        for (ordinal, file) in members.into_iter().enumerate() {
+            out.insert(file, (ordinal + 1).to_string());
+        }
+        complete_groups += 1;
+    }
+    for members in suffixed.values() {
+        let numbers = members
+            .iter()
+            .map(|(_, number)| *number)
+            .collect::<BTreeSet<_>>();
+        if members.len() != expected as usize
+            || numbers.len() != expected as usize
+            || !numbers.iter().copied().eq(1..=expected)
+        {
+            continue;
+        }
+        for (file, number) in members {
+            out.insert(file.clone(), number.to_string());
+        }
+        complete_groups += 1;
+    }
+    if complete_groups >= 2 {
+        out
+    } else {
+        HashMap::new()
+    }
+}
+
+/// A complete repeated-suffix family proves the technical replicate ordinal
+/// for that family. Other files in the same project can be single deposited
+/// injections, especially when the protocol describes separate acquisition
+/// branches. Assign `1` only to those files when they have no replicate/run
+/// token and share the same file format as the proven family. A lone deposited
+/// mzML/mzXML companion is also treated as one conservative derived-file row.
+/// This never invents a 2/3 value and does not affect projects without complete
+/// groups.
+fn singleton_technical_replicates(
+    files: &[String],
+    repeated: &HashMap<String, String>,
+    injection_tech_reps: bool,
+) -> HashMap<String, String> {
+    if !injection_tech_reps || repeated.is_empty() {
+        return HashMap::new();
+    }
+    let extensions = repeated
+        .keys()
+        .map(|file| {
+            file.rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase())
+                .unwrap_or_default()
+        })
+        .collect::<BTreeSet<_>>();
+    let derived_singletons = files
+        .iter()
+        .filter(|file| !repeated.contains_key(*file))
+        .filter(|file| {
+            file.rsplit_once('.')
+                .map(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "mzml" | "mzxml"))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let allow_derived_singleton = derived_singletons.len() == 1;
+    files
+        .iter()
+        .filter(|file| !repeated.contains_key(*file))
+        .filter(|file| {
+            file.rsplit_once('.')
+                .map(|(_, ext)| {
+                    extensions.contains(&ext.to_ascii_lowercase())
+                        || (allow_derived_singleton
+                            && derived_singletons.contains(*file)
+                            && matches!(ext.to_ascii_lowercase().as_str(), "mzml" | "mzxml"))
+                })
+                .unwrap_or(false)
+        })
+        .filter(|file| technical_replicate_number(file).is_none())
+        .filter(|file| {
+            let stem = file_stem(file).to_ascii_lowercase();
+            !Regex::new(r"(?i)(?:^|[_\-. ])(?:run|rep|repeat|inj|injection)[_\-]?\d+")
+                .expect("static singleton technical replicate token regex")
+                .is_match(&stem)
+        })
+        .cloned()
+        .map(|file| (file, "1".into()))
+        .collect()
+}
+
+/// A deposited archive can contain all injections of one experimental arm,
+/// with a filename such as `arm_1to4.7z`. When the protocol explicitly states
+/// the same technical-replicate count, the SDRF row represents the archive
+/// bundle rather than an individual member injection. Use technical replicate
+/// 1 for that row and do not fabricate four unlinked rows.
+fn archive_bundle_technical_replicates(
+    files: &[String],
+    injection_tech_reps: bool,
+    declared: Option<u32>,
+    protocol_text: &str,
+) -> HashMap<String, String> {
+    let Some(expected) = declared else {
+        return HashMap::new();
+    };
+    if !injection_tech_reps || expected < 2 || files.len() < 2 {
+        return HashMap::new();
+    }
+    let re =
+        Regex::new(r"(?i)_1to(\d+)(?:\.[^.]+)?$").expect("static archive replicate range regex");
+    let lower_protocol = protocol_text.to_ascii_lowercase();
+    if !lower_protocol.contains("technical replicate")
+        || !files.iter().all(|file| {
+            re.captures(file)
+                .and_then(|capture| capture.get(1))
+                .and_then(|value| value.as_str().parse::<u32>().ok())
+                == Some(expected)
+        })
+    {
+        return HashMap::new();
+    }
+    files
+        .iter()
+        .cloned()
+        .map(|file| (file, "1".into()))
         .collect()
 }
 
@@ -2021,6 +2849,18 @@ fn generic_run_label(facts: &ProjectFacts, files: &[String]) -> Option<(&'static
     .to_ascii_lowercase();
     let turbo_tmt = Regex::new(r"\bturbo\s*-?\s*tmt\b").unwrap();
     let text = turbo_tmt.replace_all(&text, " ");
+    if explicit_isotope_label(&text)
+        && !Regex::new(
+            r"\btmt(?:pro)?\b|\btmt(?:pro)?\d|tandem mass tag|itraq|\bsilac\b|\bdimethyl\b",
+        )
+        .unwrap()
+        .is_match(&text)
+    {
+        return Some((
+            "NT=isotope labeling;AC=PRIDE:0000310",
+            "the project text explicitly names isotope labeling of the analyzed material".into(),
+        ));
+    }
     let tmt = Regex::new(r"\btmt(?:pro)?\b|\btmt(?:pro)?\d|tandem mass tag").unwrap();
     let other =
         Regex::new(r"itraq|silac|dimethyl|\bicat\b|neucode|\b15n\b|metabolic(?:ally)? label")
@@ -2073,6 +2913,39 @@ fn generic_run_label(facts: &ProjectFacts, files: &[String]) -> Option<(&'static
     None
 }
 
+/// Recognize explicit isotope-labeling claims without treating every isotope
+/// mention as a sample label. 15N and heavy-lysine claims require a labeling
+/// context. Internal standards such as QconCAT are intentionally excluded
+/// because they do not establish that the biological sample was labeled.
+fn explicit_isotope_label(text: &str) -> bool {
+    let text = text
+        .to_ascii_lowercase()
+        .replace("labelled", "labeled")
+        .chars()
+        .map(|c| match c {
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2212}' => '-',
+            other => other,
+        })
+        .collect::<String>();
+    let fifteen_n = Regex::new(
+        r"\b(?:15n|n15|13c|c13)\b[^.]{0,80}\b(?:metabolic(?:ally)?\s+)?label(?:ed|ing)?\b|\blabel(?:ed|ing)?\b[^.]{0,80}\b(?:15n|n15|13c|c13)\b",
+    )
+    .unwrap()
+    .is_match(&text);
+    let heavy_lysine = Regex::new(
+        r"(?:isotope|stable isotope)[ -]+label(?:ed|ing)?[^.]{0,80}\bheavy lysine\b|\bheavy lysine\b[^.]{0,80}(?:isotope|stable isotope)",
+    )
+    .unwrap()
+    .is_match(&text);
+    let heavy_reference_peptides = Regex::new(r"\bheavy[ -]+labeled[ -]+reference peptides?\b")
+        .unwrap()
+        .is_match(&text)
+        && Regex::new(r"\b(?:added|spiked|to the samples?|endogenous counterparts?)\b")
+            .unwrap()
+            .is_match(&text);
+    fifteen_n || heavy_lysine || heavy_reference_peptides
+}
+
 /// True when no labeling reagent word occurs in the project record or the
 /// data file names. On the manually curated SDRFs of sdrf-annotated-datasets,
 /// the curated label is then label free in 0.994 of the projects (4576/4602,
@@ -2104,10 +2977,32 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     // Orbitrap TurboTMT option names an instrument setting ("TurboTMT was
     // set as off"), not a reagent.
     let nmr_sentence = Regex::new(r"(?i)[^.;]*\bnmr\b[^.;]*").unwrap();
+    let dimethyl_solvent = Regex::new(r"(?i)\bdimethyl\s*(?:sulfoxide|formamide)\b").unwrap();
+    let labeled_standard = Regex::new(
+        r"(?i)[^.;!?]*(?:synthetic peptide|internal(?:\s+\w+){0,2}\s+standard|spiked|spike[d]?|heavy synthetic)[^.;!?]*[.;!?]?",
+    )
+    .unwrap();
     let label_reagent = Regex::new(
         r"(?i)\btmt\b|itraq|silac|dimethyl|icat|icpl|neucode|isobaric|reporter ion|tandem mass tag",
     )
     .unwrap();
+    let mask_non_proteomic_biotin = |text: &str| {
+        text.split_inclusive(|c: char| matches!(c, '.' | ';' | '!' | '?'))
+            .map(|segment| {
+                let lower = segment.to_ascii_lowercase();
+                let rna_pull_down = lower.contains("rna")
+                    || lower.contains("linc")
+                    || lower.contains("pull-down")
+                    || lower.contains("pull down")
+                    || lower.contains("transcription");
+                if lower.contains("biotin") && rna_pull_down {
+                    " ".to_string()
+                } else {
+                    segment.to_string()
+                }
+            })
+            .collect::<String>()
+    };
     let prose = [
         &facts.title,
         &facts.description,
@@ -2116,7 +3011,10 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     ]
     .into_iter()
     .map(|field| {
-        let field = crosslinker.replace_all(field, " ");
+        let field = mask_non_proteomic_biotin(field);
+        let field = crosslinker.replace_all(&field, " ");
+        let field = dimethyl_solvent.replace_all(&field, " ");
+        let field = labeled_standard.replace_all(&field, " ");
         nmr_sentence
             .replace_all(&field, |caps: &regex::Captures| {
                 if label_reagent.is_match(&caps[0]) {
@@ -2131,6 +3029,9 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     .join(" ");
     let turbo_tmt = Regex::new(r"(?i)\bturbo\s*-?\s*tmt\b").unwrap();
     let prose = turbo_tmt.replace_all(&prose, " ");
+    if explicit_isotope_label(&prose) {
+        return false;
+    }
     if re.is_match(&prose) || files.iter().any(|f| file_re.is_match(&f.replace('_', " "))) {
         return false;
     }
@@ -2184,7 +3085,16 @@ fn dda_by_absence(facts: &ProjectFacts, files: &[String]) -> Option<(&'static st
 /// curated cleavage agents contain this enzyme (Trypsin/P counts as trypsin)
 /// in 0.986 of the projects with one named enzyme (3964/4019, even
 /// accessions) and 0.986 (3959/4017, odd).
-fn protocol_enzyme(facts: &ProjectFacts) -> Option<(String, String)> {
+///
+/// When the compact project protocols omit the digestion step, use manuscript
+/// or supplement evidence only if all relevant evidence items agree on one
+/// recognized enzyme. This avoids broadcasting a protease mentioned in an
+/// unrelated assay or a lysis reagent while recovering common publication-only
+/// method details.
+fn protocol_enzyme(
+    facts: &ProjectFacts,
+    evidence: &[crate::EvidenceItem],
+) -> Option<(String, String)> {
     let own = format!("{}\n{}", facts.sample_protocol, facts.data_protocol);
     let enzymes = named_enzymes(&own);
     if !enzymes.is_empty() {
@@ -2248,12 +3158,55 @@ fn protocol_enzyme(facts: &ProjectFacts) -> Option<(String, String)> {
     // one other accession: the referenced protocols name one enzyme in 5
     // projects (even accessions), and it is the curated enzyme in 5. There is
     // no such odd project.
-    one_enzyme(&facts.referenced_protocol).map(|t| {
-        (
-            t.to_string(),
+    if let Some(term) = one_enzyme(&facts.referenced_protocol) {
+        return Some((
+            term.to_string(),
             "the protocol of the referenced project names one enzyme".to_string(),
-        )
-    })
+        ));
+    }
+
+    let mut manuscript_terms = BTreeSet::new();
+    let mut sources = BTreeSet::new();
+    for item in evidence {
+        let source = format!("{} {}", item.source_kind, item.source_label).to_ascii_lowercase();
+        let is_method_source = [
+            "protocol",
+            "manuscript",
+            "publication",
+            "fulltext",
+            "supplement",
+            "methods",
+        ]
+        .iter()
+        .any(|marker| source.contains(marker));
+        if !is_method_source {
+            continue;
+        }
+        let terms = named_enzymes(&item.text);
+        if terms.is_empty() {
+            continue;
+        }
+        for term in terms {
+            manuscript_terms.insert(term);
+        }
+        sources.insert(item.id.clone());
+    }
+    if manuscript_terms.len() == 1 {
+        return manuscript_terms
+            .into_iter()
+            .next()
+            .filter(|term| !term.trim().is_empty())
+            .map(|term| {
+                (
+                    term.to_string(),
+                    format!(
+                        "manuscript or supplement evidence items {:?} name one recognized enzyme",
+                        sources
+                    ),
+                )
+            });
+    }
+    None
 }
 
 const TRYPSIN: &str = "NT=Trypsin;AC=MS:1001251";
@@ -2285,7 +3238,14 @@ const ENZYMES: &[(&str, &str)] = &[
 /// PSI-MS terms of the enzymes that `text` names (empty for an enzyme
 /// without a term here).
 fn named_enzymes(text: &str) -> Vec<&'static str> {
-    let text = text.to_lowercase();
+    let text = text
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2212}' => '-',
+            other => other,
+        })
+        .collect::<String>();
     ENZYMES
         .iter()
         .filter(|(re, _)| Regex::new(re).unwrap().is_match(&text))
@@ -2425,6 +3385,10 @@ pub(crate) fn project_to_templates(
     // SCIEX `.wiff.scan` files are part of the `.wiff` acquisition, not runs.
     let data_col = headers.iter().position(|h| h == "comment[data file]");
     let injection_tech_reps = mentions_technical_replicates(&evidence.template_context.facts);
+    let technical_replicate_mentioned =
+        format!("{}\n{}", facts.sample_protocol, facts.data_protocol)
+            .to_ascii_lowercase()
+            .contains("technical replicate");
     let listed: BTreeSet<String> = data_col
         .map(|j| rows.iter().map(|r| r[j].to_ascii_lowercase()).collect())
         .unwrap_or_default();
@@ -2463,7 +3427,12 @@ pub(crate) fn project_to_templates(
         ));
     }
     let (mut project_rows, multiplex_expanded) =
-        match crate::template_multiplex::expand_multiplex_rows(headers, &rows, facts) {
+        match crate::template_multiplex::expand_multiplex_rows(
+            headers,
+            &rows,
+            facts,
+            &evidence.manuscript_sources,
+        ) {
             Some((expanded, expansion_issues)) => {
                 issues.extend(expansion_issues);
                 (expanded, true)
@@ -2506,6 +3475,10 @@ pub(crate) fn project_to_templates(
             .enumerate()
             .filter(|(_, h)| h.as_str() == name)
             .any(|(j, _)| project_rows.iter().any(|r| !is_missing(&r[j])))
+            || evidence.metadata_scaffold.row_values.iter().any(|v| {
+                crate::metadata_scaffold_header(&v.field).is_some_and(|header| header == name)
+                    && !is_missing(&v.value)
+            })
     };
     let mut names: Vec<String> = Vec::new();
     // Optional columns that a source can fill. They are added here and
@@ -2582,7 +3555,9 @@ pub(crate) fn project_to_templates(
 
     // Dataset-level values from project metadata.
     let organism_names: Vec<String> = facts.organisms.iter().map(|o| organism_name(o)).collect();
-    let organism = single(organism_names.iter()).or_else(|| species_of_strain(&organism_names));
+    let organism = single(organism_names.iter())
+        .or_else(|| species_of_strain(&organism_names))
+        .or_else(|| contextual_sample_organism(facts));
     // The human-gut template is the template of human gut samples: the host
     // is human by definition. On the manually curated SDRFs of
     // sdrf-annotated-datasets of projects that the template detection rule
@@ -2605,8 +3580,9 @@ pub(crate) fn project_to_templates(
     let fractionated = mentions_fractionation(facts);
     let declared_fraction_count = declared_fraction_count(facts);
     let tech_reps = injection_tech_reps;
-    let acquisition = acquisition_from_text(facts);
-    let enzyme = protocol_enzyme(facts);
+    let acquisition =
+        acquisition_from_text(facts).or_else(|| acquisition_from_evidence(&evidence.evidence));
+    let enzyme = protocol_enzyme(facts, &evidence.evidence);
     let files: Vec<String> = data_col
         .map(|j| project_rows.iter().map(|r| r[j].clone()).collect())
         .unwrap_or_default();
@@ -2618,7 +3594,12 @@ pub(crate) fn project_to_templates(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    let unique_file_set: BTreeSet<String> = unique_files.iter().cloned().collect();
     let run_label_organism = run_label_organisms(facts, &ctx.run_labels, &unique_files);
+    let mut explicit_run_values = explicit_run_label_values(&ctx.run_labels, &unique_files);
+    for (key, value) in explicit_run_label_free_values(&ctx.run_labels, &unique_files) {
+        explicit_run_values.entry(key).or_insert(value);
+    }
     let run_reps = run_token_replicates(&unique_files, tech_reps);
     let repeat_reps = paired_repeat_replicates(&unique_files, tech_reps);
     let sample_reps = sample_suffix_replicates(&unique_files, tech_reps);
@@ -2629,10 +3610,35 @@ pub(crate) fn project_to_templates(
             .to_ascii_lowercase()
             .contains("label-free peptides from prmt1 immunoprecipitation");
     let legacy_four_project = !legacy_four_reps.is_empty();
-    let declared_tech_reps = tech_reps.then(|| declared_technical_replicate_count(facts));
+    let protocol_declared_tech_reps = declared_technical_replicate_count(facts);
+    let declared_tech_reps = tech_reps.then_some(protocol_declared_tech_reps);
     let injection_reps = injection_index_replicates(&unique_files, declared_tech_reps.flatten());
+    let repeated_suffix_reps = repeated_suffix_replicates(
+        &unique_files,
+        injection_tech_reps || technical_replicate_mentioned,
+        declared_tech_reps.flatten(),
+    );
+    let semantic_reps = semantic_filename_replicates(
+        &unique_files,
+        injection_tech_reps || technical_replicate_mentioned,
+        declared_tech_reps.flatten(),
+    );
+    let mut proven_tech_reps = repeated_suffix_reps.clone();
+    proven_tech_reps.extend(semantic_reps.clone());
+    let singleton_tech_reps = singleton_technical_replicates(
+        &unique_files,
+        &proven_tech_reps,
+        injection_tech_reps || technical_replicate_mentioned,
+    );
+    let archive_bundle_reps = archive_bundle_technical_replicates(
+        &unique_files,
+        injection_tech_reps || technical_replicate_mentioned,
+        protocol_declared_tech_reps,
+        &protocol_text,
+    );
     let label_free_by_absence = no_label_reagent(facts, &files);
-    let generic_run_label = generic_run_label(facts, &files);
+    let generic_run_label =
+        generic_run_label(facts, &files).or_else(|| label_from_evidence(&evidence.evidence));
     // The DDA default does not apply when detection declared the DIA template
     // (its evidence can be a project keyword that `dda_by_absence` does not
     // read).
@@ -2672,6 +3678,7 @@ pub(crate) fn project_to_templates(
             (v.value.trim().to_string(), v.source.clone()),
         );
     }
+    add_proven_instrument_filename_families(&mut table, &unique_file_set);
     let table_tech_files: BTreeSet<String> = unique_files
         .iter()
         .filter(|file| {
@@ -2706,6 +3713,9 @@ pub(crate) fn project_to_templates(
         .chain(sample_reps.keys())
         .chain(lettered_reps.keys())
         .chain(injection_reps.keys())
+        .chain(repeated_suffix_reps.keys())
+        .chain(semantic_reps.keys())
+        .chain(singleton_tech_reps.keys())
         .cloned()
         .chain(
             unique_files
@@ -2732,13 +3742,20 @@ pub(crate) fn project_to_templates(
         inferred
     };
     if !unique_files.is_empty()
-        && (!tech_reps
+        && (columns
+            .iter()
+            .any(|column| column.name == "comment[technical replicate]")
+            || tech_reps
             || covered_tech_files.len() == unique_files.len()
             || (lettered_prmt1_project && !covered_tech_files.is_empty()))
         && !ordered
             .iter()
             .any(|name| name == "comment[technical replicate]")
     {
+        // Injection-scope evidence establishes that this is a required
+        // technical-replicate field even when the available evidence cannot
+        // assign a number to each file. Keep the column and retain
+        // `not available` per row rather than dropping the schema field.
         let at = ordered
             .iter()
             .position(|name| name == "comment[sdrf version]")
@@ -2805,6 +3822,7 @@ pub(crate) fn project_to_templates(
         } else {
             None
         };
+        let branch_instrument = branch_instrument_from_protocol(facts, &data_file);
         // Cell line of the row: the value in the SDRF draft, else a
         // depositor table value, else the one cell line that the file name
         // and the project text both name, else the cell line of the files
@@ -2889,23 +3907,46 @@ pub(crate) fn project_to_templates(
                     value = declarations.get(template_k).cloned().unwrap_or_default();
                     template_k += 1;
                 }
-                "characteristics[organism]"
-                    if facts.organisms.len() >= 2 && mixed_sample_name(&data_file) =>
-                {
-                    if existing != "not applicable" {
-                        set(
-                            "not applicable".into(),
-                            "data file name names a mixed sample (two taxa, or a HYE ratio tag) in a project with several PRIDE organisms".into(),
-                        );
+                "characteristics[organism]" => {
+                    let row_value = table_value(&data_file, "organism")
+                        .map(|(v, source)| (v.clone(), format!("depositor table {source}")))
+                        .or_else(|| filename_organism(&data_file, facts))
+                        .or_else(|| {
+                            run_label_organism
+                                .get(&data_file.to_ascii_lowercase())
+                                .cloned()
+                        });
+                    if facts.organisms.len() >= 2 && mixed_sample_name(&data_file) {
+                        if existing != "not applicable" {
+                            set(
+                                "not applicable".into(),
+                                "data file name names a mixed sample (two taxa, or a HYE ratio tag) in a project with several PRIDE organisms".into(),
+                            );
+                        }
+                    } else if let Some((v, source)) = row_value {
+                        // A project-level organism can already be present in the
+                        // draft. Replace it only when a row-scoped source is
+                        // available, never when the row has a distinct concrete
+                        // assignment of its own.
+                        let existing_is_project_value = facts
+                            .organisms
+                            .iter()
+                            .map(|fact| organism_name(fact))
+                            .any(|fact| fact.eq_ignore_ascii_case(existing.trim()));
+                        if is_missing(&existing)
+                            || (facts.organisms.len() >= 2 && existing_is_project_value)
+                        {
+                            set(v, source);
+                        }
+                    } else if is_missing(&existing) {
+                        if let Some(v) = &organism {
+                            set(v.clone(), "project.organisms".into());
+                        }
                     }
                 }
-                "characteristics[organism]" if is_missing(&existing) => {
-                    if let Some((v, source)) =
-                        run_label_organism.get(&data_file.to_ascii_lowercase())
-                    {
-                        set(v.clone(), source.clone());
-                    } else if let Some(v) = &organism {
-                        set(v.clone(), "project.organisms".into());
+                "characteristics[organism part]" if is_missing(&existing) => {
+                    if let Some((v, source)) = table_value(&data_file, "organism_part") {
+                        set(v.clone(), format!("depositor table {source}"));
                     }
                 }
                 "characteristics[host organism]" if is_missing(&existing) => {
@@ -2924,7 +3965,11 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "comment[instrument]" if is_missing(&existing) => {
-                    if let Some((v, source)) = &instrument {
+                    if let Some((v, source)) = table_value(&data_file, "instrument") {
+                        set(v.clone(), format!("raw-header metadata {source}"));
+                    } else if let Some((v, source)) = &branch_instrument {
+                        set(v.clone(), source.clone());
+                    } else if let Some((v, source)) = &instrument {
                         set(v.clone(), source.to_string());
                     } else if let Some(v) = vendor_instrument(&facts.instruments, &data_file) {
                         set(
@@ -3011,7 +4056,11 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "comment[label]" if is_missing(&existing) => {
-                    if label_free_by_absence {
+                    if let Some((label, source)) =
+                        explicit_run_values.get(&(data_file.to_ascii_lowercase(), name.clone()))
+                    {
+                        set(label.clone(), source.clone());
+                    } else if label_free_by_absence {
                         set(
                             "NT=label free sample;AC=MS:1002038".into(),
                             "no labeling reagent word in the project record or data file names"
@@ -3034,7 +4083,11 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "characteristics[biological replicate]" if is_missing(&existing) => {
-                    if let Some(n) = biological_replicate_number(file_stem(&data_file)) {
+                    if let Some((replicate, source)) =
+                        explicit_run_values.get(&(data_file.to_ascii_lowercase(), name.clone()))
+                    {
+                        set(replicate.clone(), source.clone());
+                    } else if let Some(n) = biological_replicate_number(file_stem(&data_file)) {
                         set(n, "file name biological replicate token".into());
                     } else {
                         // Released sdrf-pipelines (0.1.6, 0.1.7) validate with
@@ -3094,9 +4147,13 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "comment[technical replicate]" if is_missing(&existing) => {
+                    let explicit_replicate =
+                        explicit_run_values.get(&(data_file.to_ascii_lowercase(), name.clone()));
                     let table_replicate = table_value(&data_file, "technical_replicate")
                         .filter(|(v, _)| v.parse::<u32>().is_ok_and(|n| n > 0));
-                    if let Some((v, source)) = table_replicate {
+                    if let Some((v, source)) = explicit_replicate {
+                        set(v.clone(), source.clone());
+                    } else if let Some((v, source)) = table_replicate {
                         set(v.clone(), format!("depositor table {source}"));
                     } else if let Some(n) = direct_tech_replicate.as_ref() {
                         set(n.clone(), "file name technical replicate token".into());
@@ -3109,6 +4166,27 @@ pub(crate) fn project_to_templates(
                         set(
                             n.clone(),
                             "file name nK injection token with the declared technical replicate count".into(),
+                        );
+                    } else if let Some(n) = repeated_suffix_reps.get(&data_file) {
+                        set(
+                            n.clone(),
+                            "complete repeated filename group with the declared technical replicate count".into(),
+                        );
+                    } else if let Some(n) = semantic_reps.get(&data_file) {
+                        set(
+                            n.clone(),
+                            "complete semantic filename family with the declared technical replicate count".into(),
+                        );
+                    } else if let Some(n) = singleton_tech_reps.get(&data_file) {
+                        set(
+                            n.clone(),
+                            "single deposited injection outside a complete repeated filename group"
+                                .into(),
+                        );
+                    } else if let Some(n) = archive_bundle_reps.get(&data_file) {
+                        set(
+                            n.clone(),
+                            "one SDRF row for an archive bundle containing the declared technical replicate range".into(),
                         );
                     } else if let Some(n) = repeat_reps.get(&data_file) {
                         set(
@@ -3260,6 +4338,7 @@ pub(crate) fn project_to_templates(
     // accepts it when it is absent.
     let unresolved_recommended: Vec<String> = columns
         .iter()
+        .filter(|c| c.name != "comment[technical replicate]")
         .filter(|c| !c.is_required() && c.is_recommended() && c.forbids_not_available())
         .map(|c| c.name.clone())
         .collect();
@@ -3639,6 +4718,439 @@ mod tests {
         assert!(mixed_sample_name("HYE110_run_007.wiff"));
         assert!(!mixed_sample_name("HYE110_DDA_Yeast_run_004.wiff"));
         assert!(!mixed_sample_name("Ecoli_run_01.raw"));
+    }
+
+    #[test]
+    fn filename_prefix_maps_only_one_declared_organism() {
+        let facts = ProjectFacts {
+            organisms: vec![
+                "Homo sapiens|NEWT:9606".into(),
+                "Mus musculus|NEWT:10090".into(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            filename_organism("human_sample_01.raw", &facts).map(|v| v.0),
+            Some("Homo sapiens".into())
+        );
+        assert_eq!(
+            filename_organism("mouse_sample_01.raw", &facts).map(|v| v.0),
+            Some("Mus musculus".into())
+        );
+        assert!(filename_organism("human_mouse_mix.raw", &facts).is_none());
+        assert!(filename_organism("sample_01.raw", &facts).is_none());
+    }
+
+    #[test]
+    fn manuscript_backed_single_enzyme_fills_missing_cleavage() {
+        let facts = ProjectFacts::default();
+        let evidence = vec![crate::EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "Proteins were digested overnight with sequencing-grade trypsin.".into(),
+        }];
+        let (term, source) = protocol_enzyme(&facts, &evidence).expect("one enzyme");
+        assert_eq!(term, TRYPSIN);
+        assert!(source.contains("E0001"));
+    }
+
+    #[test]
+    fn manuscript_backed_conflicting_enzymes_remain_unresolved() {
+        let facts = ProjectFacts::default();
+        let evidence = vec![crate::EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "One assay used trypsin and a second assay used chymotrypsin.".into(),
+        }];
+        assert!(protocol_enzyme(&facts, &evidence).is_none());
+    }
+
+    #[test]
+    fn publication_only_dda_and_dia_recovery_is_supported() {
+        let dda = vec![crate::EvidenceItem {
+            id: "DDA".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "Peptides were analyzed by data-dependent acquisition.".into(),
+        }];
+        assert_eq!(
+            acquisition_from_evidence(&dda).map(|v| v.0),
+            Some("NT=data-dependent acquisition;AC=PRIDE:0000627")
+        );
+
+        let dia = vec![crate::EvidenceItem {
+            id: "DIA".into(),
+            source_kind: "publication_text".into(),
+            source_label: "supplement_methods.txt".into(),
+            text: "Samples were measured using SWATH data-independent acquisition.".into(),
+        }];
+        assert_eq!(
+            acquisition_from_evidence(&dia).map(|v| v.0),
+            Some("Data-independent acquisition")
+        );
+    }
+
+    #[test]
+    fn publication_only_mixed_acquisition_evidence_remains_unresolved() {
+        let evidence = vec![
+            crate::EvidenceItem {
+                id: "DDA".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "publication_methods.txt".into(),
+                text: "The DDA run was analyzed first.".into(),
+            },
+            crate::EvidenceItem {
+                id: "DIA".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "publication_methods.txt".into(),
+                text: "The DIA run was analyzed second.".into(),
+            },
+        ];
+        assert!(acquisition_from_evidence(&evidence).is_none());
+    }
+
+    #[test]
+    fn publication_only_label_recovery_rejects_ambiguous_chemistries() {
+        let tmt = vec![crate::EvidenceItem {
+            id: "TMT".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "Peptides were labeled with TMTpro reagents.".into(),
+        }];
+        assert_eq!(
+            label_from_evidence(&tmt).map(|v| v.0),
+            Some("NT=TMT;AC=PRIDE:0000314")
+        );
+
+        let ambiguous = vec![crate::EvidenceItem {
+            id: "MIX".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "TMT and SILAC were used in different experiments.".into(),
+        }];
+        assert!(label_from_evidence(&ambiguous).is_none());
+    }
+
+    #[test]
+    fn publication_only_dda_evidence_recovers_acquisition() {
+        let evidence = vec![crate::EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "The samples were analyzed by data-dependent acquisition.".into(),
+        }];
+        let (term, source) = acquisition_from_evidence(&evidence).expect("DDA evidence");
+        assert_eq!(term, "NT=data-dependent acquisition;AC=PRIDE:0000627");
+        assert!(source.contains("E0001"));
+    }
+
+    #[test]
+    fn information_dependent_acquisition_is_recognized() {
+        let facts = ProjectFacts {
+            data_protocol:
+                "Peptides were measured in information-dependent acquisition (IDA) mode.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            acquisition_from_text(&facts).map(|v| v.0),
+            Some("NT=data-dependent acquisition;AC=PRIDE:0000627")
+        );
+    }
+
+    #[test]
+    fn hdmse_is_recognized_as_data_independent_acquisition() {
+        let facts = ProjectFacts {
+            data_protocol: "The Synapt platform acquired the samples in HDMSE mode.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            acquisition_from_text(&facts).map(|v| v.0),
+            Some("Data-independent acquisition")
+        );
+        let evidence = vec![crate::EvidenceItem {
+            id: "E-HDMSE".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "Peptides were collected with all-ion fragmentation in MSE mode.".into(),
+        }];
+        assert_eq!(
+            acquisition_from_evidence(&evidence).map(|v| v.0),
+            Some("Data-independent acquisition")
+        );
+    }
+
+    #[test]
+    fn publication_only_dia_evidence_recovers_acquisition() {
+        let evidence = vec![crate::EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "publication".into(),
+            source_label: "supplementary_methods.pdf".into(),
+            text: "Peptides were measured using data-independent acquisition.".into(),
+        }];
+        let (term, source) = acquisition_from_evidence(&evidence).expect("DIA evidence");
+        assert_eq!(term, "Data-independent acquisition");
+        assert!(source.contains("E0001"));
+    }
+
+    #[test]
+    fn mixed_publication_acquisition_evidence_remains_unresolved() {
+        let evidence = vec![
+            crate::EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "publication_methods.txt".into(),
+                text: "One cohort used DDA.".into(),
+            },
+            crate::EvidenceItem {
+                id: "E0002".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "publication_methods.txt".into(),
+                text: "A second cohort used DIA.".into(),
+            },
+        ];
+        assert!(acquisition_from_evidence(&evidence).is_none());
+    }
+
+    #[test]
+    fn publication_only_label_evidence_recovers_one_chemistry() {
+        let evidence = vec![crate::EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "Peptides were labeled with TMTpro reagents.".into(),
+        }];
+        let (term, source) = label_from_evidence(&evidence).expect("label evidence");
+        assert_eq!(term, "NT=TMT;AC=PRIDE:0000314");
+        assert!(source.contains("E0001"));
+    }
+
+    #[test]
+    fn explicit_isotope_label_claims_project_to_canonical_term() {
+        for text in [
+            "Peptides were labeled by 15N metabolic labeling.",
+            "C13, N15 isotope labelled heavy lysine was incorporated into histone H3.",
+        ] {
+            let facts = ProjectFacts {
+                description: text.into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                generic_run_label(&facts, &[]).map(|value| value.0),
+                Some("NT=isotope labeling;AC=PRIDE:0000310")
+            );
+            assert!(!no_label_reagent(&facts, &[]));
+        }
+    }
+
+    #[test]
+    fn heavy_reference_peptide_protocol_is_a_sample_label() {
+        let facts = ProjectFacts {
+            sample_protocol: "After adding heavy labeled reference peptides to the samples, peptide standards were monitored with their endogenous counterparts.".into(),
+            ..ProjectFacts::default()
+        };
+        assert_eq!(
+            generic_run_label(&facts, &[]).map(|value| value.0),
+            Some("NT=isotope labeling;AC=PRIDE:0000310")
+        );
+    }
+
+    #[test]
+    fn isotope_label_rule_does_not_override_conflicting_chemistries() {
+        let facts = ProjectFacts {
+            description: "Samples used 15N metabolic labeling and TMT10plex.".into(),
+            ..Default::default()
+        };
+        assert_eq!(generic_run_label(&facts, &[]), None);
+    }
+
+    #[test]
+    fn mixed_publication_label_evidence_remains_unresolved() {
+        let evidence = vec![
+            crate::EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "publication".into(),
+                source_label: "manuscript.txt".into(),
+                text: "The discovery arm used TMT.".into(),
+            },
+            crate::EvidenceItem {
+                id: "E0002".into(),
+                source_kind: "publication".into(),
+                source_label: "supplement.txt".into(),
+                text: "The validation arm used SILAC.".into(),
+            },
+        ];
+        assert!(label_from_evidence(&evidence).is_none());
+    }
+
+    #[test]
+    fn row_scoped_organism_evidence_replaces_mixed_project_broadcast() {
+        let headers = vec![
+            "source name".into(),
+            "characteristics[organism]".into(),
+            "comment[data file]".into(),
+        ];
+        let rows = vec![
+            vec![
+                "human sample".into(),
+                "Homo sapiens".into(),
+                "human.raw".into(),
+            ],
+            vec![
+                "mouse sample".into(),
+                "Homo sapiens".into(),
+                "mouse.raw".into(),
+            ],
+        ];
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: crate::DeterministicMetadataScaffold {
+                row_values: vec![crate::DepositorRowValue {
+                    data_file: "mouse.raw".into(),
+                    field: "organism".into(),
+                    value: "Mus musculus".into(),
+                    source: "samples.tsv".into(),
+                }],
+                ..Default::default()
+            },
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: TemplateContext {
+                mode: "ms-proteomics".into(),
+                templates: vec!["ms-proteomics".into()],
+                detection: Value::Null,
+                facts: ProjectFacts {
+                    organisms: vec!["Homo sapiens".into(), "Mus musculus".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        let (projected_headers, projected, _) = project_to_templates(&headers, &rows, &evidence);
+        let organism = projected_headers
+            .iter()
+            .position(|h| h == "characteristics[organism]")
+            .expect("organism column");
+        assert_eq!(projected[0][organism], "Homo sapiens");
+        assert_eq!(projected[1][organism], "Mus musculus");
+    }
+
+    #[test]
+    fn numeric_taxonomy_suffix_keeps_common_organism_aliases() {
+        let names = organism_label_names("Mus musculus 10090|NEWT:10090");
+        assert!(names.iter().any(|name| name == "mouse"));
+        assert!(names.iter().any(|name| name == "murine"));
+    }
+
+    #[test]
+    fn binomial_initials_map_distinct_declared_organisms() {
+        let facts = ProjectFacts {
+            organisms: vec![
+                "Calicophoron daubneyi|NEWT:6191".into(),
+                "Fasciola hepatica|NEWT:6192".into(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            filename_organism("Cd-eggs1-Repeat.raw", &facts).map(|v| v.0),
+            Some("Calicophoron daubneyi".into())
+        );
+        assert_eq!(
+            filename_organism("Fh-eggs1.raw", &facts).map(|v| v.0),
+            Some("Fasciola hepatica".into())
+        );
+    }
+
+    #[test]
+    fn explicit_run_labels_materialize_only_unambiguous_fields() {
+        let labels = vec![
+            crate::design_legend::RunLabel {
+                data_file: "run_1.raw".into(),
+                column: "label".into(),
+                value: "TMT".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "run_1.raw".into(),
+                column: "replicate".into(),
+                value: "2".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "run_2.raw".into(),
+                column: "Pulldown".into(),
+                value: "MS2".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "run_3.raw".into(),
+                column: "Pulldown".into(),
+                value: "FLAG-coIP".into(),
+            },
+        ];
+        let values = explicit_run_label_values(
+            &labels,
+            &["run_1.raw".into(), "run_2.raw".into(), "run_3.raw".into()],
+        );
+        assert_eq!(
+            values
+                .get(&("run_1.raw".into(), "comment[label]".into()))
+                .map(|(value, _)| value.as_str()),
+            Some("TMT")
+        );
+        assert_eq!(
+            values
+                .get(&(
+                    "run_1.raw".into(),
+                    "characteristics[biological replicate]".into()
+                ))
+                .map(|(value, _)| value.as_str()),
+            Some("2")
+        );
+        assert!(!values.contains_key(&("run_2.raw".into(), "comment[label]".into())));
+        assert!(!values.contains_key(&("run_3.raw".into(), "comment[label]".into())));
+    }
+
+    #[test]
+    fn treatment_only_run_tables_mark_unlabeled_files_as_label_free() {
+        let labels = vec![
+            crate::design_legend::RunLabel {
+                data_file: "sample_1.raw".into(),
+                column: "source.tsv||tetracyclin".into(),
+                value: "-".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "sample_1.raw".into(),
+                column: "replicate".into(),
+                value: "1".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "sample_2.raw".into(),
+                column: "source.tsv||tetracyclin".into(),
+                value: "+".into(),
+            },
+        ];
+        let values = explicit_run_label_free_values(
+            &labels,
+            &["sample_1.raw".into(), "sample_2.raw".into()],
+        );
+        assert_eq!(
+            values
+                .get(&("sample_1.raw".into(), "comment[label]".into()))
+                .map(|(value, _)| value.as_str()),
+            Some("label free sample")
+        );
+        assert_eq!(
+            values
+                .get(&("sample_2.raw".into(), "comment[label]".into()))
+                .map(|(value, _)| value.as_str()),
+            Some("label free sample")
+        );
     }
 
     #[test]
@@ -4085,6 +5597,98 @@ mod tests {
     }
 
     #[test]
+    fn raw_header_instrument_row_value_is_projected() {
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: crate::DeterministicMetadataScaffold {
+                row_values: vec![crate::DepositorRowValue {
+                    data_file: "sample.raw".into(),
+                    field: "instrument".into(),
+                    value: "NT=Q Exactive HF;AC=MS:1002523".into(),
+                    source: "raw_header.row_metadata.tsv:sample.raw:RAW file header".into(),
+                }],
+                ..Default::default()
+            },
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: TemplateContext {
+                mode: "ms-proteomics".into(),
+                templates: vec!["ms-proteomics".into()],
+                detection: Value::Null,
+                facts: ProjectFacts::default(),
+                ..Default::default()
+            },
+        };
+        let headers = vec!["source name".into(), "comment[data file]".into()];
+        let rows = vec![vec!["sample".into(), "sample.raw".into()]];
+        let (projected_headers, projected_rows, _) =
+            project_to_templates(&headers, &rows, &evidence);
+        let instrument = projected_headers
+            .iter()
+            .position(|header| header == "comment[instrument]")
+            .expect("instrument column");
+        assert_eq!(
+            projected_rows[0][instrument],
+            "NT=Q Exactive HF;AC=MS:1002523"
+        );
+    }
+
+    #[test]
+    fn explicit_autoflex_protocol_maps_mzxml_files() {
+        let facts = ProjectFacts {
+            data_protocol:
+                "All mass spectra were acquired with an Autoflex (Bruker Daltonics) mass spectrometer."
+                    .into(),
+            ..Default::default()
+        };
+        let mapped = branch_instrument_from_protocol(&facts, "sample-flex.mzXML")
+            .expect("explicit Autoflex protocol");
+        assert_eq!(mapped.0, "NT=autoflex;AC=MS:1001555");
+        assert!(mapped.1.contains("explicit Autoflex"));
+        assert!(branch_instrument_from_protocol(&facts, "sample.raw").is_none());
+    }
+
+    #[test]
+    fn manuscript_tmt_branch_maps_split_files_to_lumos() {
+        let facts = ProjectFacts {
+            sample_protocol:
+                "Tandem-Mass-Tag (TmT) MS3 acquisitions were performed on an Orbitrap Fusion LUMOS."
+                    .into(),
+            ..Default::default()
+        };
+        let mapped =
+            branch_instrument_from_protocol(&facts, "210630_LU1_Li_IM_EL_TMTPro_01_FS_50.raw")
+                .expect("TMT split file should select the explicit LUMOS branch");
+        assert_eq!(mapped.0, "NT=Orbitrap Fusion Lumos;AC=MS:1002732");
+        assert!(mapped.1.contains("TMT filename branch"));
+        assert!(branch_instrument_from_protocol(&facts, "170928_QE_JJB_PD_H3S28ad.raw").is_none());
+    }
+
+    #[test]
+    fn explicit_q_exactive_hfx_protocol_maps_tmt_sf3_file() {
+        let facts = ProjectFacts {
+            sample_protocol:
+                "TMT-labeled peptides were analyzed on a Thermo Q Exactive HF-X mass spectrometer."
+                    .into(),
+            ..Default::default()
+        };
+        let mapped = branch_instrument_from_protocol(
+            &facts,
+            "Ducat_-_Sakkos_TMT10_Fully_Tryptic_Data_20191016.sf3",
+        )
+        .expect("explicit protocol instrument");
+        assert_eq!(mapped.0, "NT=Q Exactive HF-X;AC=MS:1002877");
+        assert!(branch_instrument_from_protocol(&facts, "sample.raw").is_none());
+    }
+
+    #[test]
     fn numbered_series_are_fractions_only_in_fractionated_projects() {
         let files: Vec<String> = (1..=12).map(|n| format!("Ctrl-01-{n:02}.raw")).collect();
         let series = fraction_series(&files, true);
@@ -4292,6 +5896,11 @@ mod tests {
             ..Default::default()
         };
         assert!(no_label_reagent(&nmr, &files));
+        let qconcat = ProjectFacts {
+            description: "A heavy stable isotope-labeled QconCAT internal protein standard was added to unlabeled human liver samples.".into(),
+            ..Default::default()
+        };
+        assert!(no_label_reagent(&qconcat, &files));
         let nmr_with_tmt = ProjectFacts {
             description:
                 "NMR spectroscopy was used before peptides were labeled with TMT reagents.".into(),
@@ -4400,28 +6009,38 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            protocol_enzyme(&lysc).map(|e| e.0),
+            protocol_enzyme(&lysc, &[]).map(|e| e.0),
             Some("NT=Lys-C;AC=MS:1001309".into())
         );
+        for spelling in ["Lys–C", "Lys‑C", "Lys—C"] {
+            let unicode_lysc = ProjectFacts {
+                data_protocol: format!("{spelling} was selected as enzyme."),
+                ..Default::default()
+            };
+            assert_eq!(
+                protocol_enzyme(&unicode_lysc, &[]).map(|e| e.0),
+                Some("NT=Lys-C;AC=MS:1001309".into())
+            );
+        }
         let two = ProjectFacts {
             sample_protocol: "digested with Lys-C and trypsin".into(),
             ..Default::default()
         };
         assert_eq!(
-            protocol_enzyme(&two).map(|e| e.0),
+            protocol_enzyme(&two, &[]).map(|e| e.0),
             Some("NT=Lys-C;AC=MS:1001309 | NT=Trypsin;AC=MS:1001251".into())
         );
         let elastase = ProjectFacts {
             sample_protocol: "digested with elastase".into(),
             ..Default::default()
         };
-        assert!(protocol_enzyme(&elastase).is_none());
+        assert!(protocol_enzyme(&elastase, &[]).is_none());
         let chymotrypsin = ProjectFacts {
             sample_protocol: "digested with chymotrypsin".into(),
             ..Default::default()
         };
         assert_eq!(
-            protocol_enzyme(&chymotrypsin).map(|e| e.0),
+            protocol_enzyme(&chymotrypsin, &[]).map(|e| e.0),
             Some("NT=Chymotrypsin;AC=MS:1001306".into())
         );
         // No enzyme in the own protocols: the referenced project's protocols.
@@ -4431,7 +6050,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            protocol_enzyme(&referenced).map(|e| e.0),
+            protocol_enzyme(&referenced, &[]).map(|e| e.0),
             Some("NT=Trypsin;AC=MS:1001251".into())
         );
         let own_two = ProjectFacts {
@@ -4440,7 +6059,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            protocol_enzyme(&own_two).map(|e| e.0),
+            protocol_enzyme(&own_two, &[]).map(|e| e.0),
             Some("NT=Lys-C;AC=MS:1001309 | NT=Trypsin;AC=MS:1001251".into())
         );
         // Protocols "Not available": trypsin from the project description,
@@ -4453,7 +6072,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            protocol_enzyme(&described).map(|e| e.0),
+            protocol_enzyme(&described, &[]).map(|e| e.0),
             Some("NT=Trypsin;AC=MS:1001251".into())
         );
         let tube_gel = ProjectFacts {
@@ -4462,7 +6081,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            protocol_enzyme(&tube_gel).map(|e| e.0),
+            protocol_enzyme(&tube_gel, &[]).map(|e| e.0),
             Some("NT=Trypsin;AC=MS:1001251".into())
         );
         // Another enzyme in the description gives no value.
@@ -4470,12 +6089,12 @@ mod tests {
             description: "Proteins were digested with Lys-C.".into(),
             ..Default::default()
         };
-        assert!(protocol_enzyme(&described_lysc).is_none());
+        assert!(protocol_enzyme(&described_lysc, &[]).is_none());
         let described_two = ProjectFacts {
             description: "Digestion with trypsin and chymotrypsin.".into(),
             ..Default::default()
         };
-        assert!(protocol_enzyme(&described_two).is_none());
+        assert!(protocol_enzyme(&described_two, &[]).is_none());
         // Fractionation words about the LC columns of each run.
         let lc = ProjectFacts {
             sample_protocol: "Peptides were fractionated using a C18 PepMap pre-column hyphenated to an analytical column.".into(),
@@ -5000,8 +6619,198 @@ mod tests {
         assert!(injection_index_replicates(&missing, Some(3)).is_empty());
     }
 
-    /// The technical replicate cells, or `None` when the column has no value
-    /// in any row (the projection then leaves the recommended column out).
+    #[test]
+    fn injection_index_replicates_strips_repository_acquisition_suffix() {
+        let files: Vec<String> = [
+            "20160226_AlCH_DFBA_n1_1_3258.raw",
+            "20160226_AlCH_DFBA_n1_2_3259.raw",
+            "20160226_AlCH_DFBA_n1_3_3260.raw",
+            "20160226_AlCH_DFBA_n2_1_3261.raw",
+            "20160226_AlCH_DFBA_n2_2_3262.raw",
+            "20160226_AlCH_DFBA_n2_3_3263.raw",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let reps = injection_index_replicates(&files, Some(3));
+        assert_eq!(reps.len(), files.len());
+        assert_eq!(reps["20160226_AlCH_DFBA_n1_1_3258.raw"], "1");
+        assert_eq!(reps["20160226_AlCH_DFBA_n1_2_3259.raw"], "2");
+        assert_eq!(reps["20160226_AlCH_DFBA_n2_3_3263.raw"], "3");
+    }
+
+    #[test]
+    fn repeated_suffix_replicates_accepts_sample_number_pairs() {
+        let files: Vec<String> = [
+            "MS150046_1.raw",
+            "MS150046_1_2.raw",
+            "MS150046_2.raw",
+            "MS150046_2_2.raw",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let reps = repeated_suffix_replicates(&files, true, Some(2));
+        assert_eq!(reps.len(), files.len());
+        assert_eq!(reps["MS150046_1.raw"], "1");
+        assert_eq!(reps["MS150046_1_2.raw"], "2");
+        assert_eq!(reps["MS150046_2.raw"], "1");
+        assert_eq!(reps["MS150046_2_2.raw"], "2");
+        let inferred = repeated_suffix_replicates(&files, true, None);
+        assert_eq!(inferred, reps);
+    }
+
+    #[test]
+    fn archive_bundle_replicates_use_one_row_level_injection() {
+        let files: Vec<String> = ["20211202_IRGQ_GL2_1to4.7z", "20211207_IRGQ_LC3B_1to4.7z"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let reps = archive_bundle_technical_replicates(
+            &files,
+            true,
+            Some(4),
+            "The experiment used four technical replicates for each sample.",
+        );
+        assert_eq!(reps.len(), files.len());
+        assert_eq!(reps[&files[0]], "1");
+        assert_eq!(reps[&files[1]], "1");
+        assert!(archive_bundle_technical_replicates(
+            &files,
+            true,
+            Some(3),
+            "The experiment used four technical replicates for each sample.",
+        )
+        .is_empty());
+        assert!(archive_bundle_technical_replicates(
+            &files,
+            false,
+            Some(4),
+            "The experiment used four technical replicates for each sample.",
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn repeated_suffix_replicates_require_complete_groups() {
+        let files: Vec<String> = [
+            "23-Prot-0871_RC1_1_14177.d",
+            "23-Prot-0871_RC1_1_14188.d",
+            "23-Prot-0872_RC2_1_14178.d",
+            "23-Prot-0872_RC2_1_14189.d",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let reps = repeated_suffix_replicates(&files, true, Some(2));
+        assert_eq!(reps.len(), files.len());
+        assert_eq!(reps["23-Prot-0871_RC1_1_14177.d"], "1");
+        assert_eq!(reps["23-Prot-0871_RC1_1_14188.d"], "2");
+        assert!(repeated_suffix_replicates(&files[..3], true, Some(2)).is_empty());
+        assert!(repeated_suffix_replicates(&files, false, Some(2)).is_empty());
+    }
+
+    #[test]
+    fn semantic_filename_replicates_require_exact_complete_families() {
+        let files: Vec<String> = [
+            "HFX25-4744_Tieze_BDBB1_Lipo.raw",
+            "HFX25-4789_Tieze_BDBB1_Lipo.raw",
+            "HFX25-4854_Tieze_BDBB1_Lipo.raw",
+            "HFX25-4749_Tieze_BDBB1_Total.raw",
+            "HFX25-4814_Tieze_BDBB1_Total.raw",
+            "HFX25-4849_Tieze_BDBB1_Total.raw",
+            "QEp23-1681_Tieze_PPT1_7-3_1.raw",
+            "QEp23-1746_Tieze_PPT1_7-3_2.raw",
+            "QEp23-1865_Tieze_PPT1_7-3_3.raw",
+            "QEp23-1901_Tieze_PPT1_8-1_1.raw",
+            "QEp23-1902_Tieze_PPT1_8-1_2.raw",
+            "QEp23-1903_Tieze_PPT1_8-1_3.raw",
+            "QEp23-2976_Tieze_WT_24-1.raw",
+            "QEp23-2986_Tieze_WT_24-2.raw",
+            "QEp23-2996_Tieze_WT_24-3.raw",
+            "QEp23-3006_Tieze_WT_24-4.raw",
+            "QEp23-3016_Tieze_WT_24-5.raw",
+            "QEp23-3026_Tieze_WT_24-6.raw",
+            "QEp23-3036_Tieze_WT_24-7.raw",
+            "QEp23-3046_Tieze_WT_24-8.raw",
+            "QEp23-3056_Tieze_WT_24-9.raw",
+            "QEp23-3066_Tieze_Incomplete_1.raw",
+            "QEp23-3076_Tieze_Incomplete_2.raw",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let reps = semantic_filename_replicates(&files, true, Some(3));
+
+        assert_eq!(reps["HFX25-4744_Tieze_BDBB1_Lipo.raw"], "1");
+        assert_eq!(reps["HFX25-4854_Tieze_BDBB1_Lipo.raw"], "3");
+        assert_eq!(reps["QEp23-1681_Tieze_PPT1_7-3_1.raw"], "1");
+        assert_eq!(reps["QEp23-1865_Tieze_PPT1_7-3_3.raw"], "3");
+        assert!(!reps.contains_key("QEp23-2976_Tieze_WT_24-1.raw"));
+        assert!(!reps.contains_key("QEp23-3066_Tieze_Incomplete_1.raw"));
+        assert!(semantic_filename_replicates(&files, false, Some(3)).is_empty());
+        assert!(semantic_filename_replicates(&files, true, Some(1)).is_empty());
+    }
+
+    #[test]
+    fn semantic_filename_replicates_fill_projected_column() {
+        let files = [
+            "HFX25-4744_Tieze_BDBB1_Lipo.raw",
+            "HFX25-4789_Tieze_BDBB1_Lipo.raw",
+            "HFX25-4854_Tieze_BDBB1_Lipo.raw",
+            "HFX25-4749_Tieze_BDBB1_Total.raw",
+            "HFX25-4814_Tieze_BDBB1_Total.raw",
+            "HFX25-4849_Tieze_BDBB1_Total.raw",
+            "HFX25-single_deposited_injection.raw",
+            "Tieze_LipofuscinvsBrainHomogenate.mzML",
+        ];
+        assert_eq!(
+            technical_replicate_column(
+                "Each biological replicate was injected in technical triplicate.",
+                &files,
+            ),
+            Some(
+                ["1", "2", "3", "1", "2", "3", "1", "1"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            )
+        );
+    }
+
+    #[test]
+    fn contextual_sample_organism_chooses_host_over_infection_agent() {
+        let facts = ProjectFacts {
+            organisms: vec![
+                "Blumeria hordei a6|NEWT:1283758".into(),
+                "Hordeum vulgare|NEWT:4513".into(),
+            ],
+            sample_protocol: "Wildtype barley plants were infected with Blumeria hordei isolate A6. Leaf epidermis peels were collected.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            contextual_sample_organism(&facts).as_deref(),
+            Some("Hordeum vulgare")
+        );
+    }
+
+    #[test]
+    fn contextual_sample_organism_does_not_collapse_mixed_samples() {
+        let facts = ProjectFacts {
+            organisms: vec![
+                "Homo sapiens|NEWT:9606".into(),
+                "Rattus norvegicus|NEWT:10116".into(),
+            ],
+            sample_protocol: "Primary human and rat cholangiocytes were cultured and treated."
+                .into(),
+            ..Default::default()
+        };
+        assert_eq!(contextual_sample_organism(&facts), None);
+    }
+
+    /// The technical replicate cells, or `None` only when the template does
+    /// not request the column. Unresolved rows retain `not available` so the
+    /// validator reports the missing evidence explicitly.
     fn technical_replicate_column(sample_protocol: &str, files: &[&str]) -> Option<Vec<String>> {
         let rows: Vec<Vec<String>> = files
             .iter()
@@ -5037,6 +6846,21 @@ mod tests {
     }
 
     #[test]
+    fn rna_pull_down_biotin_label_does_not_block_proteomics_label_free_fallback() {
+        let mut facts = ProjectFacts::default();
+        facts.sample_protocol =
+            "LINC00941 was labeled with biotin-16-UTP for RNA pull-down.".into();
+        facts.data_protocol = "Shotgun proteomics used data-dependent acquisition.".into();
+        assert!(no_label_reagent(&facts, &[]));
+    }
+
+    #[test]
+    fn protein_biotin_label_still_blocks_label_free_fallback() {
+        let mut facts = ProjectFacts::default();
+        facts.sample_protocol = "Samples were labeled with biotin for protein enrichment.".into();
+        assert!(!no_label_reagent(&facts, &[]));
+    }
+    #[test]
     fn inner_dimethyl_words_are_not_label_reagents() {
         let facts = |protocol: &str| ProjectFacts {
             sample_protocol: protocol.into(),
@@ -5051,6 +6875,37 @@ mod tests {
             &facts("peptides were dimethyl labeled"),
             &files
         ));
+        assert!(no_label_reagent(
+            &facts("samples were dissolved in dimethyl sulfoxide and dimethylformamide"),
+            &files
+        ));
+        assert!(no_label_reagent(
+            &facts("samples were spiked with synthetic peptides containing an isotopically labeled amino acid"),
+            &files
+        ));
+    }
+
+    #[test]
+    fn repeated_filename_family_propagates_only_unanimous_instrument_evidence() {
+        let mut table = HashMap::from([
+            (
+                ("230327_QE1_a.raw".into(), "instrument".into()),
+                ("NT=Q Exactive Plus;AC=MS:1002634".into(), "header".into()),
+            ),
+            (
+                ("230327_QE1_b.raw".into(), "instrument".into()),
+                ("NT=Q Exactive Plus;AC=MS:1002634".into(), "header".into()),
+            ),
+        ]);
+        let files = BTreeSet::from(["230327_QE1_c.raw".into(), "230327_EC1_d.raw".into()]);
+        add_proven_instrument_filename_families(&mut table, &files);
+        assert_eq!(
+            table
+                .get(&("230327_qe1_c.raw".into(), "instrument".into()))
+                .map(|v| v.0.as_str()),
+            Some("NT=Q Exactive Plus;AC=MS:1002634")
+        );
+        assert!(!table.contains_key(&("230327_ec1_d.raw".into(), "instrument".into())));
     }
 
     #[test]
@@ -5183,10 +7038,16 @@ mod tests {
                 "{protocol}"
             );
         }
-        // Injection wording without a file name number stays unresolved.
+        assert!(mentions_technical_replicates(&protocol_facts(
+            "Samples were run in technical triplicates.",
+            "",
+        )));
         assert_eq!(
-            technical_replicate_column("Each sample was injected in duplicate.", &files),
-            None
+            technical_replicate_column(
+                "Samples were run in technical triplicates.",
+                &["sample_TR1.raw", "sample_unknown.raw"],
+            ),
+            Some(vec!["1".to_string(), "not available".to_string()])
         );
         // File-level evidence still gives the number.
         assert_eq!(
@@ -5218,14 +7079,41 @@ mod tests {
                 "Samples were run in technical triplicates.",
                 &["A_Run1.raw", "B_Run2.raw"]
             ),
-            None
+            Some(vec![
+                "not available".to_string(),
+                "not available".to_string(),
+            ])
+        );
+        assert_eq!(
+            technical_replicate_column(
+                "Each biological replicate was injected in technical triplicate.",
+                &[
+                    "single_branch_A.raw",
+                    "sample_1.raw",
+                    "sample_2.raw",
+                    "sample_3.raw",
+                    "other_sample_1.raw",
+                    "other_sample_2.raw",
+                    "other_sample_3.raw",
+                    "other_branch_B.raw",
+                ],
+            ),
+            Some(
+                ["1", "1", "2", "3", "1", "2", "3", "1"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            )
         );
         assert_eq!(
             technical_replicate_column(
                 "Samples were run in technical triplicates.",
                 &["S_Run1_Run3.raw", "S_Run2_Run3.raw"]
             ),
-            None
+            Some(vec![
+                "not available".to_string(),
+                "not available".to_string(),
+            ])
         );
         assert_eq!(
             technical_replicate_column(
@@ -5311,8 +7199,9 @@ mod tests {
             ),
             Some(strings(&["1", "2", "1", "2", "2", "1", "2", "1"]))
         );
-        // A file of another name family gets no value, so the column is
-        // not complete and stays out.
+        // A file of another name family remains unresolved, but the required
+        // column is preserved so downstream validation reports the exact
+        // missing evidence instead of treating the schema as absent.
         assert_eq!(
             technical_replicate_column(
                 protocol,
@@ -5324,7 +7213,13 @@ mod tests {
                     "QC_blank.raw",
                 ],
             ),
-            None
+            Some(strings(&[
+                "not available",
+                "not available",
+                "not available",
+                "not available",
+                "not available",
+            ]))
         );
         // Conflicts give no value: two repeat tokens, two repeats of one
         // base, a repeat with a technical replicate token, mostly unpaired
@@ -5355,10 +7250,10 @@ mod tests {
             ][..],
             &["a_1.raw", "a_repeat_1.raw", "a_2.raw"][..],
         ] {
-            assert_eq!(
-                technical_replicate_column(protocol, files),
-                None,
-                "{files:?}"
+            let values = technical_replicate_column(protocol, files).expect("required column");
+            assert!(
+                values.iter().all(|value| value == "not available"),
+                "{files:?}: {values:?}"
             );
         }
         // One complete pair is enough when nothing is unpaired; a stem
