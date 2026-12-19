@@ -6082,6 +6082,30 @@ fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<Strin
     Some((values.join(";"), refs))
 }
 
+/// Infer the first technical replicate from an explicit depositor statement.
+///
+/// This is deliberately narrower than a blanket default: a project that says
+/// "technical duplicates" or "technical replicates" has supplied evidence
+/// that the run structure includes a technical replicate dimension, while a
+/// project with no such statement must remain unresolved rather than gaining a
+/// fabricated replicate number.
+fn infer_explicit_technical_replicate(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    let mut refs = evidence
+        .iter()
+        .filter(|item| {
+            let hay = evidence_hay(item);
+            item.source_kind == "pride_project"
+                && (hay.contains("technical duplicate")
+                    || hay.contains("technical replicate")
+                    || hay.contains("technical repeat"))
+        })
+        .map(|item| item.id.clone())
+        .collect::<Vec<_>>();
+    refs.sort();
+    refs.dedup();
+    (!refs.is_empty()).then(|| ("1".into(), refs))
+}
+
 /// DIA stated by the depositor's own PRIDE protocol wins over DDA hints that
 /// are not acquisition statements: the generic PRIDE experiment type
 /// "Shotgun proteomics" (which covers DIA too) and summary keyword lists of
@@ -6188,6 +6212,9 @@ fn infer_deterministic_metadata_scaffold(
             metadata_scaffold_insert(&mut out, "fraction_identifier", value.clone(), refs.clone());
             metadata_scaffold_insert(&mut out, "technical_replicate", value, refs);
         }
+    }
+    if let Some((value, refs)) = infer_explicit_technical_replicate(evidence) {
+        metadata_scaffold_insert(&mut out, "technical_replicate", value, refs);
     }
     if !out.values.contains_key("label") {
         if let Some((value, refs)) = inferred_project_label(evidence) {
@@ -23940,6 +23967,29 @@ mod v18_generalization_tests {
         assert_eq!(
             scaffold.values.get("instrument").map(String::as_str),
             Some("NT=Q Exactive;AC=MS:1001911")
+        );
+    }
+
+    #[test]
+    fn explicit_technical_duplicate_protocol_fills_first_replicate() {
+        let evidence = vec![item(
+            "E0001",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "Thylakoid fractions were run as biological replicates and technical duplicates.",
+        )];
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
+        assert_eq!(
+            scaffold
+                .values
+                .get("technical_replicate")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            scaffold.evidence_refs.get("technical_replicate"),
+            Some(&vec!["E0001".into()])
         );
     }
 
