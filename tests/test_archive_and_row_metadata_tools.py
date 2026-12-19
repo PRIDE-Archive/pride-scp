@@ -109,6 +109,22 @@ class RawHeaderInstrumentTest(unittest.TestCase):
             ),
             "NT=Orbitrap Fusion;AC=MS:1002416",
         )
+    def test_exact_unlisted_model_recovery_survives_other_method_entries(self):
+        text = RAW_HEADER.header_text(self.header("Thermo EASY-nLC", "Orbitrap Fusion", "Full MS"))
+        self.assertEqual(
+            RAW_HEADER.header_instrument(
+                text, ["LTQ Orbitrap Elite", "Q Exactive"], RAW_HEADER.MODEL_TERMS,
+                allow_unlisted_exact_model=True,
+            ),
+            "NT=Orbitrap Fusion;AC=MS:1002416",
+        )
+
+    def test_raw_files_deduplicates_case_insensitive_names(self):
+        files = [
+            {"fileName": "sample.RAW", "publicFileLocations": [{"value": "ftp://example/a.raw"}]},
+            {"fileName": "SAMPLE.raw", "publicFileLocations": [{"value": "ftp://example/b.raw"}]},
+        ]
+        self.assertEqual(RAW_HEADER.raw_files(files), [("sample.RAW", "ftp://example/a.raw")])
 
 
 class BinarySearchEnzymeTest(unittest.TestCase):

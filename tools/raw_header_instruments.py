@@ -88,12 +88,10 @@ def header_instrument(
         if (m := MODEL_ENTRY.match(line.strip())) and (key := model_key(m.group(1))) in models
     }
     declared = {n.lower() for n in instruments}
-    if not keys and allow_unlisted_exact_model:
-        # Some deposited RAW headers contain an exact PSI-MS model name that
-        # disagrees with the project's stale instrument list. Keep this as a
-        # separate opt-in path so the normal per-file parser remains
-        # fail-closed for an isolated undeclared model.
-        keys = {
+    if allow_unlisted_exact_model:
+        # Keep exact model names available for the recovery pass even when a
+        # header also contains a non-model method entry.
+        keys |= {
             key
             for line in text.splitlines()
             if (key := model_key(line.strip())) and key in models
@@ -122,7 +120,7 @@ MODEL_TERMS = psi_ms_models()
 
 
 def raw_files(files: list[dict]) -> list[tuple[str, str]]:
-    out = []
+    out: dict[str, tuple[str, str]] = {}
     for f in files:
         name = str(f.get("fileName", ""))
         if not name.lower().endswith(".raw"):
@@ -130,8 +128,8 @@ def raw_files(files: list[dict]) -> list[tuple[str, str]]:
         urls = [loc.get("value", "") for loc in f.get("publicFileLocations", [])]
         url = next((u for u in urls if u.startswith("ftp://")), "")
         if url:
-            out.append((name, archive_tool.http_url(url)))
-    return out
+            out.setdefault(name.casefold(), (name, archive_tool.http_url(url)))
+    return list(out.values())
 
 
 def instruments_for(accession: str, snapshot: Path, root: Path, header_bytes: int, workers: int) -> dict:
@@ -166,10 +164,10 @@ def instruments_for(accession: str, snapshot: Path, root: Path, header_bytes: in
     for i, (_, _, status) in enumerate(results):
         if status.startswith("error"):
             results[i] = one(files[i])
-    unlisted_counts: dict[str, int] = {}
-    for _, value, status in results:
+    unlisted_files: dict[str, set[str]] = {}
+    for name, value, status in results:
         if status == "unlisted" and value:
-            unlisted_counts[value] = unlisted_counts.get(value, 0) + 1
+            unlisted_files.setdefault(value, set()).add(name.casefold())
     rows = [
         {
             "accession": accession, "data_file": name, "field": "instrument", "value": value,
@@ -177,7 +175,7 @@ def instruments_for(accession: str, snapshot: Path, root: Path, header_bytes: in
             "range_end": "", "archive_file": "",
         }
         for name, value, status in sorted(results)
-        if value and (status == "ok" or unlisted_counts.get(value, 0) >= 2)
+        if value and (status == "ok" or len(unlisted_files.get(value, set())) >= 2)
     ]
     if rows:
         out_path.parent.mkdir(parents=True, exist_ok=True)
