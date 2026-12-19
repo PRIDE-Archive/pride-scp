@@ -10247,7 +10247,17 @@ fn apply_deterministic_metadata_scaffold(
             || canonical_reserved_alias(&proposal.label) == Some("not available");
         let label_is_unscoped_tmt_description = proposal.label.to_ascii_lowercase().contains("tmt")
             && proposal.label.trim() != label.trim();
-        if (label_is_unresolved || label_is_unscoped_tmt_description) && concrete_table_value(label)
+        let proposal_label = proposal.label.to_ascii_lowercase();
+        let label_is_unscoped_isotope_description = label
+            .eq_ignore_ascii_case("NT=isotope labeling;AC=PRIDE:0000310")
+            && ["isotope", "18o", "15n", "silac"]
+                .iter()
+                .any(|term| proposal_label.contains(term))
+            && proposal.label.trim() != label.trim();
+        if (label_is_unresolved
+            || label_is_unscoped_tmt_description
+            || label_is_unscoped_isotope_description)
+            && concrete_table_value(label)
         {
             proposal.label = label.clone();
             if let Some(refs) = evidence.metadata_scaffold.evidence_refs.get("label") {
@@ -26268,6 +26278,31 @@ mod v18_generalization_tests {
         assert_eq!(
             proposal.evidence_refs.get("fraction_identifier"),
             Some(&vec!["E2".to_string()])
+        );
+    }
+
+    #[test]
+    fn isotope_label_description_is_replaced_by_source_backed_term() {
+        let evidence_items = vec![item(
+            "E1",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "Peptides were labeled using 18O labeling.",
+        )];
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&evidence_items, &StudyDesignScaffold::default());
+        let mut evidence = evidence_with(scaffold);
+        evidence.evidence = evidence_items;
+        let mut proposal = SdrfProposal {
+            label: "18O labeling (18O-labeled internal standard mixed with unlabeled peptides)"
+                .into(),
+            ..Default::default()
+        };
+        apply_deterministic_metadata_scaffold(&mut proposal, &evidence, None);
+        assert_eq!(proposal.label, "NT=isotope labeling;AC=PRIDE:0000310");
+        assert_eq!(
+            proposal.evidence_refs.get("label"),
+            Some(&vec!["E1".into()])
         );
     }
 
