@@ -107,7 +107,7 @@ if [ -f "$PRIDE_SCP_BIN" ]; then BIN_DIR=$(dirname "$PRIDE_SCP_BIN"); fi
 for d in "$INPUT_BUNDLE" "$OUT" "$ANNOTATIONS" "$(dirname "$ACCESSIONS")" "$TEMP" \
          ${RESOLVED_SDRF_DIR:+"$RESOLVED_SDRF_DIR"} ${DESIGN_DISCOVERY_DIR:+"$DESIGN_DISCOVERY_DIR"} \
          ${PRIDEQC_WORK_DIR:+"$PRIDEQC_WORK_DIR"} ${ONTOLOGY_LABELS:+"$(dirname "$ONTOLOGY_LABELS")"} \
-         ${BIN_DIR:+"$BIN_DIR"} ${EXTRA_BINDS:-}; do
+         ${PRIDE_SCP_TOOLS_DIR:+"$PRIDE_SCP_TOOLS_DIR"} ${BIN_DIR:+"$BIN_DIR"} ${EXTRA_BINDS:-}; do
   [ -n "${BOUND[$d]:-}" ] && continue
   BOUND[$d]=1
   BINDS+=(--bind "$d:$d")
