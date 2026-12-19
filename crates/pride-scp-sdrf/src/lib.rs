@@ -13631,7 +13631,11 @@ fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
         values.push("NT=Lys-N;AC=MS:1003093".into());
     }
     if lower.contains("thermolysin") {
-        values.push("NT=Thermolysin;AC=MS:1001308".into());
+        // Thermolysin has no supported PSI-MS accession in the validator's
+        // cleavage-agent vocabulary. Keep the source-backed enzyme name and
+        // omit an unrelated accession rather than emitting a false ontology
+        // mapping.
+        values.push("NT=Thermolysin".into());
     }
     if values.is_empty() && !v.is_empty() {
         values.push(v.to_string());
@@ -18708,6 +18712,14 @@ mod tests {
             issue.code == "controlled_field_value_invalid"
                 && issue.column == "comment[cleavage agent details]"
         }));
+    }
+
+    #[test]
+    fn thermolysin_does_not_emit_an_unrelated_psi_ms_accession() {
+        assert_eq!(
+            serialized_cleavage_agent_value("Thermolysin"),
+            "NT=Thermolysin"
+        );
     }
 
     #[test]
