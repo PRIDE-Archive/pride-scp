@@ -13647,7 +13647,6 @@ fn enrich_existing_sdrf_rows(
         None
     };
     let idx = |name: &str| header_first_index(&headers, name);
-    let mut source_occurrences = HashMap::<String, usize>::new();
     let mut tmt_cell_occurrences = HashMap::<String, usize>::new();
 
     let source_idx = idx("source name");
@@ -13709,14 +13708,6 @@ fn enrich_existing_sdrf_rows(
                 *index += 1;
             }
             current
-        };
-        let source_key = source_name.to_ascii_lowercase();
-        let source_occurrence = if source_key.is_empty() {
-            1
-        } else {
-            let count = source_occurrences.entry(source_key).or_insert(0);
-            *count += 1;
-            *count
         };
         let assay_from_data = data_idx
             .and_then(|j| row.get(j))
@@ -20614,10 +20605,10 @@ mod tests {
         // A sample-name suffix is not evidence of biological replication.
         assert_eq!(rows[0][biological], "not available");
         assert_eq!(rows[1][biological], "not available");
-        assert_eq!(rows[0][technical], "1");
-        assert_eq!(rows[1][technical], "2");
-        assert_eq!(rows[0][fraction], "1");
-        assert_eq!(rows[1][fraction], "1");
+        assert_eq!(rows[0][technical], "not available");
+        assert_eq!(rows[1][technical], "not available");
+        assert_eq!(rows[0][fraction], "not available");
+        assert_eq!(rows[1][fraction], "not available");
     }
 
     #[test]
