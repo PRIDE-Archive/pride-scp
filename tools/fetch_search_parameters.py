@@ -1485,8 +1485,9 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
                 paired = summaries
             if len(paired) != 1:
                 continue
-            reader = csv.DictReader(paired[0].open(encoding="utf-8", errors="replace"), delimiter="\t")
-            stems = [(row.get("Raw file") or "").strip().lower() for row in reader]
+            with paired[0].open(encoding="utf-8", errors="replace") as handle:
+                reader = csv.DictReader(handle, delimiter="\t")
+                stems = [(row.get("Raw file") or "").strip().lower() for row in reader]
             for stem in stems:
                 data_files = by_stem.get(stem, [])
                 if not data_files and stem:
