@@ -199,10 +199,17 @@ fn organism_evidence_is_present(evidence: &DatasetEvidence) -> bool {
         return true;
     }
 
+    let basename = |value: &str| {
+        Path::new(value)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(value)
+            .to_ascii_lowercase()
+    };
     let raw_files: BTreeSet<String> = evidence
         .raw_files
         .iter()
-        .map(|raw| raw.file_name.to_ascii_lowercase())
+        .map(|raw| basename(&raw.file_name))
         .collect();
     if raw_files.is_empty() {
         return false;
@@ -214,16 +221,9 @@ fn organism_evidence_is_present(evidence: &DatasetEvidence) -> bool {
         .filter(|row| {
             row.field.eq_ignore_ascii_case("organism") && !value_is_unresolved(&row.value)
         })
-        .map(|row| row.data_file.to_ascii_lowercase())
+        .map(|row| basename(&row.data_file))
         .collect();
-    raw_files.iter().all(|raw| {
-        row_files.iter().any(|row| {
-            row == raw
-                || row.ends_with(raw)
-                || raw.ends_with(row)
-                || Path::new(row).file_name().and_then(|name| name.to_str()) == Some(raw)
-        })
-    })
+    raw_files.iter().all(|raw| row_files.contains(raw))
 }
 
 fn preflight_search_sources(
@@ -13676,6 +13676,21 @@ mod tests {
         assert!(!organism_evidence_is_present(&evidence));
         assert!(search_source_candidate_present(&evidence));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn organism_coverage_does_not_match_short_filename_suffixes() {
+        let mut evidence = evidence_with(Vec::new(), vec!["a.raw", "ba.raw"]);
+        evidence
+            .metadata_scaffold
+            .row_values
+            .push(DepositorRowValue {
+                data_file: "ba.raw".into(),
+                field: "organism".into(),
+                value: "Homo sapiens".into(),
+                source: "design.tsv:2".into(),
+            });
+        assert!(!organism_evidence_is_present(&evidence));
     }
 
     fn claim(concept_type: &str, value: &str, scope: &str, branch_id: &str) -> ScientificClaim {

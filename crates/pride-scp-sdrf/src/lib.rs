@@ -2973,10 +2973,16 @@ fn load_depositor_row_values(
             .strip_prefix("NT=")
             .and_then(|v| v.split(';').next())
             .unwrap_or(value);
-        Regex::new(r"(?i)\b(?:ltq|thermo(?: scientific)?)\b|[^a-z0-9]")
+        let key = Regex::new(r"(?i)\b(?:ltq|thermo(?: scientific)?)\b|[^a-z0-9]")
             .expect("static instrument key regex")
             .replace_all(&name.to_ascii_lowercase(), "")
-            .to_string()
+            .to_string();
+        match key.as_str() {
+            "eclipse" | "orbitrapeclipse" => "eclipse".into(),
+            "lumos" | "fusionlumos" | "orbitrapfusionlumos" => "lumos".into(),
+            "exploris" | "orbitrapexploris" | "orbitrapexploris480" => "exploris".into(),
+            _ => key,
+        }
     };
     Ok(by_key
         .into_iter()
@@ -4135,6 +4141,30 @@ fn row_metadata_file_matches(metadata_file: &str, row_file: &str) -> bool {
         .is_some_and(|suffix| suffix.starts_with('_') || suffix.starts_with('-'))
 }
 
+fn row_metadata_file_exact_match(metadata_file: &str, row_file: &str) -> bool {
+    data_file_basename(metadata_file).eq_ignore_ascii_case(&data_file_basename(row_file))
+}
+
+fn explicit_numeric_row_value(
+    evidence: &DatasetEvidence,
+    data_file: &str,
+    field: &str,
+) -> Option<String> {
+    let values = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|item| {
+            item.field.eq_ignore_ascii_case(field)
+                && data_file_basename(&item.data_file)
+                    .eq_ignore_ascii_case(&data_file_basename(data_file))
+        })
+        .filter_map(|item| item.value.trim().parse::<u32>().ok())
+        .filter(|value| *value > 0)
+        .collect::<BTreeSet<_>>();
+    (values.len() == 1).then(|| values.into_iter().next().unwrap().to_string())
+}
+
 /// Fill per-row values from depositor tables. A depositor value overwrites a
 /// missing cell or one that only repeats the project-level value; it never
 /// overwrites a different concrete row-specific value (that conflict is
@@ -4188,7 +4218,12 @@ fn apply_depositor_row_values(
         // members.
         let matching_items = row_values
             .iter()
-            .filter(|item| row_metadata_file_matches(&item.data_file, &data_file))
+            .filter(|item| {
+                row_metadata_file_exact_match(&item.data_file, &data_file)
+                    || (item.field.eq_ignore_ascii_case("instrument")
+                        && item.source.to_ascii_lowercase().contains("raw file header")
+                        && row_metadata_file_matches(&item.data_file, &data_file))
+            })
             .collect::<Vec<_>>();
         let matching_values = matching_items
             .iter()
@@ -4229,19 +4264,6 @@ fn apply_depositor_row_values(
                     .get(&item.field)
                     .map(|v| serialized_field_value(&header, v))
                     .is_some_and(|v| v.eq_ignore_ascii_case(&current));
-                // A list of several instruments ("Q Exactive HF-X, Orbitrap
-                // Exploris 480, and Q Exactive HF") is the project list, not
-                // a value of this row; the row value is one of its items.
-                let row_name = value
-                    .strip_prefix("NT=")
-                    .and_then(|v| v.split(';').next())
-                    .unwrap_or(&value)
-                    .to_ascii_lowercase();
-                let names_row_value_in_list = item.field == "instrument"
-                    && (current.contains(',')
-                        || current.contains(" and ")
-                        || current.contains(" or "))
-                    && current.to_ascii_lowercase().contains(&row_name);
                 // A project-level instrument claim may list related but not
                 // identical models (for example `Q Exactive` versus the
                 // header's exact `Q Exactive HF`). When the exact filename
@@ -4257,7 +4279,6 @@ fn apply_depositor_row_values(
                         .is_some_and(|values| values.len() == 1);
                 if is_missing_cell_value(&current)
                     || project_level
-                    || names_row_value_in_list
                     || unanimous_exact_instrument_evidence
                     || (uniform_columns.contains(&j)
                         && row_values
@@ -8571,6 +8592,27 @@ fn evidence_supports_top_down_without_enzymatic_cleavage(evidence: &[EvidenceIte
 fn validator_compatible_cleavage_agent(value: &str) -> String {
     let text = value.trim();
     let lower = text.to_ascii_lowercase();
+    let recognized = [
+        "trypsin",
+        "lys-c",
+        "lysc",
+        "chymotrypsin",
+        "glu-c",
+        "gluc",
+        "asp-n",
+        "aspn",
+        "arg-c",
+        "argc",
+        "pepsin",
+    ];
+    if recognized
+        .iter()
+        .filter(|enzyme| lower.contains(**enzyme))
+        .count()
+        >= 2
+    {
+        return text.to_string();
+    }
     for (prefix, canonical) in [
         ("trypsin", "trypsin"),
         ("lys-c", "lys-c"),
@@ -14775,19 +14817,25 @@ fn draft_rows_with_explicit_mappings(
                 evidence,
             ),
         );
-        let fraction_value = proposal.fraction_identifier.trim();
+        let fraction_value =
+            explicit_numeric_row_value(evidence, &file.file_name, "fraction_identifier")
+                .or_else(|| concrete_proposal_value(&proposal.fraction_identifier))
+                .unwrap_or_default();
         let fraction_identifier =
             if !fraction_value.is_empty() && fraction_value.chars().all(|c| c.is_ascii_digit()) {
-                fraction_value.to_string()
+                fraction_value
             } else if one_per_file || single_generated_file {
                 "1".to_string()
             } else {
                 "not available".to_string()
             };
-        let technical_value = proposal.technical_replicate.trim();
+        let technical_value =
+            explicit_numeric_row_value(evidence, &file.file_name, "technical_replicate")
+                .or_else(|| concrete_proposal_value(&proposal.technical_replicate))
+                .unwrap_or_default();
         let technical_replicate =
             if !technical_value.is_empty() && technical_value.chars().all(|c| c.is_ascii_digit()) {
-                technical_value.to_string()
+                technical_value
             } else if one_per_file || single_generated_file {
                 "1".to_string()
             } else {
@@ -26918,5 +26966,58 @@ mod read_text_evidence_tests {
         let _ = fs::remove_file(&path);
         assert!(read.truncated);
         assert_eq!(read.text, "first record\n");
+    }
+
+    #[test]
+    fn combined_cleavage_agents_are_not_reduced_to_one_prefix() {
+        assert_eq!(
+            validator_compatible_cleavage_agent("Lys-C and trypsin"),
+            "Lys-C and trypsin"
+        );
+        assert_eq!(
+            validator_compatible_cleavage_agent("pepsin (Enzymate BEH pepsin column)"),
+            "NT=PepsinA;AC=MS:1001311"
+        );
+    }
+
+    #[test]
+    fn explicit_numeric_row_value_is_unique_and_file_scoped() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![
+            DepositorRowValue {
+                data_file: "sample.raw".into(),
+                field: "fraction_identifier".into(),
+                value: "3".into(),
+                source: "design.tsv:2".into(),
+            },
+            DepositorRowValue {
+                data_file: "other.raw".into(),
+                field: "fraction_identifier".into(),
+                value: "7".into(),
+                source: "design.tsv:3".into(),
+            },
+        ];
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: scaffold,
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        assert_eq!(
+            explicit_numeric_row_value(&evidence, "sample.raw", "fraction_identifier"),
+            Some("3".into())
+        );
+        assert_eq!(
+            explicit_numeric_row_value(&evidence, "missing.raw", "fraction_identifier"),
+            None
+        );
     }
 }
