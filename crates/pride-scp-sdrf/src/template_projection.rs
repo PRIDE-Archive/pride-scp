@@ -1512,9 +1512,10 @@ fn acquisition_from_text(facts: &ProjectFacts) -> Option<(&'static str, String)>
         r"data[- ]dependent|information[- ]dependent acquisition|\bdda\b|\bida mode\b|\btop[- ]?\d{1,2}\b|\d{1,2} most (intense|abundant)|most intense (precursor|ion|peptide)s?|dynamic exclusion",
     )
     .unwrap();
-    let dia =
-        Regex::new(r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef|\b(?:hdmse|mse)\b|all[- ]ion")
-            .unwrap();
+    let dia = Regex::new(
+        r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef|\b(?:hdmse|mse)\b|\ball[- ]ion\b",
+    )
+    .unwrap();
     match (dda.find(&t), dia.find(&t)) {
         (Some(m), None) => Some((
             "NT=data-dependent acquisition;AC=PRIDE:0000627",
@@ -1539,9 +1540,10 @@ fn acquisition_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'stat
     let mut hits = BTreeSet::new();
     let mut refs = BTreeSet::new();
     let dda = Regex::new(r"data[- ]dependent|\bdda\b|\btop[- ]?\d{1,2}\b").unwrap();
-    let dia =
-        Regex::new(r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef|\b(?:hdmse|mse)\b|all[- ]ion")
-            .unwrap();
+    let dia = Regex::new(
+        r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef|\b(?:hdmse|mse)\b|\ball[- ]ion\b",
+    )
+    .unwrap();
     for item in evidence {
         let source = format!("{} {}", item.source_kind, item.source_label).to_ascii_lowercase();
         if !(source.contains("publication")
@@ -3190,15 +3192,19 @@ fn protocol_enzyme(
         sources.insert(item.id.clone());
     }
     if manuscript_terms.len() == 1 {
-        return manuscript_terms.into_iter().next().map(|term| {
-            (
-                term.to_string(),
-                format!(
-                    "manuscript or supplement evidence items {:?} name one recognized enzyme",
-                    sources
-                ),
-            )
-        });
+        return manuscript_terms
+            .into_iter()
+            .next()
+            .filter(|term| !term.trim().is_empty())
+            .map(|term| {
+                (
+                    term.to_string(),
+                    format!(
+                        "manuscript or supplement evidence items {:?} name one recognized enzyme",
+                        sources
+                    ),
+                )
+            });
     }
     None
 }
