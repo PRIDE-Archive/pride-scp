@@ -14664,7 +14664,13 @@ fn draft_rows_with_explicit_mappings(
     // serialization until its contents are mapped to canonical acquisitions.
     let generic_archive_only =
         evidence.study_design.repository_file_mode == "generic_archives_only";
+    let generation_files = row_generation_files(&evidence.raw_files);
     let one_per_file = proposal.relation_mode == "one_cell_per_data_file" && !generic_archive_only;
+    // A one-RAW project has exactly one generated acquisition row even when
+    // study-design evidence is absent. Structural replicate and fraction IDs
+    // are unambiguous in that case, but remain fail-closed for multi-RAW
+    // projects whose row relationships are unresolved.
+    let single_generated_file = generation_files.len() == 1 && !generic_archive_only;
     let mode = if generic_archive_only {
         "generated_archive_container_skeleton"
     } else if one_per_file {
@@ -14672,7 +14678,6 @@ fn draft_rows_with_explicit_mappings(
     } else {
         "generated_skeleton_unresolved_mapping"
     };
-    let generation_files = row_generation_files(&evidence.raw_files);
     for (i, file) in generation_files.iter().enumerate() {
         let mut row = vec!["not available".to_string(); headers.len()];
         let stem = safe_identifier_from_file(&file.file_name);
@@ -14728,7 +14733,7 @@ fn draft_rows_with_explicit_mappings(
         set(
             &mut row,
             "characteristics[biological replicate]",
-            if one_per_file {
+            if one_per_file || single_generated_file {
                 "1".to_string()
             } else {
                 "not applicable".to_string()
@@ -14774,7 +14779,7 @@ fn draft_rows_with_explicit_mappings(
         let fraction_identifier =
             if !fraction_value.is_empty() && fraction_value.chars().all(|c| c.is_ascii_digit()) {
                 fraction_value.to_string()
-            } else if one_per_file {
+            } else if one_per_file || single_generated_file {
                 "1".to_string()
             } else {
                 "not available".to_string()
@@ -14783,7 +14788,7 @@ fn draft_rows_with_explicit_mappings(
         let technical_replicate =
             if !technical_value.is_empty() && technical_value.chars().all(|c| c.is_ascii_digit()) {
                 technical_value.to_string()
-            } else if one_per_file {
+            } else if one_per_file || single_generated_file {
                 "1".to_string()
             } else {
                 "not available".to_string()
@@ -21173,6 +21178,40 @@ mod tests {
             serialized_instrument_value("Thermo Scientific Orbitrap Astral"),
             "NT=quadrupole orbitrap astral;AC=MS:1003771"
         );
+    }
+
+    #[test]
+    fn single_raw_unresolved_skeleton_uses_structural_replicate_defaults() {
+        let evidence = DatasetEvidence {
+            accession: "PXD999998".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![RawFile {
+                file_name: "sample.raw".into(),
+                file_uri: String::new(),
+                category: "RAW".into(),
+            }],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        let (headers, rows, mode) =
+            draft_rows_with_explicit_mappings(&SdrfProposal::default(), &evidence, &[]).unwrap();
+        assert_eq!(mode, "generated_skeleton_unresolved_mapping");
+        assert_eq!(rows.len(), 1);
+        for header in [
+            "characteristics[biological replicate]",
+            "comment[fraction identifier]",
+            "comment[technical replicate]",
+        ] {
+            let index = header_first_index(&headers, header).unwrap();
+            assert_eq!(rows[0][index], "1", "unexpected value for {header}");
+        }
     }
 
     #[test]
