@@ -1832,7 +1832,15 @@ fn vendor_instrument(instruments: &[String], data_file: &str) -> Option<String> 
         .filter_map(|i| instrument_vendor(name_of(i)).map(|v| (v, i)))
         .collect();
     let has = |v: &str| declared.iter().any(|(d, _)| *d == v);
-    let file = data_file.to_ascii_lowercase();
+    let file = data_file
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(data_file)
+        .to_ascii_lowercase();
+    let file = file
+        .strip_suffix(".gz")
+        .or_else(|| file.strip_suffix(".zip"))
+        .unwrap_or(&file);
     let vendor =
         if file.ends_with(".wiff") || file.ends_with(".wiff2") || file.ends_with(".wiff.scan") {
             "sciex"
@@ -6919,7 +6927,11 @@ mod tests {
             Some("NT=TripleTOF 5600;AC=MS:1000932")
         );
         assert_eq!(
-            vendor_instrument(&listed, "a.raw").as_deref(),
+            vendor_instrument(&listed, "nested/run/a.wiff.zip").as_deref(),
+            Some("NT=TripleTOF 5600;AC=MS:1000932")
+        );
+        assert_eq!(
+            vendor_instrument(&listed, "nested/run/a.raw.gz").as_deref(),
             Some("NT=TSQ Quantum;AC=MS:1000199")
         );
         assert_eq!(vendor_instrument(&listed, "a.mzML"), None);
