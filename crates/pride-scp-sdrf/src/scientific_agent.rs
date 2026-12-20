@@ -270,6 +270,56 @@ fn preflight_search_sources(
     )
 }
 
+/// Build one bounded retrieval action from validator feedback.  This keeps
+/// missing ontology/required fields on the evidence-acquisition path instead
+/// of asking the model to guess a value.  Callers can execute the action,
+/// refresh `DatasetEvidence`, and then recompile the draft.
+fn targeted_evidence_retry_action(issues: &[ValidationIssue]) -> Option<AgentEvidenceAction> {
+    let mut target_concepts = BTreeSet::new();
+    let mut terms = BTreeSet::new();
+    for issue in issues {
+        let code = issue.code.to_ascii_lowercase();
+        let message = issue.message.to_ascii_lowercase();
+        let missing = code.contains("missing_required")
+            || code.contains("required_value_blank")
+            || code.contains("required_ontology")
+            || code.contains("ontology_value")
+            || code.contains("required_integer");
+        if !missing {
+            continue;
+        }
+        let field = issue.column.trim();
+        if field.is_empty() {
+            continue;
+        }
+        target_concepts.insert(field.to_string());
+        terms.insert(field.to_ascii_lowercase().replace('_', " "));
+        for token in field.split('_').filter(|token| token.len() > 2) {
+            terms.insert(token.to_ascii_lowercase());
+        }
+        for token in message.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if token.len() >= 4 && !matches!(token, "required" | "value" | "ontology" | "column") {
+                terms.insert(token.to_string());
+            }
+        }
+    }
+    if target_concepts.is_empty() {
+        return None;
+    }
+    Some(AgentEvidenceAction {
+        action: MATERIALIZE_DEPOSITOR_SOURCES_ACTION.into(),
+        reason: "targeted retry: validator reports missing required or ontology-backed values; retrieve trusted depositor/search evidence before attempting repair".into(),
+        target_concepts: target_concepts.into_iter().collect(),
+        queries: vec![EvidenceQuery {
+            match_kind: "terms_any".into(),
+            terms: terms.into_iter().collect(),
+            document_hint: "search".into(),
+            ..Default::default()
+        }],
+        evidence_refs: Vec::new(),
+    })
+}
+
 /// Per-channel rows from a channel layout the publication states in text
 /// (kit, carrier/empty channels and cells per set). Fails closed to no rows.
 fn with_text_channel_layout(
@@ -13646,6 +13696,46 @@ mod tests {
     }
 
     #[test]
+    fn targeted_retry_action_uses_only_missing_required_and_ontology_fields() {
+        let issues = vec![
+            ValidationIssue {
+                level: "error".into(),
+                code: "required_ontology_value_unresolved".into(),
+                row: 2,
+                column: "cleavage_agent_details".into(),
+                message: "required ontology value unresolved".into(),
+            },
+            ValidationIssue {
+                level: "error".into(),
+                code: "format_error".into(),
+                row: 2,
+                column: "comment".into(),
+                message: "unrelated formatting issue".into(),
+            },
+        ];
+        let action = targeted_evidence_retry_action(&issues).expect("retry action");
+        assert_eq!(action.action, MATERIALIZE_DEPOSITOR_SOURCES_ACTION);
+        assert_eq!(action.target_concepts, vec!["cleavage_agent_details"]);
+        assert!(action.queries[0]
+            .terms
+            .iter()
+            .any(|term| term == "cleavage"));
+        assert!(!action.queries[0].terms.iter().any(|term| term == "comment"));
+    }
+
+    #[test]
+    fn targeted_retry_action_ignores_non_missing_validation_errors() {
+        let issues = vec![ValidationIssue {
+            level: "error".into(),
+            code: "invalid_ontology_label".into(),
+            row: 1,
+            column: "organism".into(),
+            message: "label is not accepted".into(),
+        }];
+        assert!(targeted_evidence_retry_action(&issues).is_none());
+    }
+
+    #[test]
     fn mixed_organism_project_without_row_values_is_unresolved() {
         let root = std::env::temp_dir().join(format!(
             "pride_scp_organism_candidate_{}",
@@ -21162,5 +21252,70 @@ mod tests {
         assert_eq!(active_task_command_permissions(&state), (false, true));
         state.tasks[0].search_followup_available = false;
         assert_eq!(active_task_command_permissions(&state), (false, false));
+    }
+
+    #[test]
+    fn external_validator_messages_map_to_structured_fields_and_levels() {
+        let cases = [
+            (
+                "ERROR: biological replicate must be an integer",
+                "biological_replicate",
+            ),
+            (
+                "ERROR: Proteomics Data Acquisition Method is invalid",
+                "proteomics_data_acquisition_method",
+            ),
+            ("WARNING: comment[label] has an unresolved value", "label"),
+            (
+                "ERROR: single cell isolation protocol is not allowed",
+                "single_cell_isolation_method",
+            ),
+        ];
+        for (message, field) in cases {
+            let issue = external_validator_issue(message, 3);
+            assert_eq!(issue.code, format!("external_validator_{field}"));
+            assert_eq!(issue.row, 3);
+            assert_eq!(
+                issue.level,
+                if message.starts_with("WARNING") {
+                    "warning"
+                } else {
+                    "error"
+                }
+            );
+            assert_eq!(external_validator_field(message), Some(field));
+        }
+    }
+
+    #[test]
+    fn external_validator_unknown_messages_are_not_safe_retries() {
+        let issue = external_validator_issue("ERROR: validator crashed before checking a field", 0);
+        assert_eq!(issue.code, "external_validator_failure");
+        assert_eq!(issue.column, "external_validator");
+        assert!(external_validator_field(&issue.message).is_none());
+        assert!(external_validator_unresolved_value(&issue.message).is_none());
+    }
+
+    #[test]
+    fn feedback_retry_guard_is_bounded_and_resets_only_on_progress() {
+        let mut state = ScientificWorkspaceState {
+            tasks: vec![ScientificTask {
+                id: "task:test".into(),
+                consecutive_no_progress_edits: 0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(record_field_edit_outcome(&mut state, "task:test", true), 1);
+        assert_eq!(
+            record_field_edit_outcome(&mut state, "task:test", true),
+            SCIENTIFIC_AGENT_FIELD_NO_PROGRESS_EDIT_LIMIT
+        );
+        assert!(
+            state.tasks[0].consecutive_no_progress_edits
+                <= SCIENTIFIC_AGENT_FIELD_NO_PROGRESS_EDIT_LIMIT
+        );
+        assert_eq!(record_field_edit_outcome(&mut state, "task:test", false), 0);
+        assert_eq!(state.tasks[0].consecutive_no_progress_edits, 0);
     }
 }
