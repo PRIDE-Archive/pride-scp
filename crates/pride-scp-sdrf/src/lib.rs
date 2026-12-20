@@ -10671,9 +10671,6 @@ fn apply_evidence_backed_biological_replicate(
     normalize_template_declarations(headers, rows);
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
     issues.extend(apply_explicit_technical_replicates(headers, rows, evidence));
-    issues.extend(apply_single_source_biological_replicate(
-        headers, rows, evidence,
-    ));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
