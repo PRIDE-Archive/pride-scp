@@ -14126,11 +14126,18 @@ fn enrich_existing_sdrf_rows(
                 row[j] = serialized_acquisition_value(value);
             }
         }
+        let project_acquisition = evidence
+            .metadata_scaffold
+            .values
+            .get("proteomics_data_acquisition_method")
+            .filter(|value| !is_missing_cell_value(value))
+            .map(|value| serialized_acquisition_value(value));
         set_missing(
             row,
             idx("comment[proteomics data acquisition method]"),
             row_acquisition
                 .map(str::to_string)
+                .or(project_acquisition)
                 .or_else(|| concrete_proposal_value(&proposal.proteomics_data_acquisition_method)),
         );
         set_missing(
