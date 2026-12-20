@@ -395,29 +395,34 @@ def publication_enzyme_values(text: str) -> set[str]:
 
 
 def deposited_publication_enzyme_values(accession: str, project_path: Path) -> set[str]:
-    """Read curated publication/SI methods when search files lack an enzyme."""
+    """Read publication/SI methods when search files lack an enzyme.
+
+    Europe PMC lookup is deliberately bounded. References may contain either a
+    PMID or DOI, and the returned PMCID is then used to fetch only the article
+    XML. Supplementary archives are left to fetch_depositor_sources, avoiding a
+    multi-hundred-megabyte download in this fast search-source pass.
+    """
     values = publication_enzyme_values(depositor.curated_publication_evidence(accession))
-    if values or accession.upper() not in PUBLICATION_SUPPLEMENT_ACCESSIONS:
+    if values:
         return values
     try:
         project = json.loads(project_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return values
-    for record in depositor.europe_pmc_records(project.get("references") or []):
+    for record in depositor.europe_pmc_records(project.get("references") or [])[:4]:
         pmcid = record.get("pmcid") or ""
         if not pmcid:
             continue
         full_text, _status = depositor.download(
-            f"{depositor.EUROPE_PMC}/{pmcid}/fullTextXML", 20 << 20, timeout=60
+            f"{depositor.EUROPE_PMC}/{pmcid}/fullTextXML", 20 << 20,
+            timeout=30, retries=1, deadline=45
         )
         if full_text:
             values.update(publication_enzyme_values(full_text.decode("utf-8", "replace")))
             if values:
                 break
-        members, _status = depositor.supplement_tables(pmcid, 300 << 20, 32 << 20)
-        for name, body in members:
-            if name.lower().endswith(".pdf.txt"):
-                values.update(publication_enzyme_values(body.decode("utf-8", "replace")))
+        # Supplementary files are fetched by fetch_depositor_sources. Do not
+        # turn a missing full-text XML into an unbounded archive operation here.
     return values
 
 

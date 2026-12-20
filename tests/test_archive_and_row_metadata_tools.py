@@ -54,6 +54,19 @@ class DepositorSourceTest(unittest.TestCase):
         self.assertIn("10.1073/pnas.2208457119", pxd035400)
         self.assertIn("trypsin was added", pxd035400)
 
+    def test_publication_methods_accepts_europe_pmc_reference(self):
+        project = {"references": [{"pubmedID": "123"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "PXD999999.json"
+            path.write_text(json.dumps(project), encoding="utf-8")
+            record = {"pmcid": "PMC123"}
+            with patch.object(SEARCH.depositor, "europe_pmc_records", return_value=[record]), \
+                 patch.object(SEARCH.depositor, "download", return_value=(b"samples were digested with trypsin", "ok")):
+                self.assertEqual(
+                    SEARCH.deposited_publication_enzyme_values("PXD999999", path),
+                    {"NT=Trypsin;AC=MS:1001251"},
+                )
+
     def test_pdf_text_extracts_searchable_supplementary_methods(self):
         result = SimpleNamespace(returncode=0, stdout=b"Trypsin digestion\n", stderr=b"")
         with patch.object(DEPOSITOR.subprocess, "run", return_value=result) as run:
