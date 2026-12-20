@@ -10664,16 +10664,77 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_late_uniform_metadata_scaffold(
         headers, rows, evidence,
     ));
-    issues.extend(apply_late_project_vendor_instruments(headers, rows, evidence));
+    issues.extend(apply_late_project_vendor_instruments(
+        headers, rows, evidence,
+    ));
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
     issues.extend(apply_explicit_technical_replicates(headers, rows, evidence));
+    issues.extend(apply_single_source_biological_replicate(
+        headers, rows, evidence,
+    ));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
     ));
     issues
+}
+
+fn apply_single_source_biological_replicate(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let refs = explicit_single_biological_source_refs(evidence);
+    let Some(replicate_idx) = header_first_index(headers, "characteristics[biological replicate]")
+    else {
+        return Vec::new();
+    };
+    if refs.is_empty() {
+        return Vec::new();
+    }
+    let sample_type_idx = header_first_index(headers, SC_SAMPLE_TYPE);
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        if sample_type_idx.is_some_and(|idx| {
+            matches!(
+                row.get(idx)
+                    .map(String::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "empty" | "blank" | "blank control" | "negative control" | "quality control sample"
+            )
+        }) {
+            continue;
+        }
+        let current = row
+            .get(replicate_idx)
+            .map(String::as_str)
+            .unwrap_or_default();
+        if current.trim().is_empty()
+            || current.eq_ignore_ascii_case("not available")
+            || current.eq_ignore_ascii_case("not applicable")
+        {
+            row[replicate_idx] = "1".into();
+            applied += 1;
+        }
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "single_biological_source_replicate_applied".into(),
+        row: 0,
+        column: "characteristics[biological replicate]".into(),
+        message: format!(
+            "set {applied} row value(s) to biological replicate 1 from explicit single-source evidence: {}",
+            refs.join(", ")
+        ),
+    }]
 }
 
 fn apply_late_project_vendor_instruments(
@@ -10706,7 +10767,7 @@ fn apply_late_project_vendor_instruments(
         let accession = evidence.evidence.iter().find_map(|item| {
             (item.source_kind == "pride_project"
                 && item.source_label == format!("project:instruments[{index}].accession"))
-                .then(|| item.text.trim().to_string())
+            .then(|| item.text.trim().to_string())
         });
         if let Some(accession) = accession {
             declared.push(format!("{name}|{accession}"));
