@@ -1856,7 +1856,7 @@ fn filename_instrument(instruments: &[String], data_file: &str) -> Option<String
 /// instrument has the file's vendor, the rule gives the curated instrument
 /// in 0.95 (5453/5752).
 fn vendor_instrument(instruments: &[String], data_file: &str) -> Option<String> {
-    if instruments.len() < 2 {
+    if instruments.is_empty() {
         return None;
     }
     let declared: Vec<(&str, &String)> = instruments
@@ -6990,7 +6990,7 @@ mod tests {
             Some("NT=TSQ Quantum;AC=MS:1000199")
         );
         assert_eq!(vendor_instrument(&listed, "a.mzML"), None);
-        assert_eq!(vendor_instrument(&listed[..1], "a.wiff"), None);
+        assert_eq!(vendor_instrument(&listed[..1], "a.wiff"), Some("NT=TripleTOF 5600;AC=MS:1000932".to_string()));
         // Two Thermo instruments: no value for .raw files.
         let thermo = vec![
             "Orbitrap Fusion|MS:1002416".to_string(),
