@@ -12694,7 +12694,6 @@ async fn run_one_scientific_agent(
     let recovery_actions = trim_actions_to_budget(&recovery_actions, remaining_actions.min(6));
     if !recovery_actions.is_empty() {
         let previous_baseline = baseline.clone();
-        let previous_external = baseline_external.clone();
         let previous_errors = baseline_errors;
         let evidence_count_before = evidence.evidence.len();
         let recovery_results = execute_scientific_agent_actions(
@@ -12724,6 +12723,7 @@ async fn run_one_scientific_agent(
                 &draft_path,
             )
             .await;
+            let recovery_external = baseline_external.clone();
             baseline.issues.extend(baseline_external.issues.clone());
             trace.validator_cycles_completed += 1;
             baseline_errors = baseline
@@ -12741,7 +12741,6 @@ async fn run_one_scientific_agent(
             let recovery_improved = baseline_errors < previous_errors;
             if !recovery_improved {
                 baseline = previous_baseline;
-                baseline_external = previous_external;
                 baseline_errors = previous_errors;
                 push_harness_feedback(
                     &mut trace.harness_feedback,
@@ -12754,7 +12753,7 @@ async fn run_one_scientific_agent(
                     "external_validation.turn{:02}.json",
                     trace.validator_cycles_completed - 1
                 )),
-                serde_json::to_string_pretty(&baseline_external)?,
+                serde_json::to_string_pretty(&recovery_external)?,
             )?;
             write_validation_review(&review_path, &baseline.issues)?;
             trace.adjudication_history.push(AdjudicationSnapshot {
