@@ -20,8 +20,26 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
         Regex::new(r"(?i)\btmt(?:pro)?\s*(2|6|10|11|16|18)\s*-?\s*plex\b|\btmtpro\s*(16|18)\b")
             .ok()?;
     let itraq = Regex::new(r"(?i)\bitraq\s*(4|8)\s*-?\s*plex\b|\bitraq\s*(4|8)\b").ok()?;
+    let dimethyl =
+        Regex::new(r"(?i)\bdimethyl[_ -]?(0|2|4|6|8)(?:[_ -](0|2|4|6|8)){1,4}\b").ok()?;
     // "medium" alone is too generic ("culture medium", "medium confidence");
     // it counts only next to a SILAC/isotope-state word.
+    if let Some(c) = dimethyl.captures(text) {
+        let whole = c.get(0)?.as_str();
+        let mut values = whole
+            .split(|ch: char| !ch.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<u8>().ok())
+            .collect::<Vec<_>>();
+        values.sort_unstable();
+        values.dedup();
+        if values.len() >= 2 {
+            return Some((
+                "dimethyl",
+                values.into_iter().map(|n| format!("DIMETHYL{n}")).collect(),
+            ));
+        }
+    }
     let silac_medium = Regex::new(
         r"(?i)\bsilac[\s-]+medium\b|\bmedium\s*\([a-z]\)|\bmedium[\s-]+(?:silac|label\w*|isotop\w*|state|channel|heavy|and\s+heavy|\(?(?:lys|arg|k\d|r\d))|\b(?:light|heavy)\s*(?:,|/|and)\s*medium\b|\blys-?4\b|\barg-?6\b",
     )
@@ -316,6 +334,8 @@ pub(crate) fn expand_multiplex_rows(
                 .map(|(channel, sample)| {
                     let label = if source.starts_with("iTRAQ") {
                         format!("ITRAQ{channel}")
+                    } else if source == "dimethyl" {
+                        channel.clone()
                     } else {
                         format!("TMT{channel}")
                     };
@@ -492,6 +512,12 @@ mod tests {
         assert!(!labels.iter().any(|l| l.contains("120")));
         let (_, labels) = channels("itraq 4plex").unwrap();
         assert_eq!(labels, ["ITRAQ114", "ITRAQ115", "ITRAQ116", "ITRAQ117"]);
+    }
+    #[test]
+    fn dimethyl_channel_sets_use_canonical_pride_labels() {
+        let (source, labels) = channels("reductive dimethyl labeling dimethyl_0_4_8").unwrap();
+        assert_eq!(source, "dimethyl");
+        assert_eq!(labels, ["DIMETHYL0", "DIMETHYL4", "DIMETHYL8"]);
     }
     #[test]
     fn silac_medium_needs_isotope_context() {
