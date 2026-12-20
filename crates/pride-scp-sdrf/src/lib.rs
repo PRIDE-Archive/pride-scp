@@ -24056,6 +24056,52 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn targeted_source_retry_adds_only_matching_registered_evidence() {
+        let root = scratch("targeted_source_retry");
+        let source = root.join("design.tsv");
+        fs::write(&source, "sample\torganism\nA\tHomo sapiens\n").unwrap();
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.annotation_sources = vec![source.display().to_string()];
+
+        let query = EvidenceQuery {
+            match_kind: "phrase".into(),
+            value: "Homo sapiens".into(),
+            document_hint: "design".into(),
+            terms: Vec::new(),
+        };
+        let refs =
+            retrieve_from_registered_sources(&mut evidence, "SEARCH_STRUCTURED_DESIGN", &query);
+
+        assert_eq!(refs.len(), 1);
+        assert_eq!(evidence.evidence.len(), 1);
+        assert!(evidence.evidence[0].text.contains("Homo sapiens"));
+        assert!(evidence.evidence[0].source_label.ends_with("design.tsv"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn targeted_source_retry_does_not_invent_missing_values() {
+        let root = scratch("targeted_source_retry_no_match");
+        let source = root.join("design.tsv");
+        fs::write(&source, "sample\torganism\nA\tMus musculus\n").unwrap();
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.annotation_sources = vec![source.display().to_string()];
+
+        let query = EvidenceQuery {
+            match_kind: "phrase".into(),
+            value: "Homo sapiens".into(),
+            document_hint: "design".into(),
+            terms: Vec::new(),
+        };
+        let refs =
+            retrieve_from_registered_sources(&mut evidence, "SEARCH_STRUCTURED_DESIGN", &query);
+
+        assert!(refs.is_empty());
+        assert!(evidence.evidence.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn materialized_row_metadata_is_loaded_without_rebuilding_evidence() {
         let root = scratch("materialized_row_metadata");
         fs::write(
