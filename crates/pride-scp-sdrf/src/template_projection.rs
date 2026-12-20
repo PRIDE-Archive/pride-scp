@@ -7148,7 +7148,10 @@ mod tests {
             Some("NT=TSQ Quantum;AC=MS:1000199")
         );
         assert_eq!(vendor_instrument(&listed, "a.mzML"), None);
-        assert_eq!(vendor_instrument(&listed[..1], "a.wiff"), Some("NT=TripleTOF 5600;AC=MS:1000932".to_string()));
+        assert_eq!(
+            vendor_instrument(&listed[..1], "a.wiff"),
+            Some("NT=TripleTOF 5600;AC=MS:1000932".to_string())
+        );
         // Two Thermo instruments: no value for .raw files.
         let thermo = vec![
             "Orbitrap Fusion|MS:1002416".to_string(),

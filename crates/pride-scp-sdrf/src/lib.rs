@@ -12927,29 +12927,46 @@ fn apply_single_source_biological_replicate(
         return Vec::new();
     }
     let sample_type_idx = header_first_index(headers, SC_SAMPLE_TYPE);
+    let source_idx = header_first_index(headers, "source name")
+        .or_else(|| header_first_index(headers, "characteristics[source name]"));
+    let file_idx = header_first_index(headers, "comment[data file]");
+
+    // A project-wide claim is safe only when every non-control row has the same
+    // concrete source identity. Otherwise the claim must be linked to a row's
+    // source/file text, rather than broadcast to unrelated cohorts.
+    let project_source = source_idx.and_then(|idx| {
+        let mut sources = BTreeSet::new();
+        for row in rows.iter() {
+            if is_single_source_control_row(row, sample_type_idx) {
+                continue;
+            }
+            let value = row.get(idx).map(String::as_str).unwrap_or_default().trim();
+            if value.is_empty() || is_missing_cell_value(value) {
+                return None;
+            }
+            sources.insert(value.to_ascii_lowercase());
+        }
+        (sources.len() == 1).then(|| sources.into_iter().next().unwrap())
+    });
     let mut applied = 0usize;
     for row in rows.iter_mut() {
-        if sample_type_idx.is_some_and(|idx| {
-            matches!(
-                row.get(idx)
-                    .map(String::as_str)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "empty" | "blank" | "blank control" | "negative control" | "quality control sample"
-            )
-        }) {
+        if is_single_source_control_row(row, sample_type_idx) {
             continue;
         }
         let current = row
             .get(replicate_idx)
             .map(String::as_str)
             .unwrap_or_default();
-        if current.trim().is_empty()
-            || current.eq_ignore_ascii_case("not available")
-            || current.eq_ignore_ascii_case("not applicable")
-        {
+        if !is_missing_cell_value(current) && !current.eq_ignore_ascii_case("not applicable") {
+            continue;
+        }
+        let linked =
+            project_source.as_ref().is_some_and(|source| {
+                source_idx
+                    .and_then(|idx| row.get(idx))
+                    .is_some_and(|value| value.trim().eq_ignore_ascii_case(source))
+            }) || row_is_linked_to_single_source(row, source_idx, file_idx, evidence, &refs);
+        if linked {
             row[replicate_idx] = "1".into();
             applied += 1;
         }
@@ -12963,10 +12980,53 @@ fn apply_single_source_biological_replicate(
         row: 0,
         column: "characteristics[biological replicate]".into(),
         message: format!(
-            "set {applied} row value(s) to biological replicate 1 from explicit single-source evidence: {}",
+            "set {applied} row value(s) to biological replicate 1 from source-linked single-source evidence: {}",
             refs.join(", ")
         ),
     }]
+}
+
+fn is_single_source_control_row(row: &[String], sample_type_idx: Option<usize>) -> bool {
+    sample_type_idx.is_some_and(|idx| {
+        matches!(
+            row.get(idx)
+                .map(String::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "empty" | "blank" | "blank control" | "negative control" | "quality control sample"
+        )
+    })
+}
+
+fn row_is_linked_to_single_source(
+    row: &[String],
+    source_idx: Option<usize>,
+    file_idx: Option<usize>,
+    evidence: &DatasetEvidence,
+    refs: &[String],
+) -> bool {
+    let mut tokens = Vec::new();
+    if let Some(idx) = source_idx {
+        if let Some(value) = row.get(idx).filter(|value| !is_missing_cell_value(value)) {
+            tokens.push(value.trim().to_ascii_lowercase());
+        }
+    }
+    if let Some(idx) = file_idx {
+        if let Some(value) = row.get(idx).filter(|value| !is_missing_cell_value(value)) {
+            tokens.push(data_file_basename(value).to_ascii_lowercase());
+        }
+    }
+    if tokens.is_empty() {
+        return false;
+    }
+    evidence.evidence.iter().any(|item| {
+        refs.contains(&item.id)
+            && tokens
+                .iter()
+                .any(|token| token.len() >= 3 && item.text.to_ascii_lowercase().contains(token))
+    })
 }
 
 fn is_zero_cell_control_sample_type(value: &str) -> bool {
@@ -20912,10 +20972,12 @@ mod tests {
         let issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
         let replicate =
             header_first_index(&headers, "characteristics[biological replicate]").unwrap();
-        assert_eq!(rows[0][replicate], "1");
+        assert_eq!(rows[0][replicate], "not applicable");
         assert_eq!(rows[1][replicate], "2");
         assert_eq!(rows[2][replicate], "not applicable");
-        assert_eq!(issues[0].code, "single_biological_source_replicate_applied");
+        assert!(issues
+            .iter()
+            .all(|issue| issue.code != "single_biological_source_replicate_applied"));
 
         let mut no_evidence_rows = vec![vec![
             "cell_1".into(),
@@ -27558,6 +27620,129 @@ mod read_text_evidence_tests {
             validator_compatible_cleavage_agent("pepsin (Enzymate BEH pepsin column)"),
             "NT=PepsinA;AC=MS:1001311"
         );
+    }
+
+    #[test]
+    fn single_source_replicate_requires_source_scope() {
+        let headers = vec![
+            "source name".into(),
+            "comment[data file]".into(),
+            "characteristics[sample type]".into(),
+            "characteristics[biological replicate]".into(),
+        ];
+        let mut rows = vec![
+            vec!["donor_a".into(), "a.raw".into(), "sample".into(), "".into()],
+            vec!["donor_b".into(), "b.raw".into(), "sample".into(), "".into()],
+        ];
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![EvidenceItem {
+                id: "E1".into(),
+                source_kind: "publication".into(),
+                source_label: "methods".into(),
+                text: "There was a single biological source and single harvest.".into(),
+            }],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        apply_single_source_biological_replicate(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][3], "");
+        assert_eq!(rows[1][3], "");
+    }
+
+    #[test]
+    fn single_source_replicate_applies_to_one_unambiguous_source() {
+        let headers = vec![
+            "source name".into(),
+            "comment[data file]".into(),
+            "characteristics[sample type]".into(),
+            "characteristics[biological replicate]".into(),
+        ];
+        let mut rows = vec![
+            vec!["donor_a".into(), "a.raw".into(), "sample".into(), "".into()],
+            vec![
+                "donor_a".into(),
+                "b.raw".into(),
+                "sample".into(),
+                "2".into(),
+            ],
+        ];
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![EvidenceItem {
+                id: "E1".into(),
+                source_kind: "publication".into(),
+                source_label: "methods".into(),
+                text: "single biological source, single harvest".into(),
+            }],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        apply_single_source_biological_replicate(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][3], "1");
+        assert_eq!(rows[1][3], "2");
+    }
+
+    #[test]
+    fn single_source_replicate_preserves_explicit_and_controls() {
+        let headers = vec![
+            "source name".into(),
+            "comment[data file]".into(),
+            "characteristics[sample type]".into(),
+            "characteristics[biological replicate]".into(),
+        ];
+        let mut rows = vec![
+            vec![
+                "donor_a".into(),
+                "a.raw".into(),
+                "sample".into(),
+                "3".into(),
+            ],
+            vec![
+                "donor_a".into(),
+                "blank.raw".into(),
+                "blank control".into(),
+                "".into(),
+            ],
+        ];
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![EvidenceItem {
+                id: "E1".into(),
+                source_kind: "publication".into(),
+                source_label: "methods".into(),
+                text: "single biological source, single harvest".into(),
+            }],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        apply_single_source_biological_replicate(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][3], "3");
+        assert_eq!(rows[1][3], "");
     }
 
     #[test]

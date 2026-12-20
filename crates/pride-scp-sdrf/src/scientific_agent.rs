@@ -12134,9 +12134,7 @@ fn recovery_field_column(field: &str) -> Option<&'static str> {
         "instrument" => Some("comment[instrument]"),
         "label" => Some("comment[label]"),
         "cleavage_agent_details" => Some("comment[cleavage agent details]"),
-        "proteomics_data_acquisition_method" => {
-            Some("comment[proteomics data acquisition method]")
-        }
+        "proteomics_data_acquisition_method" => Some("comment[proteomics data acquisition method]"),
         _ => None,
     }
 }
