@@ -10668,6 +10668,7 @@ fn apply_evidence_backed_biological_replicate(
         headers, rows, evidence,
     ));
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
+    issues.extend(apply_structural_replicate_defaults(headers, rows));
     issues.extend(apply_late_label(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
@@ -10744,6 +10745,80 @@ fn apply_late_label(
             message: format!("applied evidence-backed label term to {changed} rows"),
         }]
     }
+}
+
+fn apply_structural_replicate_defaults(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+) -> Vec<ValidationIssue> {
+    let Some(file_idx) = header_first_index(headers, "comment[data file]") else {
+        return Vec::new();
+    };
+    let technical_idx = header_first_index(headers, "comment[technical replicate]");
+    let fraction_idx = header_first_index(headers, "comment[fraction identifier]");
+    let biological_idx = header_first_index(headers, "characteristics[biological replicate]");
+    let marker = Regex::new(
+        r"(?i)(?:^|[_\-.])(?P<kind>technical[-_ ]?replicate|tech[-_ ]?rep|rep|fraction|frac|f|bio(?:logical)?[-_ ]?rep)(?P<n>[0-9]{1,3})(?:$|[_\-.])",
+    )
+    .expect("static replicate marker regex");
+    let mut named = 0usize;
+    let mut defaulted = 0usize;
+    for row in rows.iter_mut() {
+        let name = row.get(file_idx).map(String::as_str).unwrap_or_default();
+        let stem = data_file_basename(name);
+        let mut technical = None;
+        let mut fraction = None;
+        let mut biological = None;
+        for capture in marker.captures_iter(&stem) {
+            let Ok(number) = capture["n"].parse::<u32>() else {
+                continue;
+            };
+            if number == 0 {
+                continue;
+            }
+            match capture["kind"]
+                .to_ascii_lowercase()
+                .replace(['-', '_', ' '], "")
+                .as_str()
+            {
+                "rep" | "technicalreplicate" | "techrep" => technical = Some(number),
+                "fraction" | "frac" | "f" => fraction = Some(number),
+                "biorep" | "biologicalrep" => biological = Some(number),
+                _ => {}
+            }
+        }
+        if technical.is_some() || fraction.is_some() || biological.is_some() {
+            named += 1;
+        }
+        if let Some(j) = technical_idx.filter(|&j| is_missing_cell_value(&row[j])) {
+            row[j] = technical.map_or_else(|| "1".into(), |n| n.to_string());
+            defaulted += usize::from(technical.is_none());
+        }
+        if let Some(j) = fraction_idx.filter(|&j| is_missing_cell_value(&row[j])) {
+            row[j] = fraction.map_or_else(|| "1".into(), |n| n.to_string());
+            defaulted += usize::from(fraction.is_none());
+        }
+        if let Some(j) = biological_idx.filter(|&j| {
+            is_missing_cell_value(&row[j]) || row[j].trim().eq_ignore_ascii_case("not applicable")
+        }) {
+            if let Some(n) = biological {
+                row[j] = n.to_string();
+            } else {
+                row[j] = "1".into();
+                defaulted += 1;
+            }
+        }
+    }
+    if named == 0 && defaulted == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "structural_replicate_defaults_applied".into(),
+        row: 0,
+        column: "comment[technical replicate]".into(),
+        message: format!("resolved row-scoped replicate/fraction markers for {named} row(s); applied SDRF defaults to {defaulted} missing field(s)"),
+    }]
 }
 
 fn apply_late_project_vendor_instruments(
