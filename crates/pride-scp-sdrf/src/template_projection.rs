@@ -240,13 +240,70 @@ fn is_unresolved(value: &str) -> bool {
     v.is_empty() || v == "not available"
 }
 
-/// Organism name without the NEWT common-name suffix: `Homo sapiens (human)`.
-pub(crate) fn organism_name(fact: &str) -> String {
-    let name = name_of(fact);
-    match name.find(" (") {
-        Some(i) => name[..i].trim().to_string(),
-        None => name.to_string(),
+/// Canonical organism label for the validator. PRIDE occasionally serializes
+/// organism CV terms as `NT=...;AC=NCBITaxon:...`, or uses a strain/common
+/// synonym that is not present in the validator vocabulary. Prefer the
+/// accession's accepted label for the small set of stable NCBI aliases we
+/// encounter, otherwise use the scientific NT/name and drop strain suffixes.
+fn canonical_organism_label(fact: &str) -> String {
+    let raw_fact = fact.trim();
+    let raw = raw_fact.split('|').next().unwrap_or(raw_fact).trim();
+    let mut name = raw.to_string();
+    let mut accession = raw_fact
+        .split('|')
+        .nth(1)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    for part in raw.split(';') {
+        if let Some(value) = part.strip_prefix("NT=") {
+            name = value.trim().to_string();
+        } else if let Some(value) = part.strip_prefix("AC=") {
+            accession = value.trim().to_ascii_lowercase();
+        }
     }
+    let accession_label = match accession.strip_prefix("ncbitaxon:") {
+        Some("9615") => Some("Canis lupus familiaris"),
+        Some("10090") => Some("Mus musculus"),
+        Some("9606") => Some("Homo sapiens"),
+        Some("10116") => Some("Rattus norvegicus"),
+        _ => None,
+    };
+    let mut name = accession_label.unwrap_or(name.as_str()).trim().to_string();
+    while let Some(open) = name.rfind(" (") {
+        if name.ends_with(')') {
+            let prefix = name[..open].trim();
+            let mut words = prefix.split_whitespace();
+            if words
+                .next()
+                .is_some_and(|w| w.chars().next().is_some_and(char::is_uppercase))
+                && words
+                    .next()
+                    .is_some_and(|w| w.chars().next().is_some_and(char::is_lowercase))
+            {
+                name = prefix.to_string();
+                continue;
+            }
+        }
+        break;
+    }
+    if name.eq_ignore_ascii_case("Canis familiaris") {
+        "Canis lupus familiaris".into()
+    } else if name.eq_ignore_ascii_case("Rhizobium meliloti") {
+        "Sinorhizobium meliloti".into()
+    } else if name.eq_ignore_ascii_case("Mycoplasma hyopneumoniae") {
+        // The maintained validator ontology exposes the accepted genus rank,
+        // not this strain/species label. Use the nearest accepted NCBITaxon
+        // rank rather than emitting an invalid species string.
+        "Mycoplasma".into()
+    } else {
+        name
+    }
+}
+
+/// Organism name without a strain/common-name suffix, in canonical form.
+pub(crate) fn organism_name(fact: &str) -> String {
+    canonical_organism_label(fact)
 }
 
 /// Resolve the primary sample organism when PRIDE also lists an infection
@@ -3909,7 +3966,12 @@ pub(crate) fn project_to_templates(
                 }
                 "characteristics[organism]" => {
                     let row_value = table_value(&data_file, "organism")
-                        .map(|(v, source)| (v.clone(), format!("depositor table {source}")))
+                        .map(|(v, source)| {
+                            (
+                                canonical_organism_label(v),
+                                format!("depositor table {source}"),
+                            )
+                        })
                         .or_else(|| filename_organism(&data_file, facts))
                         .or_else(|| {
                             run_label_organism
@@ -5790,6 +5852,21 @@ mod tests {
         assert_eq!(file_stem("a.d.zip"), "a");
     }
 
+    #[test]
+    fn canonical_organism_names_handle_raw_terms_synonyms_and_strains() {
+        assert_eq!(
+            organism_name("NT=Canis familiaris;AC=NCBITaxon:9615"),
+            "Canis lupus familiaris"
+        );
+        assert_eq!(
+            organism_name("Mycoplasma hyopneumoniae (strain 232)"),
+            "Mycoplasma"
+        );
+        assert_eq!(
+            organism_name("Mus musculus|NCBITaxon:10090"),
+            "Mus musculus"
+        );
+    }
     #[test]
     fn fractionation_label_and_instrument_rules() {
         let sub = ProjectFacts {
