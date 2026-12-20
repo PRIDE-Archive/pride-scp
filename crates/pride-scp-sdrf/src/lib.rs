@@ -10664,11 +10664,8 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_late_uniform_metadata_scaffold(
         headers, rows, evidence,
     ));
-    issues.extend(apply_late_project_vendor_instruments(
-        headers, rows, evidence,
-    ));
+    issues.extend(apply_late_project_vendor_instruments(headers, rows, evidence));
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
-    issues.extend(apply_late_label(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
     issues.extend(apply_explicit_technical_replicates(headers, rows, evidence));
@@ -10677,71 +10674,6 @@ fn apply_evidence_backed_biological_replicate(
         headers, rows, evidence,
     ));
     issues
-}
-
-fn apply_late_label(
-    headers: &[String],
-    rows: &mut [Vec<String>],
-    evidence: &DatasetEvidence,
-) -> Vec<ValidationIssue> {
-    let Some(label_idx) = header_first_index(headers, "comment[label]") else {
-        return Vec::new();
-    };
-    let text = evidence
-        .evidence
-        .iter()
-        .map(|item| item.text.to_ascii_lowercase())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let inferred = if text.contains("dimethyl") {
-        Some("NT=dimethyl labeling;AC=PRIDE:0000513")
-    } else if text.contains("18o") && text.contains("light") && text.contains("heavy") {
-        Some("NT=18o light;AC=PRIDE:0000889")
-    } else if text.contains("tmt") || text.contains("tandem mass tag") {
-        Some("NT=TMT;AC=PRIDE:0000314")
-    } else if text.contains("itraq") {
-        Some("NT=iTRAQ;AC=PRIDE:0000530")
-    } else if text.contains("silac") {
-        Some("NT=SILAC;AC=PRIDE:0000311")
-    } else if !text.contains("label") || text.contains("label-free") || text.contains("label free")
-    {
-        Some("NT=label free sample;AC=MS:1002038")
-    } else {
-        None
-    };
-    let Some(value) = inferred else {
-        return Vec::new();
-    };
-    let mut changed = 0;
-    for row in rows {
-        if let Some(cell) = row.get_mut(label_idx) {
-            let lower = cell.to_ascii_lowercase();
-            let valid_bare = lower.starts_with("tmt")
-                || lower.starts_with("itraq")
-                || lower.starts_with("silac")
-                || lower.starts_with("dimethyl")
-                || lower.starts_with("18o ");
-            if is_missing_cell_value(cell)
-                || lower.contains("label-free")
-                || lower.contains("label free")
-                || (!valid_bare && !cell.contains(";AC="))
-            {
-                *cell = value.to_string();
-                changed += 1;
-            }
-        }
-    }
-    if changed == 0 {
-        Vec::new()
-    } else {
-        vec![ValidationIssue {
-            level: "info".into(),
-            code: "late_label_inference".into(),
-            row: 0,
-            column: "comment[label]".into(),
-            message: format!("applied evidence-backed label term to {changed} rows"),
-        }]
-    }
 }
 
 fn apply_late_project_vendor_instruments(
@@ -10774,7 +10706,7 @@ fn apply_late_project_vendor_instruments(
         let accession = evidence.evidence.iter().find_map(|item| {
             (item.source_kind == "pride_project"
                 && item.source_label == format!("project:instruments[{index}].accession"))
-            .then(|| item.text.trim().to_string())
+                .then(|| item.text.trim().to_string())
         });
         if let Some(accession) = accession {
             declared.push(format!("{name}|{accession}"));
