@@ -20,6 +20,32 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
         Regex::new(r"(?i)\btmt(?:pro)?\s*(2|6|10|11|16|18)\s*-?\s*plex\b|\btmtpro\s*(16|18)\b")
             .ok()?;
     let itraq = Regex::new(r"(?i)\bitraq\s*(4|8)\s*-?\s*plex\b|\bitraq\s*(4|8)\b").ok()?;
+    let icpl =
+        Regex::new(r"(?i)\bicpl\s*(4|4plex)\b|\bicpl[_ -]?(0|4|6|10)(?:[_ -](0|4|6|10)){1,3}\b")
+            .ok()?;
+    if let Some(c) = icpl.captures(text) {
+        let whole = c.get(0)?.as_str();
+        let mut values = whole
+            .split(|ch: char| !ch.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<u8>().ok())
+            .collect::<Vec<_>>();
+        values.sort_unstable();
+        values.dedup();
+        let labels = if values.len() >= 2 {
+            values.into_iter().map(|n| format!("ICPL{n}")).collect()
+        } else if whole.to_ascii_lowercase().contains("4plex") || whole.ends_with('4') {
+            vec![
+                "ICPL0".into(),
+                "ICPL4".into(),
+                "ICPL6".into(),
+                "ICPL10".into(),
+            ]
+        } else {
+            return None;
+        };
+        return Some(("ICPL", labels));
+    }
     let dimethyl =
         Regex::new(r"(?i)\bdimethyl[_ -]?(0|2|4|6|8)(?:[_ -](0|2|4|6|8)){1,4}\b").ok()?;
     // "medium" alone is too generic ("culture medium", "medium confidence");
@@ -334,7 +360,7 @@ pub(crate) fn expand_multiplex_rows(
                 .map(|(channel, sample)| {
                     let label = if source.starts_with("iTRAQ") {
                         format!("ITRAQ{channel}")
-                    } else if source == "dimethyl" {
+                    } else if source == "dimethyl" || source == "ICPL" {
                         channel.clone()
                     } else {
                         format!("TMT{channel}")
@@ -512,6 +538,12 @@ mod tests {
         assert!(!labels.iter().any(|l| l.contains("120")));
         let (_, labels) = channels("itraq 4plex").unwrap();
         assert_eq!(labels, ["ITRAQ114", "ITRAQ115", "ITRAQ116", "ITRAQ117"]);
+    }
+    #[test]
+    fn icpl_channel_sets_use_canonical_pride_labels() {
+        let (source, labels) = channels("ICPL4plex labeling").unwrap();
+        assert_eq!(source, "ICPL");
+        assert_eq!(labels, ["ICPL0", "ICPL4", "ICPL6", "ICPL10"]);
     }
     #[test]
     fn dimethyl_channel_sets_use_canonical_pride_labels() {
