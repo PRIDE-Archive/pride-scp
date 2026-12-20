@@ -10664,7 +10664,9 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_late_uniform_metadata_scaffold(
         headers, rows, evidence,
     ));
-    issues.extend(apply_late_project_vendor_instruments(headers, rows, evidence));
+    issues.extend(apply_late_project_vendor_instruments(
+        headers, rows, evidence,
+    ));
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
@@ -10706,7 +10708,7 @@ fn apply_late_project_vendor_instruments(
         let accession = evidence.evidence.iter().find_map(|item| {
             (item.source_kind == "pride_project"
                 && item.source_label == format!("project:instruments[{index}].accession"))
-                .then(|| item.text.trim().to_string())
+            .then(|| item.text.trim().to_string())
         });
         if let Some(accession) = accession {
             declared.push(format!("{name}|{accession}"));
@@ -11645,23 +11647,30 @@ fn infer_explicit_text_acquisition(evidence: &[EvidenceItem]) -> Option<(String,
     let mut modes = BTreeMap::<&str, Vec<String>>::new();
     for item in evidence {
         let text = item.text.to_ascii_lowercase();
-        let mode = if text.contains("data-dependent acquisition")
-            || text.contains("data dependent acquisition")
-        {
-            Some("NT=data-dependent acquisition;AC=PRIDE:0000627")
-        } else if text.contains("data-independent acquisition")
-            || text.contains("data independent acquisition")
-        {
-            Some("NT=data-independent acquisition;AC=PRIDE:0000450")
-        } else if text.contains("parallel reaction monitoring") {
-            Some("NT=Parallel reaction monitoring;AC=PRIDE:0000629")
-        } else if text.contains("selected reaction monitoring") {
-            Some("NT=Selected reaction monitoring;AC=PRIDE:0000630")
-        } else {
-            None
-        };
-        if let Some(mode) = mode {
-            modes.entry(mode).or_default().push(item.id.clone());
+        let candidates = [
+            (
+                "NT=data-dependent acquisition;AC=PRIDE:0000627",
+                text.contains("data-dependent acquisition")
+                    || text.contains("data dependent acquisition"),
+            ),
+            (
+                "NT=data-independent acquisition;AC=PRIDE:0000450",
+                text.contains("data-independent acquisition")
+                    || text.contains("data independent acquisition"),
+            ),
+            (
+                "NT=Parallel reaction monitoring;AC=PRIDE:0000629",
+                text.contains("parallel reaction monitoring"),
+            ),
+            (
+                "NT=Selected reaction monitoring;AC=PRIDE:0000630",
+                text.contains("selected reaction monitoring"),
+            ),
+        ];
+        for (mode, present) in candidates {
+            if present {
+                modes.entry(mode).or_default().push(item.id.clone());
+            }
         }
     }
     (modes.len() == 1).then(|| {
