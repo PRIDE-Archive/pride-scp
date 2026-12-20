@@ -10724,7 +10724,9 @@ fn apply_structural_replicate_defaults(
             row[j] = fraction.map_or_else(|| "1".into(), |n| n.to_string());
             defaulted += usize::from(fraction.is_none());
         }
-        if let Some(j) = biological_idx.filter(|&j| is_missing_cell_value(&row[j])) {
+        if let Some(j) = biological_idx.filter(|&j| {
+            is_missing_cell_value(&row[j]) || row[j].trim().eq_ignore_ascii_case("not applicable")
+        }) {
             if let Some(n) = biological {
                 row[j] = n.to_string();
             } else {
