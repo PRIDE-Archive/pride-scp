@@ -309,9 +309,15 @@ mod tests {
         ]);
         let issues = apply_library_dda_sample_dia_rows(&headers, &mut rows, &[item("E1", SPLIT)]);
         assert_eq!(issues.len(), 1);
-        assert_eq!(rows[0][0], "Data-independent acquisition");
-        assert_eq!(rows[1][0], "Data-independent acquisition");
-        assert_eq!(rows[2][0], "data-dependent acquisition");
+        assert_eq!(
+            rows[0][0],
+            "NT=data-independent acquisition;AC=PRIDE:0000450"
+        );
+        assert_eq!(
+            rows[1][0],
+            "NT=data-independent acquisition;AC=PRIDE:0000450"
+        );
+        assert_eq!(rows[2][0], "NT=data-dependent acquisition;AC=PRIDE:0000627");
     }
 
     #[test]
@@ -347,9 +353,11 @@ mod tests {
             apply_library_dda_sample_dia_rows(&h, &mut rows, &[item("E1", SPLIT)]).len(),
             1
         );
-        assert_eq!(rows[0][0], "Data-independent acquisition");
-        assert_eq!(rows[1][0], "data-dependent acquisition");
-        // An explicit mode token remains visible when the basename contains dots.
+        assert_eq!(
+            rows[0][0],
+            "NT=data-independent acquisition;AC=PRIDE:0000450"
+        );
+        assert_eq!(rows[1][0], "NT=data-dependent acquisition;AC=PRIDE:0000627");
         let (h, mut rows) = table(&["sample.1_DDA.raw", "sample.1_library.raw"]);
         assert!(apply_library_dda_sample_dia_rows(&h, &mut rows, &[item("E1", SPLIT)]).is_empty());
         // Concrete values are never overwritten.
