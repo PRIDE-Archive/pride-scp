@@ -3961,7 +3961,12 @@ pub(crate) fn project_to_templates(
                 }
                 "characteristics[organism]" => {
                     let row_value = table_value(&data_file, "organism")
-                        .map(|(v, source)| (v.clone(), format!("depositor table {source}")))
+                        .map(|(v, source)| {
+                            (
+                                canonical_organism_label(v),
+                                format!("depositor table {source}"),
+                            )
+                        })
                         .or_else(|| filename_organism(&data_file, facts))
                         .or_else(|| {
                             run_label_organism
