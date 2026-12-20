@@ -12125,6 +12125,54 @@ fn validator_feedback_actions(
     actions
 }
 
+fn recovery_field_column(field: &str) -> Option<&'static str> {
+    match field {
+        "biological_replicate" => Some("characteristics[biological replicate]"),
+        "technical_replicate" => Some("comment[technical replicate]"),
+        "fraction_identifier" => Some("comment[fraction identifier]"),
+        "organism" => Some("characteristics[organism]"),
+        "instrument" => Some("comment[instrument]"),
+        "label" => Some("comment[label]"),
+        "cleavage_agent_details" => Some("comment[cleavage agent details]"),
+        "proteomics_data_acquisition_method" => {
+            Some("comment[proteomics data acquisition method]")
+        }
+        _ => None,
+    }
+}
+
+fn recovery_candidate_improves_targeted_fields(
+    previous: &[ValidationIssue],
+    recovered: &[ValidationIssue],
+    targeted_fields: &[String],
+) -> bool {
+    let count = |issues: &[ValidationIssue], column: &str| {
+        issues
+            .iter()
+            .filter(|issue| issue.level == "error" && issue.column == column)
+            .count()
+    };
+    let targets = targeted_fields
+        .iter()
+        .filter_map(|field| recovery_field_column(field))
+        .collect::<BTreeSet<_>>();
+    if targets.is_empty() {
+        return false;
+    }
+    let targeted_improved = targets
+        .iter()
+        .any(|column| count(recovered, column) < count(previous, column));
+    let unrelated_regressed = previous
+        .iter()
+        .chain(recovered.iter())
+        .map(|issue| issue.column.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|column| !targets.contains(column))
+        .any(|column| count(recovered, column) > count(previous, column));
+    targeted_improved && !unrelated_regressed
+}
+
 fn validation_cycle_with_external(
     cycle: usize,
     issues: &[ValidationIssue],
@@ -12738,7 +12786,16 @@ async fn run_one_scientific_agent(
                     &baseline.issues,
                     &baseline_external,
                 ));
-            let recovery_improved = baseline_errors < previous_errors;
+            let targeted_fields = recovery_actions
+                .iter()
+                .flat_map(|action| action.target_concepts.iter().cloned())
+                .collect::<Vec<_>>();
+            let recovery_improved = baseline_errors < previous_errors
+                || recovery_candidate_improves_targeted_fields(
+                    &previous_baseline.issues,
+                    &baseline.issues,
+                    &targeted_fields,
+                );
             if !recovery_improved {
                 baseline = previous_baseline;
                 baseline_errors = previous_errors;
@@ -21543,5 +21600,44 @@ mod tests {
         assert_eq!(active_task_command_permissions(&state), (false, true));
         state.tasks[0].search_followup_available = false;
         assert_eq!(active_task_command_permissions(&state), (false, false));
+    }
+
+    fn recovery_issue(column: &str) -> ValidationIssue {
+        ValidationIssue {
+            level: "error".into(),
+            code: "test_error".into(),
+            row: 1,
+            column: column.into(),
+            message: "test".into(),
+        }
+    }
+
+    #[test]
+    fn recovery_accepts_target_field_improvement_without_total_reduction() {
+        let previous = vec![
+            recovery_issue("comment[technical replicate]"),
+            recovery_issue("comment[technical replicate]"),
+            recovery_issue("comment[label]"),
+        ];
+        let recovered = vec![recovery_issue("comment[label]")];
+        assert!(recovery_candidate_improves_targeted_fields(
+            &previous,
+            &recovered,
+            &["technical_replicate".into()]
+        ));
+    }
+
+    #[test]
+    fn recovery_rejects_unrelated_field_regression() {
+        let previous = vec![recovery_issue("comment[technical replicate]")];
+        let recovered = vec![
+            recovery_issue("comment[label]"),
+            recovery_issue("comment[label]"),
+        ];
+        assert!(!recovery_candidate_improves_targeted_fields(
+            &previous,
+            &recovered,
+            &["technical_replicate".into()]
+        ));
     }
 }
