@@ -5820,12 +5820,34 @@ fn structured_project_acquisition(evidence: &[EvidenceItem]) -> Option<(String, 
             continue;
         }
         let text = item.text.trim().to_ascii_lowercase();
-        let kind = if text == "data-dependent acquisition" {
+        let normalized = text
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+            .collect::<String>();
+        let normalized = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+        let kind = if normalized == "data dependent acquisition"
+            || normalized == "dda"
+            || normalized == "dda pasef"
+        {
             "NT=data-dependent acquisition;AC=PRIDE:0000627"
-        } else if matches!(text.as_str(), "data-independent acquisition" | "swath ms") {
+        } else if normalized == "data independent acquisition"
+            || normalized == "dia"
+            || normalized == "dia pasef"
+            || normalized == "swath ms"
+            || normalized == "mse"
+            || normalized == "hdmse"
+            || normalized == "all ion fragmentation"
+        {
             "Data-independent acquisition"
-        } else if matches!(text.as_str(), "srm" | "mrm" | "srm/mrm" | "srm / mrm") {
-            "NT=Selected reaction monitoring;AC=PRIDE:0000630"
+        } else if matches!(
+            normalized.as_str(),
+            "srm" | "mrm" | "srm mrm" | "parallel reaction monitoring" | "prm"
+        ) {
+            if normalized == "parallel reaction monitoring" || normalized == "prm" {
+                "NT=Parallel reaction monitoring;AC=PRIDE:0000629"
+            } else {
+                "NT=Selected reaction monitoring;AC=PRIDE:0000630"
+            }
         } else {
             continue;
         };
@@ -26295,6 +26317,26 @@ mod v18_generalization_tests {
         let (value, refs) = structured_project_acquisition(&srm).unwrap();
         assert_eq!(value, "NT=Selected reaction monitoring;AC=PRIDE:0000630");
         assert_eq!(refs, vec!["E5".to_string()]);
+
+        for (id, name, expected) in [
+            ("E6", "DIA-PASEF", "Data-independent acquisition"),
+            (
+                "E7",
+                "DDA-PASEF",
+                "NT=data-dependent acquisition;AC=PRIDE:0000627",
+            ),
+            ("E8", "MSE", "Data-independent acquisition"),
+            (
+                "E9",
+                "PRM",
+                "NT=Parallel reaction monitoring;AC=PRIDE:0000629",
+            ),
+        ] {
+            let (value, refs) =
+                structured_project_acquisition(&[experiment_type(id, 0, name)]).unwrap();
+            assert_eq!(value, expected);
+            assert_eq!(refs, vec![id.to_string()]);
+        }
     }
 
     #[test]
