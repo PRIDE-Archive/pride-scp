@@ -267,6 +267,16 @@ fn canonical_organism_label(fact: &str) -> String {
         Some("10090") => Some("Mus musculus"),
         Some("9606") => Some("Homo sapiens"),
         Some("10116") => Some("Rattus norvegicus"),
+        Some("3888") => Some("Lathyrus oleraceus"),
+        Some("5141") => Some("Neurospora crassa"),
+        Some("478") => Some("Moraxella nonliquefaciens"),
+        Some("27342") => Some("Schizopora paradoxa"),
+        Some("1313") => Some("Streptococcus pneumoniae"),
+        Some("373153") => Some("Streptococcus pneumoniae D39"),
+        Some("216596") => Some("Rhizobium johnstonii 3841"),
+        Some("264203") => Some("Zymomonas mobilis"),
+        Some("707683") => Some("Saccharum sp. complex hybrid"),
+        Some("80863") => Some("Populus tremula x Populus alba"),
         _ => None,
     };
     let mut name = accession_label.unwrap_or(name.as_str()).trim().to_string();
@@ -5854,6 +5864,10 @@ mod tests {
 
     #[test]
     fn canonical_organism_names_handle_raw_terms_synonyms_and_strains() {
+        assert_eq!(
+            organism_name("NT=Pisum sativum;AC=NCBITaxon:3888"),
+            "Lathyrus oleraceus"
+        );
         assert_eq!(
             organism_name("NT=Canis familiaris;AC=NCBITaxon:9615"),
             "Canis lupus familiaris"
