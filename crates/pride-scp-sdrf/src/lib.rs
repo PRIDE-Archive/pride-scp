@@ -10664,11 +10664,16 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_late_uniform_metadata_scaffold(
         headers, rows, evidence,
     ));
-    issues.extend(apply_late_project_vendor_instruments(headers, rows, evidence));
+    issues.extend(apply_late_project_vendor_instruments(
+        headers, rows, evidence,
+    ));
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
     issues.extend(apply_explicit_technical_replicates(headers, rows, evidence));
+    issues.extend(apply_single_source_biological_replicate(
+        headers, rows, evidence,
+    ));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
@@ -10706,7 +10711,7 @@ fn apply_late_project_vendor_instruments(
         let accession = evidence.evidence.iter().find_map(|item| {
             (item.source_kind == "pride_project"
                 && item.source_label == format!("project:instruments[{index}].accession"))
-                .then(|| item.text.trim().to_string())
+            .then(|| item.text.trim().to_string())
         });
         if let Some(accession) = accession {
             declared.push(format!("{name}|{accession}"));
