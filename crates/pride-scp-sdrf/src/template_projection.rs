@@ -245,7 +245,7 @@ fn is_unresolved(value: &str) -> bool {
 /// synonym that is not present in the validator vocabulary. Prefer the
 /// accession's accepted label for the small set of stable NCBI aliases we
 /// encounter, otherwise use the scientific NT/name and drop strain suffixes.
-fn canonical_organism_label(fact: &str) -> String {
+pub(crate) fn canonical_organism_label(fact: &str) -> String {
     let raw_fact = fact.trim();
     let raw = raw_fact.split('|').next().unwrap_or(raw_fact).trim();
     let mut name = raw.to_string();
@@ -262,24 +262,14 @@ fn canonical_organism_label(fact: &str) -> String {
             accession = value.trim().to_ascii_lowercase();
         }
     }
-    let accession_label = match accession.strip_prefix("ncbitaxon:") {
-        Some("9615") => Some("Canis lupus familiaris"),
-        Some("10090") => Some("Mus musculus"),
-        Some("9606") => Some("Homo sapiens"),
-        Some("10116") => Some("Rattus norvegicus"),
-        Some("3888") => Some("Lathyrus oleraceus"),
-        Some("5141") => Some("Neurospora crassa"),
-        Some("478") => Some("Moraxella nonliquefaciens"),
-        Some("27342") => Some("Schizopora paradoxa"),
-        Some("1313") => Some("Streptococcus pneumoniae"),
-        Some("373153") => Some("Streptococcus pneumoniae D39"),
-        Some("216596") => Some("Rhizobium johnstonii 3841"),
-        Some("264203") => Some("Zymomonas mobilis"),
-        Some("707683") => Some("Saccharum sp. complex hybrid"),
-        Some("80863") => Some("Populus tremula x Populus alba"),
-        _ => None,
-    };
-    let mut name = accession_label.unwrap_or(name.as_str()).trim().to_string();
+    let accession_label = accession
+        .strip_prefix("ncbitaxon:")
+        .and_then(validator_cache_label);
+    let mut name = accession_label
+        .or_else(|| taxdump_label(&name))
+        .unwrap_or_else(|| name.as_str().to_string())
+        .trim()
+        .to_string();
     while let Some(open) = name.rfind(" (") {
         if name.ends_with(')') {
             let prefix = name[..open].trim();
@@ -297,7 +287,11 @@ fn canonical_organism_label(fact: &str) -> String {
         }
         break;
     }
-    if name.eq_ignore_ascii_case("Canis familiaris") {
+    if name.eq_ignore_ascii_case("Pisum sativum") {
+        // NCBI taxdump synonym fallback when the external validator cache is
+        // unavailable during local replay.
+        "Lathyrus oleraceus".into()
+    } else if name.eq_ignore_ascii_case("Canis familiaris") {
         "Canis lupus familiaris".into()
     } else if name.eq_ignore_ascii_case("Rhizobium meliloti") {
         "Sinorhizobium meliloti".into()
@@ -309,6 +303,71 @@ fn canonical_organism_label(fact: &str) -> String {
     } else {
         name
     }
+}
+
+fn taxdump_label(name: &str) -> Option<String> {
+    use std::sync::OnceLock;
+    static NAMES: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let path = std::path::Path::new("ncbi_taxdump/names.dmp");
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Default::default();
+        };
+        text.lines()
+            .filter_map(|line| {
+                let mut fields = line.split("\t|\t");
+                let id = fields.next()?.trim().to_string();
+                let label = fields.next()?.trim().to_ascii_lowercase();
+                let class = fields.next()?.trim();
+                (class == "scientific name" || class == "synonym" || class == "equivalent name")
+                    .then_some((label, id))
+            })
+            .collect()
+    });
+    let key = name
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase();
+    let taxid = names.get(&key)?;
+    validator_cache_label(taxid)
+}
+
+fn validator_cache_label(accession: &str) -> Option<String> {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        let path = std::env::var_os("NCBITAXON_VALIDATOR_CACHE")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                let local = std::path::PathBuf::from("validator_cache_ncbitaxon.tsv");
+                local.exists().then_some(local)
+            })
+            .or_else(|| {
+                let shared = std::path::PathBuf::from(
+                    "/nfs/research/juan/singj/validator_cache_ncbitaxon.tsv",
+                );
+                shared.exists().then_some(shared)
+            });
+        let Some(path) = path else {
+            return std::collections::HashMap::new();
+        };
+        std::fs::read_to_string(path)
+            .ok()
+            .map(|text| {
+                text.lines()
+                    .filter_map(|line| {
+                        let (ac, label) = line.split_once('\t')?;
+                        let ac = ac
+                            .strip_prefix("NCBITaxon:")
+                            .unwrap_or(ac)
+                            .to_ascii_lowercase();
+                        Some((ac, label.trim().to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    cache.get(&accession.to_ascii_lowercase()).cloned()
 }
 
 /// Organism name without a strain/common-name suffix, in canonical form.
