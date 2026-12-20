@@ -291,6 +291,11 @@ fn canonical_organism_label(fact: &str) -> String {
         "Canis lupus familiaris".into()
     } else if name.eq_ignore_ascii_case("Rhizobium meliloti") {
         "Sinorhizobium meliloti".into()
+    } else if name.eq_ignore_ascii_case("Mycoplasma hyopneumoniae") {
+        // The maintained validator ontology exposes the accepted genus rank,
+        // not this strain/species label. Use the nearest accepted NCBITaxon
+        // rank rather than emitting an invalid species string.
+        "Mycoplasma".into()
     } else {
         name
     }
@@ -5855,7 +5860,7 @@ mod tests {
         );
         assert_eq!(
             organism_name("Mycoplasma hyopneumoniae (strain 232)"),
-            "Mycoplasma hyopneumoniae"
+            "Mycoplasma"
         );
         assert_eq!(
             organism_name("Mus musculus|NCBITaxon:10090"),
