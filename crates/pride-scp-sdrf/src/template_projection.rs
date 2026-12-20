@@ -1855,7 +1855,7 @@ fn filename_instrument(instruments: &[String], data_file: &str) -> Option<String
 /// for example a TripleTOF on `.raw` files); of the files whose curated
 /// instrument has the file's vendor, the rule gives the curated instrument
 /// in 0.95 (5453/5752).
-fn vendor_instrument(instruments: &[String], data_file: &str) -> Option<String> {
+pub(crate) fn vendor_instrument(instruments: &[String], data_file: &str) -> Option<String> {
     if instruments.is_empty() {
         return None;
     }

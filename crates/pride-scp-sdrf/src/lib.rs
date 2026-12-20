@@ -10664,6 +10664,7 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_late_uniform_metadata_scaffold(
         headers, rows, evidence,
     ));
+    issues.extend(apply_late_project_vendor_instruments(headers, rows, evidence));
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
@@ -10673,6 +10674,69 @@ fn apply_evidence_backed_biological_replicate(
         headers, rows, evidence,
     ));
     issues
+}
+
+fn apply_late_project_vendor_instruments(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let (Some(file_idx), Some(instrument_idx)) = (
+        header_first_index(headers, "comment[data file]"),
+        header_first_index(headers, "comment[instrument]"),
+    ) else {
+        return Vec::new();
+    };
+    let mut instruments = BTreeMap::<String, String>::new();
+    let re = Regex::new(r"^project:instruments\[(\d+)\]\.name$").unwrap();
+    for item in &evidence.evidence {
+        let Some(index) = re
+            .captures(&item.source_label)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().to_string())
+        else {
+            continue;
+        };
+        if item.source_kind == "pride_project" {
+            instruments.insert(index, item.text.trim().to_string());
+        }
+    }
+    let mut declared = Vec::new();
+    for (index, name) in instruments {
+        let accession = evidence.evidence.iter().find_map(|item| {
+            (item.source_kind == "pride_project"
+                && item.source_label == format!("project:instruments[{index}].accession"))
+                .then(|| item.text.trim().to_string())
+        });
+        if let Some(accession) = accession {
+            declared.push(format!("{name}|{accession}"));
+        }
+    }
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        if !is_missing_cell_value(&row[instrument_idx]) {
+            continue;
+        }
+        let file = row[file_idx].clone();
+        let Some(value) = crate::template_projection::vendor_instrument(&declared, &file) else {
+            continue;
+        };
+        row[instrument_idx] = value;
+        applied += 1;
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "late_project_vendor_instrument_applied".into(),
+        row: 0,
+        column: "comment[instrument]".into(),
+        message: format!("assigned {applied} instrument value(s) from project vendor matching"),
+    }]
 }
 
 /// Recover technical replicate numbers only from an explicit, unambiguous
