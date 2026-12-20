@@ -310,9 +310,19 @@ fn validator_cache_label(accession: &str) -> Option<String> {
     let cache = CACHE.get_or_init(|| {
         let path = std::env::var_os("NCBITAXON_VALIDATOR_CACHE")
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::PathBuf::from("/nfs/research/juan/singj/validator_cache_ncbitaxon.tsv")
+            .or_else(|| {
+                let local = std::path::PathBuf::from("validator_cache_ncbitaxon.tsv");
+                local.exists().then_some(local)
+            })
+            .or_else(|| {
+                let shared = std::path::PathBuf::from(
+                    "/nfs/research/juan/singj/validator_cache_ncbitaxon.tsv",
+                );
+                shared.exists().then_some(shared)
             });
+        let Some(path) = path else {
+            return std::collections::HashMap::new();
+        };
         std::fs::read_to_string(path)
             .ok()
             .map(|text| {
