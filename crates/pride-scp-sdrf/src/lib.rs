@@ -10645,12 +10645,46 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
+    issues.extend(apply_late_organism_canonical(headers, rows));
     issues.extend(apply_explicit_technical_replicates(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
     ));
     issues
+}
+
+fn apply_late_organism_canonical(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+) -> Vec<ValidationIssue> {
+    let Some(column) = headers
+        .iter()
+        .position(|h| h == "characteristics[organism]")
+    else {
+        return Vec::new();
+    };
+    let mut changed = 0;
+    for row in rows {
+        if let Some(value) = row.get_mut(column) {
+            let canonical = crate::template_projection::canonical_organism_label(value);
+            if canonical != *value && !canonical.is_empty() {
+                *value = canonical;
+                changed += 1;
+            }
+        }
+    }
+    if changed == 0 {
+        Vec::new()
+    } else {
+        vec![ValidationIssue {
+            level: "INFO".into(),
+            code: "late_organism_canonical".into(),
+            row: 0,
+            column: "characteristics[organism]".into(),
+            message: format!("canonicalized {changed} organism cells"),
+        }]
+    }
 }
 
 /// Recover technical replicate numbers only from an explicit, unambiguous
