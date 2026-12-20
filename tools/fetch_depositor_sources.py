@@ -95,7 +95,7 @@ def http_url(url: str) -> str:
 
 
 def download(
-    url: str, max_bytes: int, timeout: float = 120, retries: int = 3, deadline: float = 900
+    url: str, max_bytes: int, timeout: float = 45, retries: int = 2, deadline: float = 180
 ) -> tuple[bytes | None, str]:
     """Body of ``url``, or None and a status when it fails, is too large or
     takes more than ``deadline`` seconds over all attempts."""
@@ -177,7 +177,7 @@ def large_result_tables(files: list[dict], max_bytes: int) -> list[tuple[str, st
     return out
 
 
-def download_head(url: str, max_bytes: int, timeout: float = 120) -> tuple[bytes | None, str]:
+def download_head(url: str, max_bytes: int, timeout: float = 45) -> tuple[bytes | None, str]:
     """The first ``max_bytes`` of ``url`` cut after the last full line."""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Range": f"bytes=0-{max_bytes - 1}"})
@@ -189,7 +189,7 @@ def download_head(url: str, max_bytes: int, timeout: float = 120) -> tuple[bytes
     return (body[: end + 1], f"head:{end + 1}") if end > 0 else (None, "head:no_line")
 
 
-def download_range(url: str, max_bytes: int, timeout: float = 120, retries: int = 3) -> tuple[bytes | None, str]:
+def download_range(url: str, max_bytes: int, timeout: float = 45, retries: int = 2) -> tuple[bytes | None, str]:
     """The first ``max_bytes`` of ``url`` (binary)."""
     status = ""
     for attempt in range(retries):
