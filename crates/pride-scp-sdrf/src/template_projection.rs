@@ -266,6 +266,7 @@ pub(crate) fn canonical_organism_label(fact: &str) -> String {
         .strip_prefix("ncbitaxon:")
         .and_then(validator_cache_label);
     let mut name = accession_label
+        .or_else(|| taxdump_label(&name))
         .unwrap_or_else(|| name.as_str().to_string())
         .trim()
         .to_string();
@@ -302,6 +303,33 @@ pub(crate) fn canonical_organism_label(fact: &str) -> String {
     } else {
         name
     }
+}
+
+fn taxdump_label(name: &str) -> Option<String> {
+    use std::sync::OnceLock;
+    static NAMES: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let path = std::path::Path::new("ncbi_taxdump/names.dmp");
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Default::default();
+        };
+        text.lines()
+            .filter_map(|line| {
+                let mut fields = line.split("\t|\t");
+                let id = fields.next()?.trim().to_string();
+                let label = fields.next()?.trim().to_ascii_lowercase();
+                let class = fields.next()?.trim();
+                (class == "scientific name" || class == "synonym" || class == "equivalent name")
+                    .then_some((label, id))
+            })
+            .collect()
+    });
+    let key = name
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase();
+    let taxid = names.get(&key)?;
+    validator_cache_label(taxid)
 }
 
 fn validator_cache_label(accession: &str) -> Option<String> {
