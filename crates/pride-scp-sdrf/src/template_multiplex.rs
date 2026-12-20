@@ -46,6 +46,20 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
         };
         return Some(("ICPL", labels));
     }
+    let oxygen18 =
+        Regex::new(r"(?i)\b18o\b.*\b(?:light|heavy)\b|\b(?:light|heavy)\b.*\b18o\b").ok()?;
+    if oxygen18.is_match(text) {
+        let mut labels = Vec::new();
+        if text.contains("light") {
+            labels.push("18o light".into());
+        }
+        if text.contains("heavy") {
+            labels.push("18o heavy".into());
+        }
+        if labels.len() == 2 {
+            return Some(("18O", labels));
+        }
+    }
     let dimethyl =
         Regex::new(r"(?i)\bdimethyl[_ -]?(0|2|4|6|8)(?:[_ -](0|2|4|6|8)){1,4}\b").ok()?;
     // "medium" alone is too generic ("culture medium", "medium confidence");
@@ -62,7 +76,7 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
         if values.len() >= 2 {
             return Some((
                 "dimethyl",
-                values.into_iter().map(|n| format!("DIMETHYL{n}")).collect(),
+                values.into_iter().map(|n| format!("dimethyl{n}")).collect(),
             ));
         }
     }
@@ -549,7 +563,13 @@ mod tests {
     fn dimethyl_channel_sets_use_canonical_pride_labels() {
         let (source, labels) = channels("reductive dimethyl labeling dimethyl_0_4_8").unwrap();
         assert_eq!(source, "dimethyl");
-        assert_eq!(labels, ["DIMETHYL0", "DIMETHYL4", "DIMETHYL8"]);
+        assert_eq!(labels, ["dimethyl0", "dimethyl4", "dimethyl8"]);
+    }
+    #[test]
+    fn oxygen18_channels_use_canonical_pride_labels() {
+        let (source, labels) = channels("18O labeling with light and heavy channels").unwrap();
+        assert_eq!(source, "18O");
+        assert_eq!(labels, ["18o light", "18o heavy"]);
     }
     #[test]
     fn silac_medium_needs_isotope_context() {

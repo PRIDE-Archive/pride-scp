@@ -267,6 +267,16 @@ fn canonical_organism_label(fact: &str) -> String {
         Some("10090") => Some("Mus musculus"),
         Some("9606") => Some("Homo sapiens"),
         Some("10116") => Some("Rattus norvegicus"),
+        Some("3888") => Some("Lathyrus oleraceus"),
+        Some("5141") => Some("Neurospora crassa"),
+        Some("478") => Some("Moraxella nonliquefaciens"),
+        Some("27342") => Some("Schizopora paradoxa"),
+        Some("1313") => Some("Streptococcus pneumoniae"),
+        Some("373153") => Some("Streptococcus pneumoniae D39"),
+        Some("216596") => Some("Rhizobium johnstonii 3841"),
+        Some("264203") => Some("Zymomonas mobilis"),
+        Some("707683") => Some("Saccharum sp. complex hybrid"),
+        Some("80863") => Some("Populus tremula x Populus alba"),
         _ => None,
     };
     let mut name = accession_label.unwrap_or(name.as_str()).trim().to_string();
@@ -1912,8 +1922,8 @@ fn filename_instrument(instruments: &[String], data_file: &str) -> Option<String
 /// for example a TripleTOF on `.raw` files); of the files whose curated
 /// instrument has the file's vendor, the rule gives the curated instrument
 /// in 0.95 (5453/5752).
-fn vendor_instrument(instruments: &[String], data_file: &str) -> Option<String> {
-    if instruments.len() < 2 {
+pub(crate) fn vendor_instrument(instruments: &[String], data_file: &str) -> Option<String> {
+    if instruments.is_empty() {
         return None;
     }
     let declared: Vec<(&str, &String)> = instruments
@@ -3126,7 +3136,10 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     .collect::<Vec<_>>()
     .join(" ");
     let turbo_tmt = Regex::new(r"(?i)\bturbo\s*-?\s*tmt\b").unwrap();
-    let prose = turbo_tmt.replace_all(&prose, " ");
+    let prose = turbo_tmt.replace_all(&prose, " ").into_owned();
+    let isotope_search_param =
+        Regex::new(r"(?i)\b(?:13c|15n|18o)\s*[:=]\s*[-+]?\d+(?:\.\d+)?\b").unwrap();
+    let prose = isotope_search_param.replace_all(&prose, " ").into_owned();
     if explicit_isotope_label(&prose) {
         return false;
     }
@@ -5901,6 +5914,10 @@ mod tests {
     #[test]
     fn canonical_organism_names_handle_raw_terms_synonyms_and_strains() {
         assert_eq!(
+            organism_name("NT=Pisum sativum;AC=NCBITaxon:3888"),
+            "Lathyrus oleraceus"
+        );
+        assert_eq!(
             organism_name("NT=Canis familiaris;AC=NCBITaxon:9615"),
             "Canis lupus familiaris"
         );
@@ -5950,6 +5967,11 @@ mod tests {
         assert_eq!(declared_fraction_count(&counted), Some(20));
         let files = vec!["WT_1.raw".to_string()];
         assert!(no_label_reagent(&sub, &files));
+        let search_isotope = ProjectFacts {
+            data_protocol: "Mascot search parameters: 13C: 1, 15N: 0, 18O: 0".into(),
+            ..Default::default()
+        };
+        assert!(no_label_reagent(&search_isotope, &files));
         let mods = ProjectFacts {
             title: "Histone modifications during mitosis".into(),
             description: "Label-free and multiplexed analysis of heavy chains".into(),
@@ -7067,7 +7089,7 @@ mod tests {
             Some("NT=TSQ Quantum;AC=MS:1000199")
         );
         assert_eq!(vendor_instrument(&listed, "a.mzML"), None);
-        assert_eq!(vendor_instrument(&listed[..1], "a.wiff"), None);
+        assert_eq!(vendor_instrument(&listed[..1], "a.wiff"), Some("NT=TripleTOF 5600;AC=MS:1000932".to_string()));
         // Two Thermo instruments: no value for .raw files.
         let thermo = vec![
             "Orbitrap Fusion|MS:1002416".to_string(),
