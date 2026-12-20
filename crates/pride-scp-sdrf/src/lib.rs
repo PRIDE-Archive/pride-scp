@@ -551,6 +551,8 @@ struct ValidatorRepairTask {
     field: String,
     #[serde(default)]
     error_codes: Vec<String>,
+    #[serde(default)]
+    reason_categories: Vec<String>,
     error_count: usize,
     #[serde(default)]
     representative_rows: Vec<usize>,
@@ -8609,6 +8611,15 @@ fn repairable_field_for_issue(code: &str) -> Option<&'static str> {
 fn cluster_validator_repair_tasks(issues: &[ValidationIssue]) -> Vec<ValidatorRepairTask> {
     let mut grouped: BTreeMap<String, ValidatorRepairTask> = BTreeMap::new();
     for issue in issues.iter().filter(|issue| issue.level == "error") {
+        if issue.code.starts_with("external_validator_")
+            && issue.message.starts_with('[')
+            && !crate::scientific_agent::external_validator_retry_safe(
+                &issue.message,
+                repairable_field_for_issue(&issue.code),
+            )
+        {
+            continue;
+        }
         let Some(field) = repairable_field_for_issue(&issue.code) else {
             continue;
         };
@@ -8621,6 +8632,15 @@ fn cluster_validator_repair_tasks(issues: &[ValidationIssue]) -> Vec<ValidatorRe
         task.error_count += 1;
         if !task.error_codes.iter().any(|code| code == &issue.code) {
             task.error_codes.push(issue.code.clone());
+        }
+        let reason = issue
+            .message
+            .strip_prefix('[')
+            .and_then(|message| message.split_once(']'))
+            .map(|(reason, _)| reason)
+            .unwrap_or("validator_constraint");
+        if !task.reason_categories.iter().any(|known| known == reason) {
+            task.reason_categories.push(reason.to_string());
         }
         if task.representative_rows.len() < 6 && !task.representative_rows.contains(&issue.row) {
             task.representative_rows.push(issue.row);
