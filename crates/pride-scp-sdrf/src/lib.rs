@@ -11762,7 +11762,9 @@ fn apply_late_acquisition_method(
         issues.extend(split);
         return issues;
     }
-    let Some((value, refs)) = infer_acquisition_method_repair(&evidence.evidence) else {
+    let Some((value, refs)) = infer_explicit_text_acquisition(&evidence.evidence)
+        .or_else(|| infer_acquisition_method_repair(&evidence.evidence))
+    else {
         return Vec::new();
     };
     let value = serialized_acquisition_value(&value);
@@ -11782,6 +11784,42 @@ fn apply_late_acquisition_method(
         ),
     });
     issues
+}
+
+fn infer_explicit_text_acquisition(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    let mut modes = BTreeMap::<&str, Vec<String>>::new();
+    for item in evidence {
+        let text = item.text.to_ascii_lowercase();
+        let candidates = [
+            (
+                "NT=data-dependent acquisition;AC=PRIDE:0000627",
+                text.contains("data-dependent acquisition")
+                    || text.contains("data dependent acquisition"),
+            ),
+            (
+                "NT=data-independent acquisition;AC=PRIDE:0000450",
+                text.contains("data-independent acquisition")
+                    || text.contains("data independent acquisition"),
+            ),
+            (
+                "NT=Parallel reaction monitoring;AC=PRIDE:0000629",
+                text.contains("parallel reaction monitoring"),
+            ),
+            (
+                "NT=Selected reaction monitoring;AC=PRIDE:0000630",
+                text.contains("selected reaction monitoring"),
+            ),
+        ];
+        for (mode, present) in candidates {
+            if present {
+                modes.entry(mode).or_default().push(item.id.clone());
+            }
+        }
+    }
+    (modes.len() == 1).then(|| {
+        let (mode, refs) = modes.into_iter().next().unwrap();
+        (mode.to_string(), refs)
+    })
 }
 
 /// Recompute the deterministic scaffold after the scientific agent has
