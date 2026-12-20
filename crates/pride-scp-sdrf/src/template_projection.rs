@@ -1868,7 +1868,40 @@ fn instrument_vendor(name: &str) -> Option<&'static str> {
     (hits.len() == 1).then(|| hits[0])
 }
 
-/// The one PRIDE instrument of the vendor whose format the data file has,
+/// Match a distinctive instrument model token in a deposited filename when
+/// converted vendor files do not retain a RAW header. Only one declared model
+/// may match, and generic tokens are ignored.
+fn filename_instrument(instruments: &[String], data_file: &str) -> Option<String> {
+    let file = data_file
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(data_file)
+        .to_ascii_lowercase();
+    let tokens = [
+        ("impact", "impact"),
+        ("maxis", "maxis"),
+        ("amazon", "amazon"),
+        ("fusion", "fusion"),
+        ("eclipse", "eclipse"),
+        ("exploris", "exploris"),
+        ("exactive", "exactive"),
+        ("astral", "astral"),
+        ("tripletof", "tripletof"),
+        ("qexactive", "qexactive"),
+    ];
+    let hits = instruments
+        .iter()
+        .filter_map(|instrument| {
+            let name = name_of(instrument).to_ascii_lowercase();
+            tokens
+                .iter()
+                .find(|(_, token)| name.contains(token) && file.contains(token))
+                .and_then(|_| instrument_term(instrument))
+        })
+        .collect::<BTreeSet<_>>();
+    (hits.len() == 1).then(|| hits.into_iter().next().unwrap())
+}
+
 /// when the project lists two or more instruments. A `.wiff` file comes from
 /// a SCIEX instrument, `.baf`/`.tdf` from Bruker, `.d` from Bruker unless an
 /// Agilent instrument is listed, and `.raw` from Thermo unless a Waters
@@ -4041,6 +4074,11 @@ pub(crate) fn project_to_templates(
                         set(v.clone(), source.clone());
                     } else if let Some((v, source)) = &instrument {
                         set(v.clone(), source.to_string());
+                    } else if let Some(v) = filename_instrument(&facts.instruments, &data_file) {
+                        set(
+                            v,
+                            "unique declared instrument selected by filename token".into(),
+                        );
                     } else if let Some(v) = vendor_instrument(&facts.instruments, &data_file) {
                         set(
                             v,
@@ -6993,6 +7031,23 @@ mod tests {
         assert!(!table.contains_key(&("230327_ec1_d.raw".into(), "instrument".into())));
     }
 
+    #[test]
+    fn filename_instrument_matches_converted_vendor_tokens() {
+        let listed = vec![
+            "Bruker Daltonics amaZon series|MS:1000230".to_string(),
+            "maXis|MS:1002205".to_string(),
+            "impact|MS:1000499".to_string(),
+        ];
+        assert_eq!(
+            filename_instrument(&listed, "RAW2009-26-11_amaZonVps26.zip").as_deref(),
+            Some("NT=Bruker Daltonics amaZon series;AC=MS:1000230")
+        );
+        assert_eq!(
+            filename_instrument(&listed, "RAW2009-26-11_MaxisVps35.zip").as_deref(),
+            Some("NT=maXis;AC=MS:1002205")
+        );
+        assert_eq!(filename_instrument(&listed, "sample.zip"), None);
+    }
     #[test]
     fn vendor_instrument_needs_one_listed_instrument_of_the_file_vendor() {
         let listed = vec![
