@@ -3028,7 +3028,10 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     .collect::<Vec<_>>()
     .join(" ");
     let turbo_tmt = Regex::new(r"(?i)\bturbo\s*-?\s*tmt\b").unwrap();
-    let prose = turbo_tmt.replace_all(&prose, " ");
+    let prose = turbo_tmt.replace_all(&prose, " ").into_owned();
+    let isotope_search_param =
+        Regex::new(r"(?i)\b(?:13c|15n|18o)\s*[:=]\s*[-+]?\d+(?:\.\d+)?\b").unwrap();
+    let prose = isotope_search_param.replace_all(&prose, " ").into_owned();
     if explicit_isotope_label(&prose) {
         return false;
     }
@@ -5827,6 +5830,11 @@ mod tests {
         assert_eq!(declared_fraction_count(&counted), Some(20));
         let files = vec!["WT_1.raw".to_string()];
         assert!(no_label_reagent(&sub, &files));
+        let search_isotope = ProjectFacts {
+            data_protocol: "Mascot search parameters: 13C: 1, 15N: 0, 18O: 0".into(),
+            ..Default::default()
+        };
+        assert!(no_label_reagent(&search_isotope, &files));
         let mods = ProjectFacts {
             title: "Histone modifications during mitosis".into(),
             description: "Label-free and multiplexed analysis of heavy chains".into(),
