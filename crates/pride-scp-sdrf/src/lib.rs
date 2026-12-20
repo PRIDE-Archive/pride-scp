@@ -10707,17 +10707,15 @@ fn apply_late_label(
     {
         Some("NT=label free sample;AC=MS:1002038")
     } else {
-        Some("NT=label free sample;AC=MS:1002038")
+        None
+    };
+    let Some(value) = inferred else {
+        return Vec::new();
     };
     let mut changed = 0;
     for row in rows {
         if let Some(cell) = row.get_mut(label_idx) {
             let lower = cell.to_ascii_lowercase();
-            let value = if lower.contains("dimethyl labeling") {
-                "NT=dimethyl labeling;AC=PRIDE:0000513"
-            } else {
-                inferred.expect("label inference always has a fallback")
-            };
             let valid_bare = lower.starts_with("tmt")
                 || lower.starts_with("itraq")
                 || lower.starts_with("silac")
