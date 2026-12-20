@@ -12898,8 +12898,13 @@ fn serialized_organism_value(value: &str) -> String {
 
 fn serialized_acquisition_value(value: &str) -> String {
     let v = value.trim();
-    if v.eq_ignore_ascii_case("data-dependent acquisition") {
-        return "NT=data-dependent acquisition;AC=PRIDE:0000627".into();
+    // The maintained validator accepts the plain template label. PRIDE ontology
+    // NT=... serialization is rejected by the dia-acquisition allowed-values
+    // check, even though it is semantically equivalent.
+    if v.eq_ignore_ascii_case("data-dependent acquisition")
+        || v.eq_ignore_ascii_case("NT=data-dependent acquisition;AC=PRIDE:0000627")
+    {
+        return "data-dependent acquisition".into();
     }
     if v.eq_ignore_ascii_case("data-independent acquisition") {
         return "Data-independent acquisition".into();
@@ -17538,10 +17543,7 @@ mod tests {
         .unwrap();
         let acquisition =
             header_first_index(&headers, "comment[proteomics data acquisition method]").unwrap();
-        assert_eq!(
-            rows[0][acquisition],
-            "NT=data-dependent acquisition;AC=PRIDE:0000627"
-        );
+        assert_eq!(rows[0][acquisition], "data-dependent acquisition");
         assert_eq!(rows[1][acquisition], "Data-independent acquisition");
     }
 
@@ -18378,10 +18380,7 @@ mod tests {
         let (headers, rows, _) = merge_existing_sdrf(&proposal, &evidence).unwrap();
         let acquisition =
             header_first_index(&headers, "comment[proteomics data acquisition method]").unwrap();
-        assert_eq!(
-            rows[0][acquisition],
-            "NT=data-dependent acquisition;AC=PRIDE:0000627"
-        );
+        assert_eq!(rows[0][acquisition], "data-dependent acquisition");
         assert_eq!(rows[1][acquisition], "Data-independent acquisition");
         let _ = fs::remove_dir_all(root);
     }
@@ -18438,7 +18437,7 @@ mod tests {
         );
         assert_eq!(
             rows[0][at("comment[proteomics data acquisition method]")],
-            "NT=data-dependent acquisition;AC=PRIDE:0000627"
+            "data-dependent acquisition"
         );
         assert_eq!(rows[0][at("comment[instrument]")], "LTQ FT");
         assert_eq!(rows[0][at("comment[sdrf template]")], "not available");
@@ -21346,7 +21345,7 @@ mod tests {
         );
         assert_eq!(
             serialized_acquisition_value("data-dependent acquisition"),
-            "NT=data-dependent acquisition;AC=PRIDE:0000627"
+            "data-dependent acquisition"
         );
         assert_eq!(
             serialized_field_value(
