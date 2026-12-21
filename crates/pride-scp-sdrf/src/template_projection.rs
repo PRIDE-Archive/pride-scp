@@ -3273,6 +3273,15 @@ fn protocol_enzyme(
     if (own_lower.contains("digest")
         || own_lower.contains("cleav")
         || own_lower.contains("proteol"))
+        && (own_lower.contains("fpxiii")
+            || own_lower.contains("fpx iii")
+            || own_lower.contains("aspergillopepsin"))
+    {
+        return None;
+    }
+    if (own_lower.contains("digest")
+        || own_lower.contains("cleav")
+        || own_lower.contains("proteol"))
         && own_lower.contains("lys-c")
         && own_lower.contains("trypsin")
     {
@@ -3376,9 +3385,7 @@ fn protocol_enzyme(
         }
         sources.insert(item.id.clone());
     }
-    if manuscript_terms.contains("NT=Lys-C;AC=MS:1001309")
-        && manuscript_terms.contains(TRYPSIN)
-    {
+    if manuscript_terms.contains("NT=Lys-C;AC=MS:1001309") && manuscript_terms.contains(TRYPSIN) {
         return Some((
             "NT=Lys-C;AC=MS:1001309 | NT=Trypsin;AC=MS:1001251".to_string(),
             format!(
@@ -6282,6 +6289,11 @@ mod tests {
             ..Default::default()
         };
         assert!(protocol_enzyme(&elastase, &[]).is_none());
+        let fpxiii = ProjectFacts {
+            sample_protocol: "digested with pepsin and FPXIII protease".into(),
+            ..Default::default()
+        };
+        assert!(protocol_enzyme(&fpxiii, &[]).is_none());
         let chymotrypsin = ProjectFacts {
             sample_protocol: "digested with chymotrypsin".into(),
             ..Default::default()
