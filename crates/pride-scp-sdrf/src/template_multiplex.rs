@@ -71,7 +71,7 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
     }
     let oxygen18 =
         Regex::new(r"(?i)\b18o\b.*\b(?:light|heavy)\b|\b(?:light|heavy)\b.*\b18o\b").ok()?;
-    if oxygen18.is_match(text) {
+    if oxygen18.is_match(&text) {
         let mut labels = Vec::new();
         if text.contains("light") {
             labels.push("18o light".into());
@@ -87,7 +87,7 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
         Regex::new(r"(?i)\bdimethyl[_ -]?(0|2|4|6|8)(?:[_ -](0|2|4|6|8)){1,4}\b").ok()?;
     // "medium" alone is too generic ("culture medium", "medium confidence");
     // it counts only next to a SILAC/isotope-state word.
-    if let Some(c) = dimethyl.captures(text) {
+    if let Some(c) = dimethyl.captures(&text) {
         let whole = c.get(0)?.as_str();
         let mut values = whole
             .split(|ch: char| !ch.is_ascii_digit())
@@ -107,7 +107,7 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
         r"(?i)\bsilac[\s-]+medium\b|\bmedium\s*\([a-z]\)|\bmedium[\s-]+(?:silac|label\w*|isotop\w*|state|channel|heavy|and\s+heavy|\(?(?:lys|arg|k\d|r\d))|\b(?:light|heavy)\s*(?:,|/|and)\s*medium\b|\blys-?4\b|\barg-?6\b",
     )
     .ok()?;
-    let medium = silac_medium.is_match(text);
+    let medium = silac_medium.is_match(&text);
     let silac = text.contains("silac")
         && (text.contains("light")
             || medium
