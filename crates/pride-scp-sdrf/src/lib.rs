@@ -11060,7 +11060,6 @@ fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: 
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    let mut project_enzymes = BTreeSet::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path
@@ -11092,6 +11091,9 @@ fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: 
                 "enzyme" | "cleavage_agent" | "cleavage agent" => "cleavage_agent_details",
                 _ => continue,
             };
+            if field == "cleavage_agent_details" && get(di).is_empty() {
+                continue;
+            }
             let raw = get(vi);
             let value = if field == "cleavage_agent_details" {
                 let r = raw.to_ascii_lowercase().replace('_', "-");
@@ -11112,9 +11114,6 @@ fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: 
                 } else {
                     continue;
                 };
-                if get(di).is_empty() {
-                    project_enzymes.insert(v.to_string());
-                }
                 v
             } else if field == "proteomics_data_acquisition_method" {
                 if matches!(raw.trim(), "8" | "MsMsType=8" | "msms_type=8") || raw.to_ascii_lowercase().contains("dd-ms2") || raw.to_ascii_lowercase().contains("top n") { "NT=data-dependent acquisition;AC=PRIDE:0000627" }
@@ -11124,12 +11123,6 @@ fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: 
             evidence.metadata_scaffold.row_values.push(DepositorRowValue { data_file: get(di).into(), field: field.into(), value: value.into(), source: path.display().to_string() });
 
         }
-    }
-    if project_enzymes.len() == 1 {
-        evidence.metadata_scaffold.values.insert(
-            "cleavage_agent_details".into(),
-            project_enzymes.into_iter().next().unwrap(),
-        );
     }
 }
 
@@ -25922,7 +25915,7 @@ mod v18_generalization_tests {
     }
 
     #[test]
-    fn staged_search_enzyme_claims_map_and_require_project_agreement() {
+    fn staged_search_enzyme_claims_require_file_scope() {
         let root = scratch("staged_search_enzyme");
         let search = root.join("search_parameters/PXD000001");
         fs::create_dir_all(&search).unwrap();
@@ -25935,14 +25928,12 @@ mod v18_generalization_tests {
         fs::create_dir_all(evidence_path.parent().unwrap()).unwrap();
         let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
         load_staged_search_row_claims(&mut evidence, &evidence_path);
-        assert_eq!(
-            evidence
-                .metadata_scaffold
-                .values
-                .get("cleavage_agent_details"),
-            Some(&"Trypsin/Lys-C".to_string())
-        );
-        assert_eq!(evidence.metadata_scaffold.row_values.len(), 1);
+        assert!(evidence
+            .metadata_scaffold
+            .values
+            .get("cleavage_agent_details")
+            .is_none());
+        assert!(evidence.metadata_scaffold.row_values.is_empty());
         let _ = fs::remove_dir_all(root);
     }
 
