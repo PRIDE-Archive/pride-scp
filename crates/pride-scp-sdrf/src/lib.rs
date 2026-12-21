@@ -10693,6 +10693,8 @@ fn apply_late_label_normalization(
                 row[label_idx] = "NT=DIMETHYL8;AC=PRIDE:0000852".into();
             } else if bare == "18o light" {
                 row[label_idx] = "18O light".into();
+            } else if bare == "18o heavy" {
+                row[label_idx] = "18O heavy".into();
             }
         });
     }
@@ -10885,8 +10887,17 @@ fn apply_late_label_normalization(
                         .and_then(|idx| row.get(idx))
                         .map(|v| v.to_ascii_lowercase())
                         .unwrap_or_default();
-                    let eligible =
-                        file.contains("tmt") || file.contains("itraq") || file.contains("silac");
+                    let has_mixed_workflows = explicit_label_free || scheme_count > 1;
+                    let has_unlabeled_files = rows.iter().any(|r| {
+                        file_idx
+                            .and_then(|idx| r.get(idx))
+                            .map(|v| v.to_ascii_lowercase().contains(".wiff"))
+                            .unwrap_or(false)
+                    });
+                    let eligible = file.contains("tmt")
+                        || file.contains("itraq")
+                        || file.contains("silac")
+                        || (!has_mixed_workflows && !has_unlabeled_files);
                     if !eligible {
                         expanded_rows.push(row.clone());
                         continue;
