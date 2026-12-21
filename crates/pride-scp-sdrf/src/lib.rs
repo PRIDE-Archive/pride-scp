@@ -11956,6 +11956,7 @@ fn apply_late_acquisition_method(
     let mut issues = named;
     if scoped_applied > 0 { issues.push(ValidationIssue { level: "warning".into(), code: "staged_search_acquisition_applied".into(), row: 0, column: headers[j].clone(), message: format!("applied {scoped_applied} file-scoped staged search acquisition claims") }); }
     issues.extend(apply_mixed_filename_acquisition_rows(headers, rows, evidence));
+    issues.extend(apply_counted_library_fraction_acquisition(headers, rows, evidence));
     let split = late_library_acquisition::apply_library_dda_sample_dia_rows(
         headers,
         rows,
@@ -11973,6 +11974,15 @@ fn apply_late_acquisition_method(
         (a || dda, b || dia)
     });
     if has_dda && has_dia {
+        return issues;
+    }
+    if !has_dda && has_dia {
+        let mut applied = 0;
+        for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[j])) {
+            row[j] = "NT=data-independent acquisition;AC=PRIDE:0000450".into();
+            applied += 1;
+        }
+        if applied > 0 { issues.push(ValidationIssue { level: "warning".into(), code: "late_dia_only_method_applied".into(), row: 0, column: headers[j].clone(), message: format!("applied DIA-only method evidence to {applied} row(s)") }); }
         return issues;
     }
     let Some((value, refs)) = infer_explicit_text_acquisition(&evidence.evidence)
@@ -12035,6 +12045,17 @@ fn apply_late_acquisition_method(
         ),
     });
     issues
+}
+
+fn apply_counted_library_fraction_acquisition(headers: &[String], rows: &mut [Vec<String>], evidence: &DatasetEvidence) -> Vec<ValidationIssue> {
+    let (Some(acq), Some(file)) = (header_first_index(headers, "comment[proteomics data acquisition method]"), header_first_index(headers, "comment[data file]")) else { return Vec::new(); };
+    let text = evidence.evidence.iter().map(|e| e.text.to_ascii_lowercase()).collect::<Vec<_>>().join(" ");
+    if !(text.contains("fractions, dda") || text.contains("fraction, dda")) { return Vec::new(); }
+    let fraction_rows = rows.iter_mut().filter(|r| is_missing_cell_value(&r[acq]) && { let n=r[file].to_ascii_lowercase(); n.contains("frac") || n.contains("deeprf") || n.contains("deepph") || n.contains("hph") }).collect::<Vec<_>>();
+    let Some(count) = Regex::new(r"(\d+)\s+fractions").ok().and_then(|r| r.captures(&text)).and_then(|c| c[1].parse::<usize>().ok()) else { return Vec::new(); };
+    if count != fraction_rows.len() { return Vec::new(); }
+    for row in fraction_rows { row[acq] = "NT=data-dependent acquisition;AC=PRIDE:0000627".into(); }
+    vec![ValidationIssue { level: "warning".into(), code: "counted_library_fraction_dda_applied".into(), row: 0, column: headers[acq].clone(), message: format!("assigned DDA to {count} counted library fraction row(s)") }]
 }
 
 fn apply_mixed_filename_acquisition_rows(headers: &[String], rows: &mut [Vec<String>], evidence: &DatasetEvidence) -> Vec<ValidationIssue> {
