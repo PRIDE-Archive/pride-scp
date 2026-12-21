@@ -10646,10 +10646,37 @@ fn explicit_single_biological_source_refs(evidence: &DatasetEvidence) -> Vec<Str
 /// rows get non-cell identifiers, then single-source biological replicates.
 fn apply_evidence_backed_biological_replicate(
     headers: &mut Vec<String>,
-    rows: &mut [Vec<String>],
+    rows: &mut Vec<Vec<String>>,
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
-    let mut issues = apply_digest_standard_material_rows(headers, rows, evidence);
+    let mut issues = Vec::new();
+    if let Some(label_idx) = header_first_index(headers, "comment[label]") {
+        let all_unresolved = rows.iter().all(|row| {
+            row.get(label_idx)
+                .is_some_and(|value| is_missing_cell_value(value))
+        });
+        if all_unresolved {
+            if let Some((expanded, mut expansion_issues)) =
+                template_multiplex::expand_multiplex_rows(
+                    headers,
+                    rows,
+                    &evidence.template_context.facts,
+                    &evidence.manuscript_sources,
+                )
+            {
+                if expanded.len() > rows.len()
+                    && expanded.iter().all(|row| {
+                        row.get(label_idx)
+                            .is_some_and(|value| !is_missing_cell_value(value))
+                    })
+                {
+                    *rows = expanded;
+                    issues.append(&mut expansion_issues);
+                }
+            }
+        }
+    }
+    issues.extend(apply_digest_standard_material_rows(headers, rows, evidence));
     issues.extend(apply_unexpanded_multiplex_rows(headers, rows));
     issues.extend(apply_non_cell_material_identifiers(headers, rows));
     issues.extend(apply_late_row_isolation(headers, rows, evidence));
