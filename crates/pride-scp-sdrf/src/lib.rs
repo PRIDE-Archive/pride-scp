@@ -11431,7 +11431,6 @@ fn apply_sdrf_structural_defaults(
             }
         }
         if one_file_per_source
-            && row_has_concrete_source
             && explicit_technical_count.is_none()
             && !fractionated
             && !colliding
@@ -11453,9 +11452,13 @@ fn apply_sdrf_structural_defaults(
         if let Some(i) = frac_idx
             .filter(|&i| is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default()))
         {
-            if let Some(n) = fraction_token(&file) {
-                row[i] = n;
-                changed += 1;
+            // A filename token alone is ambiguous. Only use it when the
+            // evidence independently establishes a fractionated design.
+            if fractionated && !positive_unfractionated {
+                if let Some(n) = fraction_token(&file) {
+                    row[i] = n;
+                    changed += 1;
+                }
             }
         }
         if let Some(i) = bio_idx
