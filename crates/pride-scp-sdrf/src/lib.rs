@@ -11067,6 +11067,9 @@ pub fn rerun_sdrf_late_passes(sdrf: &Path, evidence: &Path, output: &Path) -> Re
     .with_context(|| format!("parse evidence {}", evidence_path.display()))?;
     load_staged_search_row_claims(&mut evidence, &evidence_path);
     let mut issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
+    issues.extend(apply_late_acquisition_method(&headers, &mut rows, &evidence));
+    issues.extend(apply_late_instrument_rows(&headers, &mut rows, &evidence));
+    issues.extend(apply_late_project_vendor_instruments(&headers, &mut rows, &evidence));
     issues.extend(apply_late_label_normalization(
         &headers, &mut rows, &evidence,
     ));
@@ -11075,6 +11078,40 @@ pub fn rerun_sdrf_late_passes(sdrf: &Path, evidence: &Path, output: &Path) -> Re
         .into_iter()
         .map(|i| format!("{}\t{}\t{}", i.level, i.code, i.message))
         .collect())
+}
+
+fn apply_late_instrument_rows(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let (Some(inst), Some(file)) = (
+        header_first_index(headers, "comment[instrument]"),
+        header_first_index(headers, "comment[data file]"),
+    ) else { return Vec::new(); };
+    let mut scoped = BTreeMap::<String, BTreeSet<String>>::new();
+    for claim in evidence.metadata_scaffold.row_values.iter().filter(|c| c.field.eq_ignore_ascii_case("instrument")) {
+        let value = serialized_instrument_value(&claim.value);
+        if value.is_empty() || is_missing_cell_value(&value) { continue; }
+        for alias in normalized_data_file_aliases(&claim.data_file) {
+            scoped.entry(alias).or_default().insert(value.clone());
+        }
+    }
+    let mut applied = 0;
+    for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[inst])) {
+        let mut values = BTreeSet::new();
+        for alias in normalized_data_file_aliases(&row[file]) {
+            if let Some(v) = scoped.get(&alias) { values.extend(v.iter().cloned()); }
+        }
+        if values.len() == 1 {
+            row[inst] = values.into_iter().next().unwrap();
+            applied += 1;
+        }
+    }
+    if applied == 0 { Vec::new() } else { vec![ValidationIssue {
+        level: "warning".into(), code: "late_scoped_instrument_applied".into(), row: 0,
+        column: headers[inst].clone(), message: format!("applied {applied} file-scoped instrument claim(s)"),
+    }] }
 }
 
 fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: &Path) {
