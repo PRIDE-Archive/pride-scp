@@ -17,7 +17,16 @@ fn source_text(facts: &ProjectFacts) -> String {
 
 fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
     let text = text.to_ascii_lowercase();
-    // Explicit light/heavy dimethyl chemistry with a +28/+36 treatment pair
+    if text.contains("dimethyl")
+        && text.contains("light")
+        && text.contains("medium")
+        && text.contains("heavy")
+    {
+        return Some((
+            "dimethyl",
+            vec!["dimethyl0".into(), "dimethyl4".into(), "dimethyl8".into()],
+        ));
+    }
     // is a dimethyl duplex even when the depositor does not spell out a
     // numeric plex in the quantification method. Do not trigger on a bare
     // filename or on generic dimethylated search modifications.
@@ -462,6 +471,17 @@ fn file_name_channels(rows: &[Vec<String>], data_i: usize) -> Option<(&'static s
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_plex_channel_sets_are_complete() {
+        let (_, tmt) = channels("methods used TMT10plex").unwrap();
+        assert_eq!(tmt.len(), 10);
+        assert_eq!(tmt[0], "TMT126");
+        let (_, silac) = channels("heavy and light SILAC").unwrap();
+        assert_eq!(silac, vec!["SILAC light", "SILAC heavy"]);
+        let (_, dimethyl) = channels("light, medium and heavy dimethyl labeling").unwrap();
+        assert_eq!(dimethyl, vec!["dimethyl0", "dimethyl4", "dimethyl8"]);
+    }
+
     #[test]
     fn file_names_give_the_plex_only_when_all_runs_agree() {
         let row = |f: &str| vec![f.to_string()];
