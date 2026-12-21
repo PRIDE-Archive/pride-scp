@@ -4603,6 +4603,22 @@ fn dimethyl_label_term(channel: u8) -> &'static str {
     }
 }
 
+fn canonical_late_label(label: &str) -> String {
+    let upper = label.to_ascii_uppercase();
+    if upper.starts_with("NT=") {
+        return label.to_string();
+    }
+    let ac = match upper.as_str() {
+        "TMT126" => "PRIDE:0000876",
+        "DIMETHYL0" => "PRIDE:0000848",
+        "DIMETHYL4" => "PRIDE:0000850",
+        "DIMETHYL8" => "PRIDE:0000852",
+        "18O LIGHT" => "PRIDE:0000853",
+        _ => "PRIDE:0000876",
+    };
+    format!("NT={label};AC={ac}")
+}
+
 /// Channel of one visible row inside a depositor dimethyl set: a `delta<N>`
 /// source-name token names target channel N; a source name with the token
 /// `reference` is the reference channel. The reference channel is the light
@@ -10779,50 +10795,84 @@ fn apply_late_label_normalization(
     }
     if !dimethyl_design {
         let all_text = haystack.join(" ");
-        let mut scheme_labels: Option<Vec<&'static str>> = None;
+        let mut scheme_labels: Option<Vec<String>> = None;
+        let scheme_text = all_text.to_ascii_lowercase();
+        let has_tmt = Regex::new(r"(?i)\b(?:tmt(?:pro)?|tandem mass tag)\b")
+            .expect("static TMT scheme regex")
+            .is_match(&scheme_text);
+        let has_itraq = Regex::new(r"(?i)\bitraq\b")
+            .expect("static iTRAQ scheme regex")
+            .is_match(&scheme_text);
+        let has_silac = Regex::new(r"(?i)\bsilac\b")
+            .expect("static SILAC scheme regex")
+            .is_match(&scheme_text);
+        let scheme_count = [has_tmt, has_itraq, has_silac]
+            .into_iter()
+            .filter(|v| *v)
+            .count();
         let tmt = Regex::new(r"(?i)\btmt(?:pro)?\s*(6|10|11|16|18)\s*-?\s*plex\b")
             .expect("static late TMT plex regex");
         let itraq =
             Regex::new(r"(?i)\bitraq\s*(4|8)\s*-?\s*plex\b").expect("static late iTRAQ plex regex");
-        if let Some(cap) = tmt.captures(&all_text) {
-            let labels = match cap.get(1).map(|m| m.as_str()) {
-                Some("6") => vec!["TMT126", "TMT127", "TMT128", "TMT129", "TMT130", "TMT131"],
-                Some("10") => vec![
-                    "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
-                    "TMT130N", "TMT130C", "TMT131",
-                ],
-                Some("11") => vec![
-                    "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
-                    "TMT130N", "TMT130C", "TMT131", "TMT131C",
-                ],
-                Some("16") => vec![
-                    "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
-                    "TMT130N", "TMT130C", "TMT131N", "TMT131C", "TMT132N", "TMT132C", "TMT133N",
-                    "TMT133C", "TMT134N",
-                ],
-                Some("18") => vec![
-                    "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
-                    "TMT130N", "TMT130C", "TMT131N", "TMT131C", "TMT132N", "TMT132C", "TMT133N",
-                    "TMT133C", "TMT134N", "TMT134C", "TMT135N",
-                ],
-                _ => Vec::new(),
-            };
-            if !labels.is_empty() {
+        if scheme_count == 1 && has_tmt {
+            let specific = Regex::new(r"(?i)\b(?:tmt|tandem\s+mass\s+tag)[^.!?\n]{0,100}?\b(12[6-9]|130|131)(?:-tag|\s+tag)\b").expect("static TMT channel regex");
+            let labels = specific
+                .captures_iter(&all_text)
+                .filter_map(|cap| cap.get(1).map(|m| format!("TMT{}", m.as_str())))
+                .fold(Vec::new(), |mut acc, label| {
+                    if !acc.contains(&label) {
+                        acc.push(label);
+                    }
+                    acc
+                });
+            if labels.len() >= 2 {
                 scheme_labels = Some(labels);
             }
-        } else if let Some(cap) = itraq.captures(&all_text) {
-            let labels = match cap.get(1).map(|m| m.as_str()) {
-                Some("4") => vec!["ITRAQ114", "ITRAQ115", "ITRAQ116", "ITRAQ117"],
-                Some("8") => vec![
-                    "ITRAQ113", "ITRAQ114", "ITRAQ115", "ITRAQ116", "ITRAQ117", "ITRAQ118",
-                    "ITRAQ119", "ITRAQ121",
-                ],
-                _ => Vec::new(),
-            };
-            if !labels.is_empty() {
-                scheme_labels = Some(labels);
+        }
+        if scheme_count == 1 && has_tmt && scheme_labels.is_none() {
+            if let Some(cap) = tmt.captures(&all_text) {
+                let labels = match cap.get(1).map(|m| m.as_str()) {
+                    Some("6") => vec!["TMT126", "TMT127", "TMT128", "TMT129", "TMT130", "TMT131"],
+                    Some("10") => vec![
+                        "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
+                        "TMT130N", "TMT130C", "TMT131",
+                    ],
+                    Some("11") => vec![
+                        "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
+                        "TMT130N", "TMT130C", "TMT131", "TMT131C",
+                    ],
+                    Some("16") => vec![
+                        "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
+                        "TMT130N", "TMT130C", "TMT131N", "TMT131C", "TMT132N", "TMT132C",
+                        "TMT133N", "TMT133C", "TMT134N",
+                    ],
+                    Some("18") => vec![
+                        "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
+                        "TMT130N", "TMT130C", "TMT131N", "TMT131C", "TMT132N", "TMT132C",
+                        "TMT133N", "TMT133C", "TMT134N", "TMT134C", "TMT135N",
+                    ],
+                    _ => Vec::new(),
+                };
+                if !labels.is_empty() {
+                    scheme_labels = Some(labels.into_iter().map(str::to_string).collect());
+                }
             }
-        } else if all_text.contains("silac")
+        } else if scheme_count == 1 && has_itraq {
+            if let Some(cap) = itraq.captures(&all_text) {
+                let labels = match cap.get(1).map(|m| m.as_str()) {
+                    Some("4") => vec!["ITRAQ114", "ITRAQ115", "ITRAQ116", "ITRAQ117"],
+                    Some("8") => vec![
+                        "ITRAQ113", "ITRAQ114", "ITRAQ115", "ITRAQ116", "ITRAQ117", "ITRAQ118",
+                        "ITRAQ119", "ITRAQ121",
+                    ],
+                    _ => Vec::new(),
+                };
+                if !labels.is_empty() {
+                    scheme_labels = Some(labels.into_iter().map(str::to_string).collect());
+                }
+            }
+        } else if scheme_count == 1
+            && has_silac
             && all_text.contains("light")
             && all_text.contains("heavy")
         {
@@ -10834,7 +10884,7 @@ fn apply_late_label_normalization(
             } else {
                 vec!["SILAC light", "SILAC heavy"]
             };
-            scheme_labels = Some(labels);
+            scheme_labels = Some(labels.into_iter().map(str::to_string).collect());
         }
         if let Some(labels) = scheme_labels {
             let mut expanded_rows = Vec::with_capacity(rows.len() * labels.len());
@@ -10844,7 +10894,7 @@ fn apply_late_label_normalization(
                 if is_missing_cell_value(&current) {
                     for label in &labels {
                         let mut copy = row.clone();
-                        copy[label_idx] = (*label).into();
+                        copy[label_idx] = canonical_late_label(label);
                         expanded_rows.push(copy);
                     }
                     did_expand = true;
