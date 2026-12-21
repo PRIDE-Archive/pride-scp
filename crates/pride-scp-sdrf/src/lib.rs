@@ -10831,12 +10831,26 @@ fn apply_sdrf_structural_defaults(
         let colliding = files_by_source
             .get(&source)
             .is_some_and(|files| files.len() > 1);
-        let explicit_tech = text.contains("technical replicate")
-            || text.contains("technical duplicate")
-            || text.contains("injected in triplicate")
-            || text.contains("injection");
-        let explicit_bio =
-            text.contains("biological replicate") || text.contains("biological duplicate");
+        let resolved =
+            colliding_replicate_type(&text, files_by_source.get(&source).map_or(0, BTreeSet::len));
+        if colliding {
+            if let (Some((kind, _)), Some(number)) = (
+                resolved.as_ref(),
+                colliding_suffix_number(&file, files_by_source.get(&source)),
+            ) {
+                let target = if kind == "technical" {
+                    tech_idx
+                } else {
+                    bio_idx
+                };
+                if let Some(i) = target.filter(|&i| {
+                    is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default())
+                }) {
+                    row[i] = number.to_string();
+                    changed += 1;
+                }
+            }
+        }
         if one_file_per_source && !fractionated && !colliding {
             if let Some(i) = tech_idx.filter(|&i| {
                 is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default())
@@ -10924,6 +10938,63 @@ fn sample_stem(file: &str) -> String {
         .expect("sample replicate suffix regex")
         .replace(&stem, "")
         .to_string()
+}
+
+fn colliding_replicate_type(text: &str, group_size: usize) -> Option<(String, usize)> {
+    if group_size < 2 {
+        return None;
+    }
+    let patterns = [
+        (
+            "biological",
+            r"(?i)(\d+)\s+biological\s+(?:replicates?|duplicates?)",
+        ),
+        (
+            "biological",
+            r"(?i)biological\s+(?:triplicates?|duplicates?)",
+        ),
+        (
+            "technical",
+            r"(?i)(\d+)\s+technical\s+(?:replicates?|duplicates?)",
+        ),
+        ("technical", r"(?i)technical\s+(?:triplicates?|duplicates?)"),
+        (
+            "technical",
+            r"(?i)injected\s+(?:twice|in duplicate|in triplicate)",
+        ),
+    ];
+    for (kind, pattern) in patterns {
+        if let Some(caps) = Regex::new(pattern)
+            .expect("replicate wording regex")
+            .captures(text)
+        {
+            let count = caps
+                .get(1)
+                .and_then(|m| m.as_str().parse().ok())
+                .or_else(|| {
+                    let matched = caps.get(0)?.as_str().to_ascii_lowercase();
+                    if matched.contains("twice") || matched.contains("duplicate") {
+                        Some(2)
+                    } else if matched.contains("triplicate") {
+                        Some(3)
+                    } else {
+                        None
+                    }
+                })?;
+            if count == group_size {
+                return Some((kind.into(), count));
+            }
+        }
+    }
+    None
+}
+
+fn colliding_suffix_number(file: &str, files: Option<&BTreeSet<String>>) -> Option<usize> {
+    let file = data_file_basename(file).to_ascii_lowercase();
+    let files = files?;
+    let mut ordered = files.iter().cloned().collect::<Vec<_>>();
+    ordered.sort();
+    ordered.iter().position(|f| f == &file).map(|i| i + 1)
 }
 
 fn apply_late_cleavage(
