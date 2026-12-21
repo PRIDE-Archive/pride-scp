@@ -11332,7 +11332,11 @@ fn apply_sdrf_structural_defaults(
         let sample = if usable_sample_source(&source, &file) {
             source
         } else {
-            sample_stem(&file)
+            // A placeholder source such as run_0001 does not establish a
+            // biological grouping. In a non-fractionated design, retain the
+            // exact deposited file identity so each independent file can
+            // legitimately receive the spec technical-replicate default.
+            file.clone()
         };
         if !sample.is_empty() && !is_missing_cell_value(&sample) && !file.is_empty() {
             files_by_source.entry(sample).or_default().insert(file);
