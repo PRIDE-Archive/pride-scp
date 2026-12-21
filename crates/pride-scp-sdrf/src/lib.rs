@@ -11367,14 +11367,18 @@ fn apply_sdrf_structural_defaults(
         || text.contains("direct injection")
         || text.contains("direct-injection")
         || text.contains("one-shot");
+    let fractioned_material = text.contains("peptide fractions")
+        || text.contains("venom fractions")
+        || text.contains("fractions were")
+        || text.contains("fractions of");
     let fractionated = text.contains("fractionation")
-        || (text.contains("fractionated") && !positive_unfractionated)
+        || (text.contains("fractionated into") && !positive_unfractionated)
+        || (text.contains("fractionated by") && !positive_unfractionated)
+        || (text.contains("fractionated using") && !positive_unfractionated)
+        || fractioned_material
         || text.contains("scx")
         || text.contains("high-ph")
-        || text.contains("high ph")
-        || rows
-            .iter()
-            .any(|r| r.get(file_idx).is_some_and(|v| fraction_token(v).is_some()));
+        || text.contains("high ph");
 
     let mut files_by_source = BTreeMap::<String, BTreeSet<String>>::new();
     for row in rows.iter() {
@@ -11389,7 +11393,11 @@ fn apply_sdrf_structural_defaults(
         let sample = if usable_sample_source(&source, &file) {
             source
         } else {
-            sample_stem(&file)
+            // A placeholder source such as run_0001 does not establish a
+            // biological grouping. In a non-fractionated design, retain the
+            // exact deposited file identity so each independent file can
+            // legitimately receive the spec technical-replicate default.
+            file.clone()
         };
         if !sample.is_empty() && !is_missing_cell_value(&sample) && !file.is_empty() {
             files_by_source.entry(sample).or_default().insert(file);
@@ -11397,6 +11405,23 @@ fn apply_sdrf_structural_defaults(
     }
     let one_file_per_source =
         !files_by_source.is_empty() && files_by_source.values().all(|files| files.len() == 1);
+    // Placeholder source names (run_0001, etc.) do not identify a repeated
+    // biological sample. If each deposited file is its own source and the
+    // design is otherwise non-fractionated, duplicate/triplicate wording that
+    // lacks row mapping does not justify inventing a technical replicate
+    // dimension. The per-file SDRF default remains technical replicate 1.
+    let all_sources_placeholder = source_idx.is_some()
+        && rows.iter().all(|row| {
+            let source = source_idx
+                .and_then(|i| row.get(i))
+                .map(|v| v.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let file = row
+                .get(file_idx)
+                .map(|v| data_file_basename(v))
+                .unwrap_or_default();
+            !usable_sample_source(&source, &file)
+        });
     let group_columns = headers
         .iter()
         .enumerate()
@@ -11488,8 +11513,7 @@ fn apply_sdrf_structural_defaults(
             }
         }
         if one_file_per_source
-            && row_has_concrete_source
-            && explicit_technical_count.is_none()
+            && (!explicit_technical_count.is_some() || all_sources_placeholder)
             && !fractionated
             && !colliding
         {
@@ -11510,9 +11534,13 @@ fn apply_sdrf_structural_defaults(
         if let Some(i) = frac_idx
             .filter(|&i| is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default()))
         {
-            if let Some(n) = fraction_token(&file) {
-                row[i] = n;
-                changed += 1;
+            // A filename token alone is ambiguous. Only use it when the
+            // evidence independently establishes a fractionated design.
+            if fractionated && !positive_unfractionated {
+                if let Some(n) = fraction_token(&file) {
+                    row[i] = n;
+                    changed += 1;
+                }
             }
         }
         if let Some(i) = bio_idx
