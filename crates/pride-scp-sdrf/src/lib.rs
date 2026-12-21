@@ -10712,7 +10712,19 @@ fn apply_late_label_normalization(
         }
     }
     if dimethyl_design {
-        let mut expanded_rows = Vec::with_capacity(rows.len() * 3);
+        let mut dimethyl_labels = vec![
+            "NT=DIMETHYL0;AC=PRIDE:0000848",
+            "NT=DIMETHYL4;AC=PRIDE:0000850",
+        ];
+        let tag_text = haystack.join(" ");
+        if tag_text.contains("dimethlys8")
+            || tag_text.contains("dimethnter8")
+            || tag_text.contains("triple")
+            || tag_text.contains("three-plex")
+        {
+            dimethyl_labels.push("NT=DIMETHYL8;AC=PRIDE:0000852");
+        }
+        let mut expanded_rows = Vec::with_capacity(rows.len() * dimethyl_labels.len());
         let mut did_expand = false;
         for row in rows.iter() {
             let current = row.get(label_idx).cloned().unwrap_or_default();
@@ -10720,11 +10732,7 @@ fn apply_late_label_normalization(
             if lower == "dimethyl labeling (light and medium/heavy)"
                 || lower == "dimethyl labelling (light and medium/heavy)"
             {
-                for label in [
-                    "NT=DIMETHYL0;AC=PRIDE:0000848",
-                    "NT=DIMETHYL4;AC=PRIDE:0000850",
-                    "NT=DIMETHYL8;AC=PRIDE:0000852",
-                ] {
+                for label in dimethyl_labels.iter().copied() {
                     let mut copy = row.clone();
                     copy[label_idx] = label.into();
                     expanded_rows.push(copy);

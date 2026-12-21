@@ -17,15 +17,27 @@ fn source_text(facts: &ProjectFacts) -> String {
 
 fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
     let text = text.to_ascii_lowercase();
-    if text.contains("dimethyl")
-        && text.contains("light")
-        && text.contains("medium")
-        && text.contains("heavy")
-    {
-        return Some((
-            "dimethyl",
-            vec!["dimethyl0".into(), "dimethyl4".into(), "dimethyl8".into()],
-        ));
+    if text.contains("dimethyl") {
+        let mut values = BTreeSet::new();
+        let tag_re =
+            Regex::new(r"(?i)dimeth(?:lys|nter)(0|4|8)").expect("static dimethyl tag regex");
+        for cap in tag_re.captures_iter(&text) {
+            if let Some(value) = cap.get(1) {
+                values.insert(value.as_str().to_string());
+            }
+        }
+        if values.len() >= 2 {
+            return Some((
+                "dimethyl",
+                values.into_iter().map(|n| format!("dimethyl{n}")).collect(),
+            ));
+        }
+        if text.contains("triple") || text.contains("three-plex") {
+            return Some((
+                "dimethyl",
+                vec!["dimethyl0".into(), "dimethyl4".into(), "dimethyl8".into()],
+            ));
+        }
     }
     // is a dimethyl duplex even when the depositor does not spell out a
     // numeric plex in the quantification method. Do not trigger on a bare
