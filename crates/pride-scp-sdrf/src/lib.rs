@@ -11202,9 +11202,10 @@ fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: 
                 "enzyme" | "cleavage_agent" | "cleavage agent" => "cleavage_agent_details",
                 _ => continue,
             };
-            if field == "cleavage_agent_details" && get(di).is_empty() {
-                continue;
-            }
+            // Deposited search-parameter enzymes are project-scoped. Their
+            // source .dat filename is recorded separately, so data_file is
+            // intentionally empty. They are consumed only by the uniform
+            // project-wide fallback, never by file-scoped matching.
             let raw = get(vi);
             let value = if field == "cleavage_agent_details" {
                 let r = raw.to_ascii_lowercase().replace('_', "-");
@@ -11779,7 +11780,10 @@ fn apply_late_cleavage(
         .metadata_scaffold
         .row_values
         .iter()
-        .filter(|claim| claim.field.eq_ignore_ascii_case("cleavage_agent_details"))
+        .filter(|claim| {
+            claim.field.eq_ignore_ascii_case("cleavage_agent_details")
+                && !claim.data_file.trim().is_empty()
+        })
     {
         let values = serialized_cleavage_agent_values_with_evidence(&claim.value, evidence)
             .into_iter()
@@ -11885,7 +11889,9 @@ fn apply_late_cleavage(
         .metadata_scaffold
         .row_values
         .iter()
-        .filter(|claim| claim.field == "cleavage_agent_details")
+        .filter(|claim| {
+            claim.field == "cleavage_agent_details" && claim.data_file.trim().is_empty()
+        })
         .map(|claim| claim.value.trim())
         .filter(|value| !value.is_empty() && !is_missing_cell_value(value))
         .collect::<BTreeSet<_>>();
@@ -11910,7 +11916,9 @@ fn apply_late_cleavage(
                     .metadata_scaffold
                     .row_values
                     .iter()
-                    .filter(|claim| claim.field == "cleavage_agent_details")
+                    .filter(|claim| {
+                        claim.field == "cleavage_agent_details" && claim.data_file.trim().is_empty()
+                    })
                     .map(|claim| claim.source.as_str())
                     .collect::<BTreeSet<_>>();
                 return vec![ValidationIssue {
@@ -13513,7 +13521,11 @@ fn unambiguous_experiment_type_dia(evidence: &DatasetEvidence) -> Option<&'stati
     let terms = evidence
         .evidence
         .iter()
-        .filter(|item| item.source_label.to_ascii_lowercase().contains("experimenttypes"))
+        .filter(|item| {
+            item.source_label
+                .to_ascii_lowercase()
+                .ends_with(".name")
+        })
         .map(|item| item.text.trim().to_ascii_lowercase())
         .filter(|text| !text.is_empty())
         .collect::<BTreeSet<_>>();
@@ -26491,7 +26503,11 @@ mod v18_generalization_tests {
             .values
             .get("cleavage_agent_details")
             .is_none());
-        assert!(evidence.metadata_scaffold.row_values.is_empty());
+        assert_eq!(evidence.metadata_scaffold.row_values.len(), 1);
+        assert_eq!(
+            evidence.metadata_scaffold.row_values[0].value,
+            "Trypsin/Lys-C"
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -26499,7 +26515,7 @@ mod v18_generalization_tests {
     fn late_cleavage_direct_trypsin_claim_serializes_exact_cv_value() {
         let mut scaffold = DeterministicMetadataScaffold::default();
         scaffold.row_values = vec![DepositorRowValue {
-            data_file: "a.raw".into(),
+            data_file: "".into(),
             field: "cleavage_agent_details".into(),
             value: "Trypsin".into(),
             source: "strict.tsv:2".into(),
@@ -26524,13 +26540,13 @@ mod v18_generalization_tests {
         let mut scaffold = DeterministicMetadataScaffold::default();
         scaffold.row_values = vec![
             DepositorRowValue {
-                data_file: "a.raw".into(),
+                data_file: "".into(),
                 field: "cleavage_agent_details".into(),
                 value: "Trypsin/P".into(),
                 source: "PXD010164.depositedsearch.search_params.row_metadata.tsv:2".into(),
             },
             DepositorRowValue {
-                data_file: "b.raw".into(),
+                data_file: "".into(),
                 field: "cleavage_agent_details".into(),
                 value: "Trypsin/P".into(),
                 source: "PXD010164.depositedsearch.search_params.row_metadata.tsv:3".into(),
@@ -26553,12 +26569,20 @@ mod v18_generalization_tests {
     #[test]
     fn single_experiment_type_diapasef_fills_unresolved_acquisition_rows() {
         let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
-        evidence.evidence = vec![EvidenceItem {
-            id: "E-DIA".into(),
+        evidence.evidence = [
+            ("@type", "CvParam"),
+            ("accession", "PRIDE:0000650"),
+            ("cvLabel", "PRIDE"),
+            ("name", "diaPASEF"),
+        ]
+        .into_iter()
+        .map(|(suffix, text)| EvidenceItem {
+            id: format!("E-DIA-{suffix}"),
             source_kind: "pride_project".into(),
-            source_label: "project:experimentTypes[0].name".into(),
-            text: "diaPASEF".into(),
-        }];
+            source_label: format!("project:experimentTypes[0].{suffix}"),
+            text: text.into(),
+        })
+        .collect();
         let headers = vec!["comment[proteomics data acquisition method]".into()];
         let mut rows = vec![vec!["not available".into()], vec![String::new()]];
 
@@ -26626,7 +26650,7 @@ mod v18_generalization_tests {
     fn late_cleavage_repeat_run_is_idempotent() {
         let mut scaffold = DeterministicMetadataScaffold::default();
         scaffold.row_values = vec![DepositorRowValue {
-            data_file: "a.raw".into(),
+            data_file: "".into(),
             field: "cleavage_agent_details".into(),
             value: "Trypsin".into(),
             source: "strict.tsv:2".into(),
