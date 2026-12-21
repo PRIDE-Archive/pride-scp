@@ -11930,6 +11930,12 @@ fn apply_late_acquisition_method(
     let Some(j) = header_first_index(headers, "comment[proteomics data acquisition method]") else {
         return Vec::new();
     };
+    let project_text = evidence.evidence.iter().map(|e| e.text.to_ascii_lowercase()).collect::<Vec<_>>().join(" ");
+    if project_text.contains("udmse") && !project_text.contains("data-dependent") && !project_text.contains("data dependent") && !project_text.contains(" dda ") {
+        let mut applied = 0;
+        for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[j])) { row[j] = "NT=data-independent acquisition;AC=PRIDE:0000450".into(); applied += 1; }
+        if applied > 0 { return vec![ValidationIssue { level: "warning".into(), code: "late_udmse_dia_applied".into(), row: 0, column: headers[j].clone(), message: format!("applied unambiguous UDMSE DIA evidence to {applied} row(s)") }]; }
+    }
     let mut scoped = BTreeMap::<String, BTreeSet<String>>::new();
     for claim in evidence.metadata_scaffold.row_values.iter().filter(|c| c.field == "proteomics_data_acquisition_method") {
         scoped.entry(data_file_basename(&claim.data_file).to_ascii_lowercase()).or_default().insert(serialized_acquisition_value(&claim.value));
