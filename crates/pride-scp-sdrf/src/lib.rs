@@ -10905,6 +10905,7 @@ fn apply_late_label_normalization(
                     let eligible = file.contains("tmt")
                         || file.contains("itraq")
                         || file.contains("silac")
+                        || (!has_unlabeled_files && has_tmt)
                         || (!has_mixed_workflows && !has_unlabeled_files);
                     if !eligible {
                         expanded_rows.push(row.clone());
