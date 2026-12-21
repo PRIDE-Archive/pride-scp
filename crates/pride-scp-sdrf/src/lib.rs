@@ -34,7 +34,7 @@ pub use design_discovery::{
 };
 pub use design_legend::{run_design_legends, SdrfDesignLegendOptions};
 pub use parameter_evidence::{
-    parse_parameters_file, parse_parameters_text, SearchParameterEvidenceClaim,
+    parse_parameters_file, parse_parameters_text, parse_search_row_metadata_text, SearchParameterEvidenceClaim,
     SearchParameterEvidenceKind,
 };
 pub use release_gate::{run_sdrf_release_gate, SdrfReleaseGateOptions, SdrfReleaseGateSummary};
@@ -2526,10 +2526,9 @@ fn annotation_evidence_text_paths(root: &Path, accession: &str) -> Result<Vec<Pa
 }
 
 fn annotation_structured_text_paths(root: &Path, accession: &str) -> Result<Vec<PathBuf>> {
-    let dir = root.join(accession);
-    if !dir.is_dir() {
-        return Ok(Vec::new());
-    }
+    let mut dirs = vec![root.join(accession)];
+    let staged = root.join("search_parameters").join(accession).join("sources");
+    if staged.is_dir() { dirs.push(staged); }
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
@@ -2570,7 +2569,9 @@ fn annotation_structured_text_paths(root: &Path, accession: &str) -> Result<Vec<
         Ok(())
     }
     let mut out = Vec::new();
-    walk(&dir, &mut out)?;
+    for dir in dirs {
+        if dir.is_dir() { walk(&dir, &mut out)?; }
+    }
     out.sort_by_key(|path| {
         let name = path
             .file_name()
@@ -2709,16 +2710,9 @@ fn load_depositor_series(root: &Path, accession: &str) -> Result<Vec<DepositorSe
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    let mut paths = fs::read_dir(&dir)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".row_metadata.tsv"))
-        })
-        .collect::<Vec<_>>();
-    paths.sort();
-    for path in paths {
+    for entry in fs::read_dir(&dir)? {
+        let path = entry?.path();
+        if !path.is_file() { continue; }
         let mut reader = ReaderBuilder::new()
             .delimiter(b'\t')
             .flexible(true)
@@ -2850,8 +2844,10 @@ fn load_depositor_row_values(
     raw_files: &[RawFile],
     archive_members: &[ArchiveMemberListing],
 ) -> Result<Vec<DepositorRowValue>> {
-    let dir = root.join(accession);
-    if !dir.is_dir() {
+    let mut dirs = vec![root.join(accession)];
+    let staged = root.join("search_parameters").join(accession);
+    if staged.is_dir() { dirs.push(staged); }
+    if !dirs.iter().any(|dir| dir.is_dir()) {
         return Ok(Vec::new());
     }
     let inventory: HashMap<String, String> = raw_files
@@ -2883,14 +2879,14 @@ fn load_depositor_row_values(
             .collect::<Vec<_>>()
     };
     let mut by_key: BTreeMap<(String, String), BTreeMap<String, String>> = BTreeMap::new();
-    let mut paths = fs::read_dir(&dir)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".row_metadata.tsv"))
-        })
-        .collect::<Vec<_>>();
+    let mut paths = Vec::new();
+    for dir in dirs {
+        if dir.is_dir() {
+            paths.extend(fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".row_metadata.tsv"))
+            }));
+        }
+    }
     paths.sort();
     for path in paths {
         let mut reader = ReaderBuilder::new()
@@ -7102,6 +7098,24 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
                     .to_ascii_lowercase();
                 if name.contains("parameter") {
                     if !read.truncated {
+                        if name.contains("row_metadata") {
+                            for claim in crate::parameter_evidence::parse_search_row_metadata_text(
+                                &read.text, &source,
+                            ) {
+                                typed_search_parameter_claims.push(claim.clone());
+                                push_evidence(
+                                    &mut evidence,
+                                    "typed_search_parameter_claim",
+                                    format!("{}:line={}", claim.source_path, claim.source_line),
+                                    format!(
+                                        "row_key={} kind={:?} value={} source_text={}",
+                                        claim.row_key, claim.kind, claim.value, claim.source_text
+                                    ),
+                                    pre_manuscript_max_items,
+                                    pre_manuscript_max_chars,
+                                );
+                            }
+                        }
                         for claim in crate::parameter_evidence::parse_parameters_text(
                             &read.text,
                             path.file_stem()
