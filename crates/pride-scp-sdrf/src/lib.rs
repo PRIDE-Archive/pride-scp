@@ -10824,6 +10824,10 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_late_organism_canonical(headers, rows, evidence));
     issues.extend(apply_explicit_technical_replicates(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
+    // Row-scoped depositor/search evidence may fill an organism after the first
+    // canonicalization pass. Normalize again so stale aliases cannot bypass the
+    // taxid/name map.
+    issues.extend(apply_late_organism_canonical(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
     ));
@@ -12721,6 +12725,66 @@ fn search_parameter_row_taxon(
     (candidates.len() == 1).then(|| candidates.into_iter().next().unwrap())
 }
 
+fn filename_declared_taxon(
+    file: &str,
+    project_text: &str,
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    if declared.len() < 2 {
+        return None;
+    }
+    let lower = file.to_ascii_lowercase();
+    let methods = project_text.to_ascii_lowercase();
+    let mut found = BTreeSet::new();
+    for name in declared.values() {
+        let n = normalize_project_organism(name.clone()).to_ascii_lowercase();
+        let genus = n.split_whitespace().next().unwrap_or("");
+        let common = if n.starts_with("homo sapiens") {
+            "human"
+        } else if n.starts_with("mus musculus") {
+            "mouse"
+        } else {
+            ""
+        };
+        if lower.contains(&n)
+            || (!genus.is_empty() && lower.contains(genus))
+            || (!common.is_empty() && lower.contains(common))
+        {
+            found.insert(name.clone());
+        }
+    }
+    if found.is_empty() && lower.contains("brain") && methods.contains("mouse organ") {
+        found.extend(
+            declared
+                .values()
+                .filter(|n| {
+                    normalize_project_organism((*n).clone())
+                        .to_ascii_lowercase()
+                        .starts_with("mus musculus")
+                })
+                .cloned(),
+        );
+    }
+    (found.len() == 1).then(|| found.into_iter().next().unwrap())
+}
+fn row_values_organism(
+    source: &str,
+    file: &str,
+    values: &[DepositorRowValue],
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    let mut found = BTreeSet::new();
+    for item in values.iter().filter(|v| {
+        v.field.eq_ignore_ascii_case("organism")
+            && (row_metadata_file_exact_match(&v.data_file, file)
+                || v.data_file.eq_ignore_ascii_case(source))
+    }) {
+        if let Some(name) = declared_taxon_match(&item.value, declared) {
+            found.insert(name);
+        }
+    }
+    (found.len() == 1).then(|| found.into_iter().next().unwrap())
+}
 fn name_tokens_for_matching(value: &str) -> BTreeSet<String> {
     value
         .split(|ch: char| !ch.is_ascii_alphanumeric())
@@ -12799,26 +12863,34 @@ fn apply_declared_taxon_row_identity(
         .join("\n");
     let text_cell_lines = crate::template_cell_lines::text_cell_lines(&project_text);
     let project_fallback = single_declared_specific_organism(&evidence.evidence).map(|(n, _)| n);
-    let title_taxon = evidence
-        .evidence
-        .iter()
-        .find(|item| item.source_kind == "pride_project" && item.source_label == "project:title")
-        .and_then(|item| {
-            let title = item.text.to_ascii_lowercase();
-            let matches = declared_map
-                .values()
-                .filter_map(|name| {
-                    let normalized = normalize_project_organism(name.clone()).to_ascii_lowercase();
-                    let words = normalized.split_whitespace().collect::<Vec<_>>();
-                    let full_name =
-                        words.len() >= 2 && title.contains(&format!("{} {}", words[0], words[1]));
-                    let staph_alias = normalized.starts_with("staphylococcus aureus")
-                        && (title.contains("staphylococcus aureus") || title.contains("s. aureus"));
-                    (full_name || staph_alias).then(|| name.clone())
+    let title_taxon = (declared_map.len() == 1)
+        .then(|| {
+            evidence
+                .evidence
+                .iter()
+                .find(|item| {
+                    item.source_kind == "pride_project" && item.source_label == "project:title"
                 })
-                .collect::<BTreeSet<_>>();
-            (matches.len() == 1).then(|| matches.into_iter().next().unwrap())
-        });
+                .and_then(|item| {
+                    let title = item.text.to_ascii_lowercase();
+                    let matches = declared_map
+                        .values()
+                        .filter_map(|name| {
+                            let normalized =
+                                normalize_project_organism(name.clone()).to_ascii_lowercase();
+                            let words = normalized.split_whitespace().collect::<Vec<_>>();
+                            let full_name = words.len() >= 2
+                                && title.contains(&format!("{} {}", words[0], words[1]));
+                            let staph_alias = normalized.starts_with("staphylococcus aureus")
+                                && (title.contains("staphylococcus aureus")
+                                    || title.contains("s. aureus"));
+                            (full_name || staph_alias).then(|| name.clone())
+                        })
+                        .collect::<BTreeSet<_>>();
+                    (matches.len() == 1).then(|| matches.into_iter().next().unwrap())
+                })
+        })
+        .flatten();
     let source_idx = header_first_index(headers, "source name");
     let evidence_text = evidence
         .evidence
@@ -12830,7 +12902,9 @@ fn apply_declared_taxon_row_identity(
     let uri_idx = header_first_index(headers, "comment[file uri]");
     let type_idx = header_first_index(headers, SC_SAMPLE_TYPE);
     let single_cell_line_taxon = single_cell_line_taxon(&evidence_text);
-    let project_cell_taxon = project_cell_source_taxon(&evidence_text);
+    let project_cell_taxon = (declared_map.len() == 1)
+        .then(|| project_cell_source_taxon(&evidence_text))
+        .flatten();
     let mixed_name =
         Regex::new(r"(?i)(?:^|[_\-\s])mix(?:[_\-.\s]|$)").expect("static mixed sample regex");
     let host_symbiont_taxon = if project_text
@@ -12868,18 +12942,23 @@ fn apply_declared_taxon_row_identity(
     let protocol_source = protocol_sample_source_taxon(&evidence.evidence, &declared_map);
     let mut applied: BTreeMap<String, usize> = BTreeMap::new();
     for row in rows.iter_mut() {
-        if !row.get(org_idx).is_some_and(|v| unresolved(v)) {
-            continue;
-        }
         let source = cell(row, source_idx);
         let file = cell(row, file_idx);
         let archive = data_file_basename(&cell(row, uri_idx));
         let from_row = if declared_map.len() >= 2 && mixed_name.is_match(&file) {
             Some("not applicable".to_string())
         } else {
-            search_parameter_row_taxon(&source, &file, &evidence.evidence, &declared_map)
-                .or_else(|| row_scoped_declared_organism(&source, &file, &evidence.evidence))
-                .or_else(|| blastomere_row_taxon(&file, &evidence_text))
+            row_values_organism(
+                &source,
+                &file,
+                &evidence.metadata_scaffold.row_values,
+                &declared_map,
+            )
+            .or_else(|| {
+                search_parameter_row_taxon(&source, &file, &evidence.evidence, &declared_map)
+            })
+            .or_else(|| row_scoped_declared_organism(&source, &file, &evidence.evidence))
+            .or_else(|| blastomere_row_taxon(&file, &evidence_text))
         };
         let taxon = match from_row.as_deref() {
             // Mixed proteomes and blanks are not a single taxon; the
@@ -12902,7 +12981,8 @@ fn apply_declared_taxon_row_identity(
         let taxon = match taxon {
             Some(t) if t == "not applicable" => Some(t),
             Some(t) => declared_taxon_match(&t, &declared_map),
-            None => cell_line_declared_taxon(&file, &text_cell_lines, &declared_map)
+            None => filename_declared_taxon(&file, &evidence_text, &declared_map)
+                .or_else(|| cell_line_declared_taxon(&file, &text_cell_lines, &declared_map))
                 .or_else(|| {
                     source_defined_alias_taxon(&[&source, &file], &source_alias_text, &declared_map)
                 })
