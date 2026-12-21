@@ -6245,6 +6245,14 @@ fn evidence_has_unknown_mixed_protease(evidence: &[EvidenceItem]) -> bool {
 }
 
 fn evidence_has_parallel_digest(evidence: &[EvidenceItem]) -> bool {
+    // A uniform deposited search-parameter enzyme is a stronger, file-independent
+    // claim than generic prose such as "separately digested". Do not veto it.
+    if evidence.iter().any(|item| {
+        let text = evidence_hay(item);
+        text.contains("search_cleavage_agent") && explicit_validator_cleavage(&text).is_some()
+    }) {
+        return false;
+    }
     evidence.iter().any(|item| {
         let lower = evidence_hay(item);
         lower.contains("separately digested")
