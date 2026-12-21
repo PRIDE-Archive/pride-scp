@@ -10671,6 +10671,14 @@ fn apply_late_label_normalization(
             applied += 1;
             continue;
         }
+        if (lower.contains("chemical labeling") || lower.contains("chemical labelling"))
+            && explicit_label_free
+            && !reagent_present
+        {
+            row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
+            applied += 1;
+            continue;
+        }
         if lower == "dimethyl labeling (light and medium/heavy)"
             || lower == "dimethyl labelling (light and medium/heavy)"
         {
