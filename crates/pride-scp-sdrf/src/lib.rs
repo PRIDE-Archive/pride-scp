@@ -4288,6 +4288,10 @@ fn apply_depositor_row_values(
         let file = row.get(data_idx).map(String::as_str).unwrap_or("");
         row_values.iter().any(|v| v.field.eq_ignore_ascii_case("instrument") && v.source.to_ascii_lowercase().contains("rawheader") && normalized_data_file_aliases(&v.data_file).iter().any(|a| normalized_data_file_aliases(file).contains(a)) )
     });
+    let raw_header_acq_complete = rows.iter().all(|row| {
+        let file = row.get(data_idx).map(String::as_str).unwrap_or("");
+        row_values.iter().any(|v| v.field.eq_ignore_ascii_case("proteomics_data_acquisition_method") && v.source.to_ascii_lowercase().contains("rawheader") && normalized_data_file_aliases(&v.data_file).iter().any(|a| normalized_data_file_aliases(file).contains(a)) )
+    });
     let mut sources = BTreeSet::new();
     // Columns whose cells are one value on every row. A depositor table that
     // gives two or more organism parts or sexes is more specific than such a
@@ -4357,6 +4361,7 @@ fn apply_depositor_row_values(
                 }
                 let current = row[j].trim().to_string();
                 if item.field.eq_ignore_ascii_case("instrument") && item.source.to_ascii_lowercase().contains("rawheader") && !raw_header_complete && !is_missing_cell_value(&current) { continue; }
+                if item.field.eq_ignore_ascii_case("proteomics_data_acquisition_method") && item.source.to_ascii_lowercase().contains("rawheader") && !raw_header_acq_complete && !is_missing_cell_value(&current) { continue; }
                 let project_level = evidence
                     .metadata_scaffold
                     .values
@@ -11088,8 +11093,8 @@ fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: 
                 if get(di).is_empty() { project_enzymes.insert(v.to_string()); }
                 v
             } else if field == "proteomics_data_acquisition_method" {
-                if raw.contains("8") || raw.to_ascii_lowercase().contains("dd-ms2") || raw.to_ascii_lowercase().contains("top n") { "NT=data-dependent acquisition;AC=PRIDE:0000627" }
-                else if raw.contains("9") || raw.to_ascii_lowercase().contains("data independent") || raw.to_ascii_lowercase().contains("dia") { "NT=data-independent acquisition;AC=PRIDE:0000450" }
+                if matches!(raw.trim(), "8" | "MsMsType=8" | "msms_type=8") || raw.to_ascii_lowercase().contains("dd-ms2") || raw.to_ascii_lowercase().contains("top n") { "NT=data-dependent acquisition;AC=PRIDE:0000627" }
+                else if matches!(raw.trim(), "9" | "MsMsType=9" | "msms_type=9") || raw.to_ascii_lowercase().contains("data independent") || raw.to_ascii_lowercase().contains("dia") { "NT=data-independent acquisition;AC=PRIDE:0000450" }
                 else { raw }
             } else { raw };
             evidence.metadata_scaffold.row_values.push(DepositorRowValue { data_file: get(di).into(), field: field.into(), value: value.into(), source: path.display().to_string() });
@@ -12917,7 +12922,7 @@ fn study_acquisition_text(evidence: &[EvidenceItem]) -> String {
 fn apply_counted_library_fraction_acquisition(headers: &[String], rows: &mut [Vec<String>], evidence: &DatasetEvidence) -> Vec<ValidationIssue> {
     let (Some(acq), Some(file)) = (header_first_index(headers, "comment[proteomics data acquisition method]"), header_first_index(headers, "comment[data file]")) else { return Vec::new(); };
     let text = evidence.evidence.iter().map(|e| e.text.to_ascii_lowercase()).collect::<Vec<_>>().join(" ");
-    if !(text.contains("fractions, dda") || text.contains("fraction, dda")) { return Vec::new(); }
+    if !(text.contains("fractions") && text.contains("dda")) { return Vec::new(); }
     let fraction_rows = rows.iter_mut().filter(|r| is_missing_cell_value(&r[acq]) && { let n=r[file].to_ascii_lowercase(); n.contains("frac") || n.contains("deeprf") || n.contains("deepph") || n.contains("hph") }).collect::<Vec<_>>();
     let Some(count) = Regex::new(r"(\d+)\s+fractions").ok().and_then(|r| r.captures(&text)).and_then(|c| c[1].parse::<usize>().ok()) else { return Vec::new(); };
     if count != fraction_rows.len() { return Vec::new(); }
