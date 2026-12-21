@@ -12878,14 +12878,41 @@ fn apply_late_organism_canonical(
         return Vec::new();
     };
     let declared = indexed_project_organisms(evidence);
+    let declared_map = declared
+        .iter()
+        .map(|(_, name, _)| (organism_match_key(name), name.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let file_idx = header_first_index(headers, "comment[data file]");
     let mut changed = 0usize;
     let mut sources = BTreeSet::new();
     let mut conflicts = 0usize;
     for row in rows {
+        let file = file_idx
+            .and_then(|idx| row.get(idx))
+            .map(String::as_str)
+            .unwrap_or("")
+            .to_string();
         let Some(value) = row.get_mut(column) else {
             continue;
         };
         if is_missing_cell_value(value) {
+            if let Some(assigned) = row_values_organism(
+                "",
+                &file,
+                &evidence.metadata_scaffold.row_values,
+                &declared_map,
+            ) {
+                *value = assigned;
+                changed += 1;
+                sources.extend(
+                    evidence
+                        .metadata_scaffold
+                        .row_values
+                        .iter()
+                        .filter(|v| v.field.eq_ignore_ascii_case("organism") && v.data_file == file)
+                        .map(|v| v.source.clone()),
+                );
+            }
             continue;
         }
         let matches = declared
@@ -14049,6 +14076,7 @@ fn row_values_organism(
     for item in values.iter().filter(|v| {
         v.field.eq_ignore_ascii_case("organism")
             && (row_metadata_file_exact_match(&v.data_file, file)
+                || timestamped_raw_alias_match(&v.data_file, file)
                 || v.data_file.eq_ignore_ascii_case(source))
     }) {
         if let Some(name) = declared_taxon_match(&item.value, declared) {
@@ -14056,6 +14084,22 @@ fn row_values_organism(
         }
     }
     (found.len() == 1).then(|| found.into_iter().next().unwrap())
+}
+
+/// Deposited search results sometimes append a 12-digit acquisition timestamp
+/// to a RAW basename. Treat that as the same file only for organism claims,
+/// preserving the claim's explicit species scope without broadcasting it to
+/// unrelated runs.
+fn timestamped_raw_alias_match(claim_file: &str, row_file: &str) -> bool {
+    let claim = data_file_basename(claim_file).to_ascii_lowercase();
+    let row = data_file_basename(row_file).to_ascii_lowercase();
+    fn base_with_timestamp(base: &str, candidate: &str) -> bool {
+        candidate
+            .strip_prefix(base)
+            .and_then(|rest| rest.strip_prefix('_'))
+            .is_some_and(|s| s.len() == 12 && s.chars().all(|c| c.is_ascii_digit()))
+    }
+    base_with_timestamp(&claim, &row) || base_with_timestamp(&row, &claim)
 }
 fn name_tokens_for_matching(value: &str) -> BTreeSet<String> {
     value
@@ -14475,6 +14519,13 @@ fn declared_taxon_match(taxon: &str, declared: &BTreeMap<String, String>) -> Opt
     let key = taxon.trim().to_ascii_lowercase();
     if declared.contains_key(&key) {
         return Some(taxon.trim().to_string());
+    }
+    let normalized = organism_match_key(taxon);
+    if let Some((_, name)) = declared
+        .iter()
+        .find(|(k, _)| organism_match_key(k) == normalized)
+    {
+        return Some(name.clone());
     }
     let prefix = format!("{key} ");
     let hits = declared

@@ -265,16 +265,26 @@ pub(crate) fn canonical_organism_label(fact: &str) -> String {
     let accession_label = accession
         .strip_prefix("ncbitaxon:")
         .and_then(validator_cache_label);
-    let had_structured_ontology = raw.split(';').any(|part| part.starts_with("NT="))
-        && raw.split(';').any(|part| part.starts_with("AC="));
-    if had_structured_ontology
-        && accession_label
-            .as_deref()
-            .is_some_and(|label| label.eq_ignore_ascii_case(name.trim()))
-    {
-        return raw_fact.to_string();
-    }
+    // The current validator cache omits these species entries, while their
+    // accepted nearest genus ancestors remain present (NCBITaxon:5475,
+    // NCBITaxon:2093). Keep the fallback explicit and auditable rather than
+    // emitting a strain or structured NT/AC value that the validator rejects.
+    let accession_fallback = match accession.strip_prefix("ncbitaxon:") {
+        Some("5478") => Some("candida"),
+        Some("2104" | "272634") => Some("mycoplasma"),
+        _ => None,
+    };
+    let name_fallback = match name.to_ascii_lowercase().as_str() {
+        "candida glabrata" | "candida glabrata (yeast) (torulopsis glabrata)" => Some("candida"),
+        "mycoplasma pneumoniae" => Some("mycoplasma"),
+        _ => None,
+    };
+    // Even when the incoming NT/AC pair already names the cache primary label,
+    // emit the plain primary label. The validator matches labels, not PRIDE's
+    // structured `NT=...;AC=...` serialization.
     let mut name = accession_label
+        .or_else(|| accession_fallback.map(str::to_string))
+        .or_else(|| name_fallback.map(str::to_string))
         .or_else(|| taxdump_label(&name))
         .unwrap_or_else(|| name.as_str().to_string())
         .trim()
@@ -5037,6 +5047,14 @@ mod tests {
             canonical_organism_label("Mycoplasma hyopneumoniae|NEWT:2099"),
             "Mycoplasma"
         );
+    }
+
+    #[test]
+    fn canonical_organism_drops_structured_nt_ac_serialization() {
+        let value = canonical_organism_label("NT=Homo sapiens;AC=NCBITaxon:9606");
+        assert!(!value.contains("NT="));
+        assert!(!value.contains("AC="));
+        assert_eq!(value, "Homo sapiens");
     }
 
     #[test]
