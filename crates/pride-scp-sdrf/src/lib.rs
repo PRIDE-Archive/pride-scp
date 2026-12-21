@@ -4323,7 +4323,8 @@ fn apply_depositor_row_values(
             .filter(|item| {
                 row_metadata_file_exact_match(&item.data_file, &data_file)
                     || (item.field.eq_ignore_ascii_case("instrument")
-                        && item.source.to_ascii_lowercase().contains("raw file header")
+                        && (item.source.to_ascii_lowercase().contains("raw file header")
+                            || item.source.to_ascii_lowercase().contains("rawheader"))
                         && row_metadata_file_matches(&item.data_file, &data_file))
             })
             .collect::<Vec<_>>();
@@ -4825,7 +4826,7 @@ fn canonical_depositor_value(
     }
     match field {
         "organism" => canonical_depositor_organism(v, evidence),
-        "proteomics_data_acquisition_method" => {
+        "proteomics_data_acquisition_method" | "acquisition_method" => {
             let head = v
                 .split(|c| c == '(' || c == ',')
                 .next()
@@ -8690,7 +8691,7 @@ fn proposal_field_mut<'a>(proposal: &'a mut SdrfProposal, field: &str) -> Option
         "individual" => Some(&mut proposal.individual),
         "sample_preparation_batch" => Some(&mut proposal.sample_preparation_batch),
         "cells_per_well" => Some(&mut proposal.cells_per_well),
-        "proteomics_data_acquisition_method" => {
+        "proteomics_data_acquisition_method" | "acquisition_method" => {
             Some(&mut proposal.proteomics_data_acquisition_method)
         }
         "label" => Some(&mut proposal.label),
@@ -9154,7 +9155,9 @@ fn field_existing_header(field: &str) -> Option<&'static str> {
         "time" => Some("characteristics[time]"),
         "sample_preparation_batch" => Some(SC_PREP_BATCH),
         "cells_per_well" => Some(SC_CELLS_PER_WELL),
-        "proteomics_data_acquisition_method" => Some("comment[proteomics data acquisition method]"),
+        "proteomics_data_acquisition_method" | "acquisition_method" => {
+            Some("comment[proteomics data acquisition method]")
+        }
         "label" => Some("comment[label]"),
         "instrument" => Some("comment[instrument]"),
         "cleavage_agent_details" => Some("comment[cleavage agent details]"),
@@ -14846,7 +14849,9 @@ pub(crate) fn metadata_scaffold_header(field: &str) -> Option<&'static str> {
         "strain_or_breed" => Some("characteristics[strain or breed]"),
         "growth_condition" => Some("characteristics[growth condition]"),
         "fractionation_method" => Some("comment[fractionation method]"),
-        "proteomics_data_acquisition_method" => Some("comment[proteomics data acquisition method]"),
+        "proteomics_data_acquisition_method" | "acquisition_method" => {
+            Some("comment[proteomics data acquisition method]")
+        }
         "label" => Some("comment[label]"),
         "instrument" => Some("comment[instrument]"),
         "cleavage_agent_details" => Some("comment[cleavage agent details]"),
