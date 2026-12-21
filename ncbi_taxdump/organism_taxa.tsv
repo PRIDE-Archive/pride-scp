@@ -14,3 +14,5 @@ stutzerimonas stutzeri atcc 14405	Stutzerimonas stutzeri	316	project:organisms[]
 zymomonas mobilis subsp. mobilis zm4	Zymomonas mobilis subsp. mobilis	120045	project:organisms[].accession+name parent of taxid 264203
 zymomonas mobilis subsp. mobilis zm4 = atcc 31821	Zymomonas mobilis subsp. mobilis	120045	project:organisms[].accession+name parent of taxid 264203
 pseudomonas stutzeri atcc 14405 = ccug 16156	Stutzerimonas stutzeri	316	project:organisms[].accession+name parent of taxid 32042
+zymomonas mobilis subsp. mobilis zm4 = atcc 31821	Zymomonas mobilis subsp. mobilis	264203	project:organisms[].accession+name child taxid mapped to parent 120045
+pseudomonas stutzeri atcc 14405 = ccug 16156	Stutzerimonas stutzeri	32042	project:organisms[].accession+name child taxid mapped to parent 316
