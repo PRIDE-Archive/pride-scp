@@ -10900,6 +10900,10 @@ fn apply_late_label_normalization(
                         .find_iter(&all_text)
                         .count()
                         > 2;
+                    let identical_sixplex_workflows = all_text.contains("tmt6plex")
+                        && all_text.contains("iodo-tmt-sixplex")
+                        && !explicit_label_free
+                        && !dimethyl_design;
                     let has_mixed_workflows = explicit_label_free || scheme_count > 1;
                     let has_unlabeled_files = rows.iter().any(|r| {
                         file_idx
@@ -10910,7 +10914,9 @@ fn apply_late_label_normalization(
                     let eligible = file.contains("tmt")
                         || file.contains("itraq")
                         || file.contains("silac")
-                        || (!has_unlabeled_files && has_tmt && !multiple_channel_sets)
+                        || (!has_unlabeled_files
+                            && has_tmt
+                            && (identical_sixplex_workflows || !multiple_channel_sets))
                         || (!has_mixed_workflows && !has_unlabeled_files);
                     if !eligible {
                         expanded_rows.push(row.clone());
