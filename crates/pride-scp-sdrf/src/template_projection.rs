@@ -1940,7 +1940,7 @@ fn instrument_vendor(name: &str) -> Option<&'static str> {
 /// Match a distinctive instrument model token in a deposited filename when
 /// converted vendor files do not retain a RAW header. Only one declared model
 /// may match, and generic tokens are ignored.
-fn filename_instrument(instruments: &[String], data_file: &str) -> Option<String> {
+pub(crate) fn filename_instrument(instruments: &[String], data_file: &str) -> Option<String> {
     let file = data_file
         .rsplit(['/', '\\'])
         .next()

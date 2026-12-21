@@ -11778,7 +11778,8 @@ fn apply_late_project_vendor_instruments(
                 continue;
             }
         }
-        let Some(value) = crate::template_projection::vendor_instrument(&declared, &file) else {
+        let Some(value) = crate::template_projection::vendor_instrument(&declared, &file)
+            .or_else(|| crate::template_projection::filename_instrument(&declared, &file)) else {
             continue;
         };
         row[instrument_idx] = value;
