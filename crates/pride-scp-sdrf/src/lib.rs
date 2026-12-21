@@ -11214,6 +11214,12 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
     ));
+    if let Some(index) = header_first_index(headers, "comment[proteomics data acquisition method]") {
+        for row in rows.iter_mut() {
+            let normalized = serialized_acquisition_value(&row[index]);
+            if normalized != row[index] { row[index] = normalized; }
+        }
+    }
     issues
 }
 
