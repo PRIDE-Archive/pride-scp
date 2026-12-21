@@ -11932,6 +11932,26 @@ fn apply_late_cleavage(
             }];
         }
     }
+    if let Some((explicit_value, refs)) = infer_explicit_validator_cleavage(&evidence.evidence) {
+        let mut applied = 0usize;
+        for row in rows.iter_mut() {
+            for &column in &cleavage_columns {
+                if is_missing_cell_value(&row[column]) {
+                    row[column] = explicit_value.clone();
+                    applied += 1;
+                }
+            }
+        }
+        if applied > 0 {
+            return vec![ValidationIssue {
+                level: "warning".into(),
+                code: "late_cleavage_explicit_text_applied".into(),
+                row: 0,
+                column: headers[index].clone(),
+                message: format!("applied explicit text enzyme '{explicit_value}' to {applied} cell(s); provenance={}", refs.join(",")),
+            }];
+        }
+    }
     if evidence_has_unknown_mixed_protease(&evidence.evidence) {
         for &column in cleavage_columns.iter().skip(1).rev() {
             headers.remove(column);
