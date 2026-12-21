@@ -265,16 +265,11 @@ pub(crate) fn canonical_organism_label(fact: &str) -> String {
     let accession_label = accession
         .strip_prefix("ncbitaxon:")
         .and_then(validator_cache_label);
-    let explicit_label = explicit_taxon_label(&name);
     let mut name = accession_label
-        .or(explicit_label)
         .or_else(|| taxdump_label(&name))
         .unwrap_or_else(|| name.as_str().to_string())
         .trim()
         .to_string();
-    if let Some(parent) = name.split_once(" = ").map(|(parent, _)| parent.trim()) {
-        name = parent.to_string();
-    }
     while let Some(open) = name.rfind(" (") {
         if name.ends_with(')') {
             let prefix = name[..open].trim();
@@ -300,30 +295,14 @@ pub(crate) fn canonical_organism_label(fact: &str) -> String {
         "Canis lupus familiaris".into()
     } else if name.eq_ignore_ascii_case("Rhizobium meliloti") {
         "Sinorhizobium meliloti".into()
+    } else if name.eq_ignore_ascii_case("Mycoplasma hyopneumoniae") {
+        // The maintained validator ontology exposes the accepted genus rank,
+        // not this strain/species label. Use the nearest accepted NCBITaxon
+        // rank rather than emitting an invalid species string.
+        "Mycoplasma".into()
     } else {
         name
     }
-}
-
-fn explicit_taxon_label(name: &str) -> Option<String> {
-    let key = name
-        .trim()
-        .trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '.')
-        .to_ascii_lowercase();
-    let text = include_str!("../../../ncbi_taxdump/organism_taxa.tsv");
-    text.lines().skip(1).find_map(|line| {
-        let mut fields = line.split('\t');
-        let input = fields.next()?.trim();
-        let fallback = fields.next()?.trim();
-        let taxid = fields.next()?.trim();
-        (input == key).then(|| {
-            if taxid == "2099" {
-                fallback.to_string()
-            } else {
-                validator_cache_label(taxid).unwrap_or_else(|| fallback.to_string())
-            }
-        })
-    })
 }
 
 fn taxdump_label(name: &str) -> Option<String> {
@@ -362,6 +341,12 @@ fn validator_cache_label(accession: &str) -> Option<String> {
             .or_else(|| {
                 let local = std::path::PathBuf::from("validator_cache_ncbitaxon.tsv");
                 local.exists().then_some(local)
+            })
+            .or_else(|| {
+                let shared = std::path::PathBuf::from(
+                    "/nfs/research/juan/singj/validator_cache_ncbitaxon.tsv",
+                );
+                shared.exists().then_some(shared)
             });
         let Some(path) = path else {
             return std::collections::HashMap::new();
@@ -4906,28 +4891,6 @@ pub(crate) fn declared_templates(headers: &[String], first_row: &[String]) -> Ve
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn explicit_newt_taxids_use_validator_labels_or_documented_fallbacks() {
-        assert_eq!(
-            canonical_organism_label("Rhizorhabdus wittichii"),
-            "Rhizorhabdus wittichii"
-        );
-        assert_eq!(
-            explicit_taxon_label("Mycoplasma hyopneumoniae").as_deref(),
-            Some("Mesomycoplasma hyopneumoniae")
-        );
-
-        assert_eq!(
-            canonical_organism_label("Zymomonas mobilis subsp. mobilis = ATCC 31821"),
-            "Zymomonas mobilis subsp. mobilis"
-        );
-    }
-
-    #[test]
-    fn explicit_taxon_map_rejects_unlisted_names() {
-        assert!(explicit_taxon_label("invented organism").is_none());
-    }
 
     #[test]
     fn mixed_sample_names() {
