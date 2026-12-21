@@ -10624,6 +10624,97 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
     h
 }
 
+fn apply_late_label_normalization(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(label_idx) = header_first_index(headers, "comment[label]") else {
+        return Vec::new();
+    };
+    let source_idx = header_first_index(headers, "source name");
+    let file_idx = header_first_index(headers, "comment[data file]");
+    let haystack = evidence
+        .evidence
+        .iter()
+        .map(evidence_hay)
+        .collect::<Vec<_>>();
+    let explicit_label_free = haystack.iter().any(|text| {
+        [
+            "label-free",
+            "label free",
+            "label‐free",
+            "label–free",
+            "lfq",
+            "spectral counting",
+            "spectral count",
+            "intensity-based quantification",
+            "intensity based quantification",
+            "intensity quantification",
+        ]
+        .iter()
+        .any(|term| text.contains(term))
+    });
+    let reagent_present = evidence_names_label_reagent(&evidence.evidence);
+    let dimethyl_design = haystack.iter().any(|text| {
+        text.contains("dimethyl")
+            && ((text.contains("light") && text.contains("medium"))
+                || (text.contains("light") && text.contains("heavy")))
+    });
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        let current = row.get(label_idx).cloned().unwrap_or_default();
+        let lower = current.trim().to_ascii_lowercase();
+        if lower == "label-free quantification (lfq)" || lower == "label free quantification (lfq)"
+        {
+            row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
+            applied += 1;
+            continue;
+        }
+        if lower == "dimethyl labeling (light and medium/heavy)"
+            || lower == "dimethyl labelling (light and medium/heavy)"
+        {
+            let identity = [source_idx, file_idx]
+                .into_iter()
+                .flatten()
+                .filter_map(|j| row.get(j))
+                .map(|value| value.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let channel = if identity.contains("heavy") {
+                Some(8)
+            } else if identity.contains("medium") {
+                Some(4)
+            } else if identity.contains("light") {
+                Some(0)
+            } else {
+                None
+            };
+            if dimethyl_design {
+                if let Some(channel) = channel {
+                    row[label_idx] = dimethyl_label_term(channel).into();
+                    applied += 1;
+                }
+            }
+            continue;
+        }
+        if is_missing_cell_value(&current) && explicit_label_free && !reagent_present {
+            row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
+            applied += 1;
+        }
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "late_label_normalization_applied".into(),
+        row: 0,
+        column: headers[label_idx].clone(),
+        message: format!("normalized label values on {applied} row(s)"),
+    }]
+}
+
 /// Rerun the deterministic late row passes on a finished SDRF with the
 /// evidence bundle of the run that produced it, and write the result.
 /// Returns one line per pass that changed rows.
@@ -10634,7 +10725,10 @@ pub fn rerun_sdrf_late_passes(sdrf: &Path, evidence: &Path, output: &Path) -> Re
             .with_context(|| format!("read evidence {}", evidence.display()))?,
     )
     .with_context(|| format!("parse evidence {}", evidence.display()))?;
-    let issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
+    let mut issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
+    issues.extend(apply_late_label_normalization(
+        &headers, &mut rows, &evidence,
+    ));
     write_sdrf(output, &headers, &rows)?;
     Ok(issues
         .into_iter()
