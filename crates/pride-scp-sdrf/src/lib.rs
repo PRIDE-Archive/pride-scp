@@ -11642,7 +11642,7 @@ fn apply_late_cleavage(
         .iter()
         .filter(|claim| claim.field.eq_ignore_ascii_case("cleavage_agent_details"))
     {
-        let values = serialized_cleavage_agent_values(&claim.value)
+        let values = serialized_cleavage_agent_values_with_evidence(&claim.value, evidence)
             .into_iter()
             .filter(|value| !is_missing_cell_value(value))
             .collect::<Vec<_>>();
@@ -11671,6 +11671,28 @@ fn apply_late_cleavage(
         .enumerate()
         .filter_map(|(i, h)| (h == "comment[cleavage agent details]").then_some(i))
         .collect::<Vec<_>>();
+    if evidence_has_unspecific_cleavage(&evidence.evidence) {
+        let mut changed = 0usize;
+        for row in rows.iter_mut() {
+            for &column in &cleavage_columns {
+                if is_non_specific_cleavage_value(&row[column]) {
+                    row[column] = "unspecific cleavage".into();
+                    changed += 1;
+                }
+            }
+        }
+        if changed > 0 {
+            return vec![ValidationIssue {
+                level: "warning".into(),
+                code: "late_cleavage_unspecific_canonicalized".into(),
+                row: 0,
+                column: headers[index].clone(),
+                message: format!(
+                    "canonicalized {changed} evidence-backed non-specific cleavage cell(s) as 'unspecific cleavage'"
+                ),
+            }];
+        }
+    }
     if evidence_has_unknown_mixed_protease(&evidence.evidence) {
         for &column in cleavage_columns.iter().skip(1).rev() {
             headers.remove(column);
@@ -11720,7 +11742,7 @@ fn apply_late_cleavage(
         }];
     }
     if let Some((method_value, _)) = infer_source_cleavage(&evidence.evidence) {
-        let method_values = primary_cleavage_first(serialized_cleavage_agent_values(&method_value));
+            let method_values = primary_cleavage_first(serialized_cleavage_agent_values_with_evidence(&method_value, evidence));
         if !method_values.is_empty() {
             while headers
                 .iter()
@@ -11767,7 +11789,10 @@ fn apply_late_cleavage(
         }
         let ordered_values = primary_cleavage_first(values.iter().cloned().collect());
         for (column, value) in cleavage_columns.iter().zip(ordered_values.iter()) {
-            if is_missing_cell_value(&row[*column]) {
+            if is_missing_cell_value(&row[*column])
+                || (value == "unspecific cleavage"
+                    && is_non_specific_cleavage_value(&row[*column]))
+            {
                 row[*column] = value.clone();
                 applied += 1;
             }
@@ -11809,7 +11834,7 @@ fn apply_late_cleavage(
     let Some(value) = value else {
         return Vec::new();
     };
-    let values = primary_cleavage_first(serialized_cleavage_agent_values(&value));
+    let values = primary_cleavage_first(serialized_cleavage_agent_values_with_evidence(&value, evidence));
     if values.is_empty() {
         return Vec::new();
     }
@@ -11832,7 +11857,10 @@ fn apply_late_cleavage(
     let mut applied = 0usize;
     for row in rows.iter_mut() {
         for (column, value) in columns.iter().zip(values.iter()) {
-            if is_missing_cell_value(&row[*column]) {
+            if is_missing_cell_value(&row[*column])
+                || (value == "unspecific cleavage"
+                    && is_non_specific_cleavage_value(&row[*column]))
+            {
                 row[*column] = value.clone();
                 applied += 1;
             }
@@ -11843,10 +11871,10 @@ fn apply_late_cleavage(
         code: "late_cleavage_applied".into(),
         row: 0,
         column: headers[index].clone(),
-        message: format!(
-            "applied cleavage '{}' to {applied} unresolved cell(s)",
-            values.join(" | ")
-        ),
+                message: format!(
+                    "applied evidence-backed cleavage '{}' to {applied} unresolved cell(s); non-specific digestion is serialized as the validator label 'unspecific cleavage'",
+                    values.join(" | ")
+                ),
     }]
 }
 
@@ -15637,6 +15665,39 @@ fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
         values.push(v.to_string());
     }
     values
+}
+
+fn serialized_cleavage_agent_values_with_evidence(
+    value: &str,
+    evidence: &DatasetEvidence,
+) -> Vec<String> {
+    let lower = value.trim().to_ascii_lowercase();
+    let unspecific_claim = lower.contains("non-specific")
+        || lower.contains("nonspecific")
+        || lower.contains("unspecific")
+        || lower.contains("no enzyme")
+        || lower.contains("no-enzyme");
+    if unspecific_claim && evidence_has_unspecific_cleavage(&evidence.evidence)
+    {
+        return vec!["unspecific cleavage".into()];
+    }
+    serialized_cleavage_agent_values(value)
+}
+
+fn evidence_has_unspecific_cleavage(evidence: &[EvidenceItem]) -> bool {
+    evidence.iter().any(|item| {
+        let text = item.text.to_ascii_lowercase();
+        text.contains("non-specific")
+            || text.contains("nonspecific")
+            || text.contains("unspecific")
+            || text.contains("no enzyme")
+            || text.contains("no-enzyme")
+    })
+}
+
+fn is_non_specific_cleavage_value(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    lower.contains("non-specific") || lower.contains("nonspecific") || lower == "non specific"
 }
 
 fn serialized_field_value(header: &str, value: &str) -> String {
@@ -26045,6 +26106,28 @@ mod v18_generalization_tests {
         assert!(issues
             .iter()
             .any(|issue| issue.code == "late_cleavage_scoped_applied"));
+    }
+
+    #[test]
+    fn late_cleavage_non_specific_claim_uses_validator_label() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.values.insert(
+            "cleavage_agent_details".into(),
+            "Non-specific".into(),
+        );
+        let mut evidence = evidence_with(scaffold);
+        evidence.evidence.push(EvidenceItem {
+            id: "E1".into(),
+            source_kind: "mzidentml".into(),
+            source_label: "search parameters".into(),
+            text: "<EnzymeName><userParam name=\"Enzyme\" value=\"Non-specific\"/>".into(),
+        });
+        let mut headers = vec!["comment[data file]".into(), "comment[cleavage agent details]".into()];
+        let mut rows = vec![vec!["a.raw".into(), "not available".into()]];
+
+        apply_late_cleavage(&mut headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][1], "unspecific cleavage");
     }
 
     #[test]
