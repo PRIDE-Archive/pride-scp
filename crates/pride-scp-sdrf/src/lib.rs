@@ -10975,21 +10975,47 @@ fn apply_evidence_backed_biological_replicate(
                 .is_some_and(|value| is_missing_cell_value(value))
         });
         if all_unresolved {
+            let file_idx = header_first_index(headers, "comment[data file]");
+            let mut eligible = Vec::new();
+            let mut ineligible = Vec::new();
+            if let Some(file_idx) = file_idx {
+                for row in rows.iter().cloned() {
+                    let file = row
+                        .get(file_idx)
+                        .map(|v| v.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if file.contains("tmt") || file.contains("itraq") || file.contains("silac") {
+                        eligible.push(row);
+                    } else {
+                        ineligible.push(row);
+                    }
+                }
+            }
+            let target = if eligible.is_empty() {
+                rows.clone()
+            } else {
+                eligible.clone()
+            };
             if let Some((expanded, mut expansion_issues)) =
                 template_multiplex::expand_multiplex_rows(
                     headers,
-                    rows,
+                    &target,
                     &evidence.template_context.facts,
                     &evidence.manuscript_sources,
                 )
             {
-                if expanded.len() > rows.len()
+                if expanded.len() > target.len()
                     && expanded.iter().all(|row| {
                         row.get(label_idx)
                             .is_some_and(|value| !is_missing_cell_value(value))
                     })
                 {
-                    *rows = expanded;
+                    if eligible.is_empty() {
+                        *rows = expanded;
+                    } else {
+                        ineligible.extend(expanded);
+                        *rows = ineligible;
+                    }
                     issues.append(&mut expansion_issues);
                 }
             }
