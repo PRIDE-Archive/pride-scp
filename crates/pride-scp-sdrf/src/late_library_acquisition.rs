@@ -233,6 +233,11 @@ mod tests {
         }));
     }
 
+    #[test]
+    fn mean_squared_error_mse_is_not_dia_evidence() {
+        assert!(!crate::acquisition_mentions("mean squared error (MSE)").1);
+    }
+
     fn item(id: &str, text: &str) -> EvidenceItem {
         EvidenceItem {
             id: id.into(),
