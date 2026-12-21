@@ -1,0 +1,103 @@
+accession	type	diagnostic
+PXD000224	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD000224	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD000253	ontology normalization	ERROR: Term: Mycobacterium smegmatis in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD000403	ontology normalization	ERROR: Term: Sphingomonas wittichii in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD000661	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD000661	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD001398	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD001398	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD001411	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD001411	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD001511	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD001511	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD001624	ontology normalization	ERROR: Term: Pseudovibrio sp. (strain fo-beg1)� in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD001787	ontology normalization	ERROR: Term: Daphnia (common water fleas) in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD002544	ontology normalization	ERROR: Term: Populus canescens in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD003074	ontology normalization	ERROR: Term: Sulfolobus islandicus lal14/1 in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD003844	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD003844	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD004866	ontology normalization	ERROR: Term: Desulfobacterium autotrophicum hrm2 in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD005104	ontology normalization	ERROR: Term: Herpes simplex virus in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD005804	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD005804	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD007537	ontology normalization	ERROR: Term: Mycoplasma pneumoniae in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD008796	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD008796	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD008917	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD008917	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD009164	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD009164	ontology normalization	ERROR: Term: Mycobacterium smegmatis in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD009164	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD011510	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD011510	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD011886	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD011886	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD012246	ontology normalization	ERROR: Term: Sulfolobus islandicus rey15a in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD013979	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD013979	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD014125	ontology normalization	ERROR: Term: Candida glabrata in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD018276	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD018276	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD019467	ontology normalization	ERROR: Term: Rhizobium leguminosarum bv. viciae 3841 in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD020395	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD020395	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD020848	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD020848	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD020968	ontology normalization	ERROR: Term: Streptococcus pneumoniae serotype 2 in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD021196	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD021196	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD021985	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD021985	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD022356	ontology normalization	ERROR: Term: Mycoplasma pneumoniae in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD024569	ontology normalization	ERROR: Term: Saccharum spp. complex hybrid in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD025019	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD025019	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD025247	ontology normalization	ERROR: Term: Crassostrea hongkongensis in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD026313	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD026313	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD027104	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD027104	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD028526	ontology normalization	ERROR: Term: Zymomonas mobilis subsp. mobilis zm4 = atcc 31821 in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD033356	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD033356	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD033621	ontology normalization	ERROR: Term: vocal fold; small intestinal submucosa in column 'characteristics[organism part]', is not a valid ontology term
+PXD035681	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD035681	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD036040	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD036040	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD036678	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD036678	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD037914	ontology normalization	ERROR: Term: Pseudomonas stutzeri atcc 14405 = ccug 16156 in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD039430	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD039430	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD043546	ontology normalization	ERROR: Term: Neosartorya fumigata in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD045012	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD045012	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD045737	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD045737	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD045930	ontology normalization	ERROR: Term: Mycobacterium abscessus in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD050015	ontology normalization	ERROR: Term: Anser cygnoides domesticus in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD052347	ontology normalization	ERROR: Term: Peptoclostridium difficile in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD055534	ontology normalization	ERROR: Term: Streptococcus pneumoniae serotype 2 in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD057454	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD057454	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD058162	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD058162	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD058990	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD058990	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD060479	ontology normalization	ERROR: Term: Ustilago maydis in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD061508	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD061508	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD064337	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD064337	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD068785	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD068785	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD069877	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD069877	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD074672	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD074672	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD074784	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD074784	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
+PXD075214	missing	ERROR: Term: not available in column 'characteristics[organism]', is not found in the given ontology list ncbitaxon
+PXD075214	missing	ERROR: Column 'characteristics[organism]' contains 'not available' values but requires actual values
