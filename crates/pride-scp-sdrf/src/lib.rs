@@ -10873,10 +10873,7 @@ fn apply_sdrf_structural_defaults(
                 })
                 .collect::<Vec<_>>()
                 .join("\u{1f}");
-            if let Some(sources) = group_sources
-                .get(&key)
-                .filter(|_| !colliding || explicit_bio || explicit_tech)
-            {
+            if let Some(sources) = group_sources.get(&key).filter(|_| !colliding) {
                 if let Some(n) = sources.iter().position(|s| s == &source) {
                     row[i] = (n + 1).to_string();
                     changed += 1;
@@ -10919,6 +10916,10 @@ fn sample_stem(file: &str) -> String {
         .map(|(s, _)| s)
         .unwrap_or(file)
         .to_ascii_lowercase();
+    let stem = Regex::new(r"(?i)(?:[_-](?:r|rep|tr|br)\d+)(?:[_-]\d{8}[_-]\d+)?$")
+        .expect("sample replicate suffix regex")
+        .replace(&stem, "")
+        .to_string();
     Regex::new(r"(?i)(?:[_-](?:r|rep|tr|br)?\d+|[_-](?:[a-z]))$")
         .expect("sample replicate suffix regex")
         .replace(&stem, "")
