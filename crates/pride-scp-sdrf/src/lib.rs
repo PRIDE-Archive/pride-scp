@@ -11261,6 +11261,7 @@ fn apply_evidence_backed_biological_replicate(
 /// not describe fractionation. Biological replicate numbers follow the spec's
 /// distinct-source rule and are assigned only when source identities are
 /// concrete and distinct. Explicit fraction tokens remain authoritative.
+/// Missing fractionation wording is not positive evidence for fraction `1`.
 fn apply_sdrf_structural_defaults(
     headers: &[String],
     rows: &mut [Vec<String>],
@@ -11280,6 +11281,14 @@ fn apply_sdrf_structural_defaults(
         .collect::<Vec<_>>()
         .join("\n");
     let explicit_technical_count = explicit_technical_replicate_count(&text);
+    let positive_unfractionated = text.contains("unfractionated")
+        || text.contains("non-fractionated")
+        || text.contains("nonfractionated")
+        || text.contains("single-shot")
+        || text.contains("single shot")
+        || text.contains("direct injection")
+        || text.contains("direct-injection")
+        || text.contains("one-shot");
     let fractionated = text.contains("fractionation")
         || text.contains("fractionated")
         || text.contains("scx")
@@ -11290,7 +11299,6 @@ fn apply_sdrf_structural_defaults(
             .any(|r| r.get(file_idx).is_some_and(|v| fraction_token(v).is_some()));
 
     let mut files_by_source = BTreeMap::<String, BTreeSet<String>>::new();
-    let mut concrete_source_seen = false;
     for row in rows.iter() {
         let source = source_idx
             .and_then(|i| row.get(i))
@@ -11301,7 +11309,6 @@ fn apply_sdrf_structural_defaults(
             .map(|v| data_file_basename(v).to_ascii_lowercase())
             .unwrap_or_default();
         let sample = if usable_sample_source(&source, &file) {
-            concrete_source_seen = true;
             source
         } else {
             sample_stem(&file)
@@ -11372,7 +11379,8 @@ fn apply_sdrf_structural_defaults(
             .get(file_idx)
             .map(|v| data_file_basename(v))
             .unwrap_or_default();
-        let source = if usable_sample_source(&raw_source, &file) {
+        let row_has_concrete_source = usable_sample_source(&raw_source, &file);
+        let source = if row_has_concrete_source {
             raw_source
         } else {
             sample_stem(&file)
@@ -11402,7 +11410,7 @@ fn apply_sdrf_structural_defaults(
             }
         }
         if one_file_per_source
-            && concrete_source_seen
+            && row_has_concrete_source
             && explicit_technical_count.is_none()
             && !fractionated
             && !colliding
@@ -11414,7 +11422,8 @@ fn apply_sdrf_structural_defaults(
                 changed += 1;
             }
             if let Some(i) = frac_idx.filter(|&i| {
-                is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default())
+                positive_unfractionated
+                    && is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default())
             }) {
                 row[i] = "1".into();
                 changed += 1;
