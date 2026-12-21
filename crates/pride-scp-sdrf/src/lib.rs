@@ -11965,6 +11965,16 @@ fn apply_late_acquisition_method(
         issues.extend(split);
         return issues;
     }
+    // Mixed-mode study text never justifies a project-wide fallback. Any
+    // remaining rows require file-scoped headers or explicit filename tokens.
+    let (has_dda, has_dia) = evidence.evidence.iter().fold((false, false), |(a, b), item| {
+        let text = item.text.to_ascii_lowercase();
+        let (dda, dia, _, _) = acquisition_mentions(&text);
+        (a || dda, b || dia)
+    });
+    if has_dda && has_dia {
+        return issues;
+    }
     let Some((value, refs)) = infer_explicit_text_acquisition(&evidence.evidence)
         .or_else(|| infer_acquisition_method_repair(&evidence.evidence))
     else {
