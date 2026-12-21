@@ -10801,6 +10801,7 @@ fn apply_late_label_normalization(
         .any(|term| text.contains(term))
     });
     let reagent_present = evidence_names_label_reagent(&evidence.evidence);
+    let declared_label_free_methods = declared_exclusive_label_free_methods(&evidence.evidence);
     let dimethyl_design = haystack.iter().any(|text| {
         Regex::new(r"(?i)\b(?:reductive\s+)?dimethyl(?:ation|ated|\s+label(?:ing|led)?)\b|\bdimeth(?:lys|nter)(?:0|4|8)\b|\b(?:ch2o|cd2o|13cd2o)\b")
             .expect("static late dimethyl context regex")
@@ -10846,6 +10847,14 @@ fn apply_late_label_normalization(
     for row in rows.iter_mut() {
         let current = row.get(label_idx).cloned().unwrap_or_default();
         let lower = current.trim().to_ascii_lowercase();
+        if declared_label_free_methods.is_some()
+            && (is_missing_cell_value(&current)
+                || lower == "nt=isotope labeling;ac=pride:0000310")
+        {
+            row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
+            applied += 1;
+            continue;
+        }
         if lower == "nt=isotope labeling;ac=pride:0000310" {
             row[label_idx] = "not available".into();
             applied += 1;
@@ -10892,7 +10901,9 @@ fn apply_late_label_normalization(
             }
             continue;
         }
-        if is_missing_cell_value(&current) && explicit_label_free && !reagent_present {
+        if is_missing_cell_value(&current)
+            && declared_label_free_methods.is_some()
+        {
             row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
             applied += 1;
         }
@@ -11098,9 +11109,49 @@ fn apply_late_label_normalization(
         column: headers[label_idx].clone(),
         message: format!(
             "normalized label values on {applied} row(s); provenance evidence={}",
-            evidence_refs_containing(&evidence.evidence, &["tmt", "itraq", "18o", "silac", "label-free", "label free"]).join(",")
+            declared_label_free_methods
+                .as_ref()
+                .map(|methods| format!("quantificationMethods={methods:?}"))
+                .unwrap_or_else(|| evidence_refs_containing(&evidence.evidence, &["tmt", "itraq", "18o", "silac", "label-free", "label free"]).join(","))
         ),
     }]
+}
+
+fn declared_exclusive_label_free_methods(evidence: &[EvidenceItem]) -> Option<Vec<String>> {
+    let methods = evidence
+        .iter()
+        .filter(|item| item.source_kind == "pride_project")
+        .filter_map(|item| {
+            let path = item.source_label.split_once(':').map_or(item.source_label.as_str(), |(_, p)| p);
+            (path.to_ascii_lowercase().starts_with("quantificationmethods[")
+                && path.to_ascii_lowercase().ends_with(".name"))
+                .then(|| item.text.trim().to_string())
+        })
+        .filter(|method| !method.is_empty())
+        .collect::<Vec<_>>();
+    if methods.is_empty() {
+        return None;
+    }
+    let allowed = [
+        "label free",
+        "peptide counting",
+        "spectrum counting",
+        "ms1 intensity based label-free quantification method",
+        "spectrum count-molecular weight",
+    ];
+    let forbidden = [
+        "silac", "tmt", "itraq", "icpl", "dimethyl", "aqua",
+        "isotope labeling", "stable isotope ratio", "ms1 based isotope labeling",
+    ];
+    let normalized = methods.iter().map(|method| method.to_ascii_lowercase()).collect::<Vec<_>>();
+    if normalized.iter().any(|method| forbidden.iter().any(|term| method.contains(term))) {
+        return None;
+    }
+    if normalized.iter().all(|method| allowed.iter().any(|term| method == term)) {
+        Some(methods)
+    } else {
+        None
+    }
 }
 
 /// Rerun the deterministic late row passes on a finished SDRF with the
@@ -19622,6 +19673,22 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("pride_scp_sdrf_test_{stamp}"))
+    }
+
+    #[test]
+    fn structured_quantification_methods_are_strict_label_free_proof() {
+        let item = |text: &str| EvidenceItem {
+            id: "q".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:quantificationMethods[0].name".into(),
+            text: text.into(),
+        };
+        assert_eq!(
+            declared_exclusive_label_free_methods(&[item("Peptide counting")]),
+            Some(vec!["Peptide counting".into()])
+        );
+        assert!(declared_exclusive_label_free_methods(&[item("Label free"), item("TMT")]).is_none());
+        assert!(declared_exclusive_label_free_methods(&[]).is_none());
     }
 
     #[test]
