@@ -10656,22 +10656,40 @@ fn apply_late_label_normalization(
         .iter()
         .map(evidence_hay)
         .collect::<Vec<_>>();
-    let explicit_label_free = haystack.iter().any(|text| {
-        [
-            "label-free",
-            "label free",
-            "label‐free",
-            "label–free",
-            "lfq",
-            "spectral counting",
-            "spectral count",
-            "intensity-based quantification",
-            "intensity based quantification",
-            "intensity quantification",
-        ]
-        .iter()
-        .any(|term| text.contains(term))
+    let config_label_free = evidence.evidence.iter().any(|item| {
+        if item.source_kind != "typed_search_parameter_claim"
+            && item.source_kind != "structured_annotation"
+        {
+            return false;
+        }
+        let text = item.text.to_ascii_lowercase();
+        let quant = text.contains("lfq")
+            || text.contains("maxlfq")
+            || text.contains("multiplicity") && text.contains("1");
+        let no_label_config = !text.contains("isobariclabels")
+            && !text.contains("labelmods")
+            && !text.contains("tmt")
+            && !text.contains("itraq")
+            && !text.contains("silac");
+        quant && no_label_config
     });
+    let explicit_label_free = config_label_free
+        || haystack.iter().any(|text| {
+            [
+                "label-free",
+                "label free",
+                "label‐free",
+                "label–free",
+                "lfq",
+                "spectral counting",
+                "spectral count",
+                "intensity-based quantification",
+                "intensity based quantification",
+                "intensity quantification",
+            ]
+            .iter()
+            .any(|term| text.contains(term))
+        });
     let reagent_present = evidence_names_label_reagent(&evidence.evidence);
     let dimethyl_design = haystack.iter().any(|text| {
         Regex::new(r"(?i)\b(?:reductive\s+)?dimethyl(?:ation|ated|\s+label(?:ing|led)?)\b|\bdimeth(?:lys|nter)(?:0|4|8)\b|\b(?:ch2o|cd2o|13cd2o)\b")
