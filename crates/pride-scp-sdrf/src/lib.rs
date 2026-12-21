@@ -20748,10 +20748,10 @@ mod tests {
     }
 
     #[test]
-    fn thermolysin_does_not_emit_an_unrelated_psi_ms_accession() {
+    fn thermolysin_uses_the_current_primary_psi_ms_term() {
         assert_eq!(
             serialized_cleavage_agent_value("Thermolysin"),
-            "NT=Thermolysin"
+            "NT=Thermolysin;AC=MS:1003979"
         );
     }
 
