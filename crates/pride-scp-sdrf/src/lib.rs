@@ -10902,7 +10902,8 @@ fn apply_late_label_normalization(
             continue;
         }
         if is_missing_cell_value(&current)
-            && declared_label_free_methods.is_some()
+            && (declared_label_free_methods.is_some()
+                || (explicit_label_free && !reagent_present))
         {
             row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
             applied += 1;
