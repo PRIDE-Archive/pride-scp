@@ -6151,9 +6151,18 @@ fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
 fn evidence_has_unknown_mixed_protease(evidence: &[EvidenceItem]) -> bool {
     evidence.iter().any(|item| {
         let lower = evidence_hay(item);
-        Regex::new(r"(?i)(?:digest|cleav|proteol)[^.!?]{0,160}(?:fpxiii|fpx iii|protease type xiii|aspergillopepsin|nepenthesin|rhizopuspepsin)|(?:fpxiii|fpx iii|protease type xiii|aspergillopepsin|nepenthesin|rhizopuspepsin)[^.!?]{0,160}(?:digest|cleav|proteol)")
+        Regex::new(r"(?i)(?:digest|cleav|proteol)[^.!?]{0,160}(?:fpxiii|fpx iii|protease type xiii|aspergillopepsin|nepenthesin|rhizopuspepsin)|(?:fpxiii|fpx iii|protease type xiii|aspergillopepsin|nepenthesin|rhizopuspepsin)[^.!?]{0,160}(?:digest|cleav|proteol)|nepenthesin[^.!?]{0,120}assay|assay[^.!?]{0,120}nepenthesin")
             .expect("static unknown protease context regex")
             .is_match(&lower)
+    })
+}
+
+fn evidence_has_parallel_digest(evidence: &[EvidenceItem]) -> bool {
+    evidence.iter().any(|item| {
+        let lower = evidence_hay(item);
+        lower.contains("separately digested")
+            || lower.contains("four enzymes")
+            || lower.contains("parallel digest")
     })
 }
 
@@ -11667,6 +11676,28 @@ fn apply_late_cleavage(
             message:
                 "left cleavage unresolved because digestion names an unrecognized mixed protease"
                     .into(),
+        }];
+    }
+    if evidence_has_parallel_digest(&evidence.evidence) {
+        for &column in cleavage_columns.iter().skip(1).rev() {
+            headers.remove(column);
+            for row in rows.iter_mut() {
+                if column < row.len() {
+                    row.remove(column);
+                }
+            }
+        }
+        for row in rows.iter_mut() {
+            if let Some(&column) = cleavage_columns.first() {
+                row[column] = "not available".into();
+            }
+        }
+        return vec![ValidationIssue {
+            level: "warning".into(),
+            code: "late_cleavage_parallel_digest".into(),
+            row: 0,
+            column: "comment[cleavage agent details]".into(),
+            message: "left cleavage unresolved because separate enzyme digests lack row mapping".into(),
         }];
     }
     if let Some((method_value, _)) = infer_source_cleavage(&evidence.evidence) {
