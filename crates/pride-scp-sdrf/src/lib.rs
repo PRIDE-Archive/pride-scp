@@ -4284,6 +4284,10 @@ fn apply_depositor_row_values(
         return issues;
     };
     let mut applied = 0usize;
+    let raw_header_complete = rows.iter().all(|row| {
+        let file = row.get(data_idx).map(String::as_str).unwrap_or("");
+        row_values.iter().any(|v| v.field.eq_ignore_ascii_case("instrument") && v.source.to_ascii_lowercase().contains("rawheader") && normalized_data_file_aliases(&v.data_file).iter().any(|a| normalized_data_file_aliases(file).contains(a)) )
+    });
     let mut sources = BTreeSet::new();
     // Columns whose cells are one value on every row. A depositor table that
     // gives two or more organism parts or sexes is more specific than such a
@@ -4352,6 +4356,7 @@ fn apply_depositor_row_values(
                     continue;
                 }
                 let current = row[j].trim().to_string();
+                if item.field.eq_ignore_ascii_case("instrument") && item.source.to_ascii_lowercase().contains("rawheader") && !raw_header_complete && !is_missing_cell_value(&current) { continue; }
                 let project_level = evidence
                     .metadata_scaffold
                     .values
