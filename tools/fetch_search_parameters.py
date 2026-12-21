@@ -142,6 +142,7 @@ MQ_ENZYMES = {
     "chymotrypsin": "NT=Chymotrypsin;AC=MS:1001306",
     "chymotrypsin+": "NT=Chymotrypsin;AC=MS:1001306",
     "pepsina": "NT=PepsinA;AC=MS:1001311",
+    "thermolysin": "NT=Thermolysin;AC=MS:1001307",
 }
 UNSPECIFIC = "NT=unspecific cleavage;AC=MS:1001956"
 # PSI-MS search variants -> the enzyme of the sample preparation.
@@ -368,7 +369,7 @@ def enzyme_value(names: list[str], mode: str) -> str | None:
     terms = []
     for name in names:
         raw = name.strip().lower()
-        if raw in {"no enzyme", "no-enzyme", "no_enzyme", "nonspecific", "non-specific", "non_specific", "unspecific"}:
+        if raw in {"no enzyme", "no-enzyme", "no_enzyme", "no cleavage", "no-cleavage", "nonspecific", "non-specific", "non_specific", "non specific", "unspecific"}:
             term = UNSPECIFIC
         else:
             term = MQ_ENZYMES.get(raw)

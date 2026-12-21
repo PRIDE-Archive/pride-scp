@@ -3401,6 +3401,11 @@ const ENZYMES: &[(&str, &str)] = &[
     (r"\barg[- ]?c\b", "NT=Arg-C;AC=MS:1001303"),
     (r"\blys[- ]?n\b", "NT=Lys-N;AC=MS:1003093"),
     (r"\bpepsin\b", "NT=PepsinA;AC=MS:1001311"),
+    (r"\bthermolysin\b", "NT=Thermolysin;AC=MS:1001307"),
+    (
+        r"\b(?:non[- ]?specific|nonspecific|unspecific|no[- ]?enzyme|no[- ]?cleavage)\b",
+        "NT=unspecific cleavage;AC=MS:1001956",
+    ),
     (r"\belastase\b", ""),
     (r"\bproteinase k\b", ""),
 ];
