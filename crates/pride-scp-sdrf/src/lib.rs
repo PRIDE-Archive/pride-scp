@@ -10682,17 +10682,101 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
 /// Returns one line per pass that changed rows.
 pub fn rerun_sdrf_late_passes(sdrf: &Path, evidence: &Path, output: &Path) -> Result<Vec<String>> {
     let (mut headers, mut rows) = read_existing_sdrf_table(sdrf)?;
-    let evidence: DatasetEvidence = serde_json::from_str(
-        &fs::read_to_string(evidence)
-            .with_context(|| format!("read evidence {}", evidence.display()))?,
+    let evidence_path = evidence.to_path_buf();
+    let mut evidence: DatasetEvidence = serde_json::from_str(
+        &fs::read_to_string(&evidence_path)
+            .with_context(|| format!("read evidence {}", evidence_path.display()))?,
     )
-    .with_context(|| format!("parse evidence {}", evidence.display()))?;
+    .with_context(|| format!("parse evidence {}", evidence_path.display()))?;
+    load_staged_search_row_claims(&mut evidence, &evidence_path);
     let issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
     write_sdrf(output, &headers, &rows)?;
     Ok(issues
         .into_iter()
         .map(|i| format!("{}\t{}\t{}", i.level, i.code, i.message))
         .collect())
+}
+
+fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: &Path) {
+    let Some(root) = evidence_path.parent().and_then(Path::parent) else {
+        return;
+    };
+    let dir = root.join("search_parameters").join(&evidence.accession);
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut project_values = BTreeSet::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path
+            .to_string_lossy()
+            .ends_with(".search_params.row_metadata.tsv")
+        {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let mut lines = text.lines();
+        let Some(header) = lines.next() else {
+            continue;
+        };
+        let cols = header.split('\t').collect::<Vec<_>>();
+        let pos = |name: &str| cols.iter().position(|column| *column == name);
+        let (Some(field_i), Some(file_i), Some(value_i)) =
+            (pos("field"), pos("data_file"), pos("value"))
+        else {
+            continue;
+        };
+        for line in lines {
+            let values = line.split('\t').collect::<Vec<_>>();
+            let get = |index| values.get(index).copied().unwrap_or("").trim();
+            let field = get(field_i).to_ascii_lowercase();
+            if !matches!(
+                field.as_str(),
+                "enzyme" | "cleavage_agent" | "cleavage agent"
+            ) {
+                continue;
+            }
+            let raw = get(value_i).to_ascii_lowercase().replace('_', "-");
+            let value = if raw.contains("trypsin") && raw.contains("lys") {
+                "Trypsin/Lys-C"
+            } else if raw.contains("trypsin") {
+                "Trypsin"
+            } else if raw.contains("lys-c") || raw == "lysc" {
+                "Lys-C"
+            } else if raw.contains("chymotrypsin") {
+                "Chymotrypsin"
+            } else if raw.contains("glu-c") || raw.contains("v8-de") {
+                "Glu-C"
+            } else if raw.contains("asp-n") {
+                "Asp-N"
+            } else if raw.contains("arg-c") {
+                "Arg-C"
+            } else {
+                continue;
+            };
+            let data_file = get(file_i).to_string();
+            if data_file.is_empty() {
+                project_values.insert(value.to_string());
+            }
+            evidence
+                .metadata_scaffold
+                .row_values
+                .push(DepositorRowValue {
+                    data_file,
+                    field: "cleavage_agent_details".into(),
+                    value: value.into(),
+                    source: path.display().to_string(),
+                });
+        }
+    }
+    if project_values.len() == 1 {
+        evidence.metadata_scaffold.values.insert(
+            "cleavage_agent_details".into(),
+            project_values.into_iter().next().unwrap(),
+        );
+    }
 }
 
 fn is_missing_cell_value(value: &str) -> bool {
@@ -24650,6 +24734,31 @@ mod v18_generalization_tests {
             prideqc_runtime: None,
             template_context: Default::default(),
         }
+    }
+
+    #[test]
+    fn staged_search_enzyme_claims_map_and_require_project_agreement() {
+        let root = scratch("staged_search_enzyme");
+        let search = root.join("search_parameters/PXD000001");
+        fs::create_dir_all(&search).unwrap();
+        fs::write(
+            search.join("one.search_params.row_metadata.tsv"),
+            "accession\tdata_file\tfield\tvalue\tsource_file\nPXD000001\t\tenzyme\tTrypsin/Lys-C\tsearch.txt\n",
+        )
+        .unwrap();
+        let evidence_path = root.join("evidence/PXD000001.evidence.json");
+        fs::create_dir_all(evidence_path.parent().unwrap()).unwrap();
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        load_staged_search_row_claims(&mut evidence, &evidence_path);
+        assert_eq!(
+            evidence
+                .metadata_scaffold
+                .values
+                .get("cleavage_agent_details"),
+            Some(&"Trypsin/Lys-C".to_string())
+        );
+        assert_eq!(evidence.metadata_scaffold.row_values.len(), 1);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
