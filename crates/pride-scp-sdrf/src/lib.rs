@@ -10997,7 +10997,7 @@ fn colliding_replicate_type(text: &str, group_size: usize) -> Option<(String, us
                         None
                     }
                 })?;
-            if count == group_size {
+            if count >= group_size {
                 return Some((kind.into(), count));
             }
         }
@@ -11008,6 +11008,15 @@ fn colliding_replicate_type(text: &str, group_size: usize) -> Option<(String, us
 fn colliding_suffix_number(file: &str, files: Option<&BTreeSet<String>>) -> Option<usize> {
     let file = data_file_basename(file).to_ascii_lowercase();
     let files = files?;
+    if let Some(number) = Regex::new(r"(?i)(?:^|[_-])(?:r|rep|tr|br)?(\d+)(?:[a-z])?(?:\.|$)")
+        .expect("numeric replicate suffix regex")
+        .captures_iter(&file)
+        .last()
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse::<usize>().ok())
+    {
+        return Some(number);
+    }
     let mut ordered = files.iter().cloned().collect::<Vec<_>>();
     ordered.sort();
     ordered.iter().position(|f| f == &file).map(|i| i + 1)
