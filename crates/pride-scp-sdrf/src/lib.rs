@@ -4609,14 +4609,15 @@ fn canonical_late_label(label: &str) -> String {
         return label.to_string();
     }
     let ac = match upper.as_str() {
-        "TMT126" => "PRIDE:0000876",
-        "DIMETHYL0" => "PRIDE:0000848",
-        "DIMETHYL4" => "PRIDE:0000850",
-        "DIMETHYL8" => "PRIDE:0000852",
-        "18O LIGHT" => "PRIDE:0000853",
-        _ => "PRIDE:0000876",
+        "DIMETHYL0" => Some("PRIDE:0000848"),
+        "DIMETHYL4" => Some("PRIDE:0000850"),
+        "DIMETHYL8" => Some("PRIDE:0000852"),
+        _ => None,
     };
-    format!("NT={label};AC={ac}")
+    match ac {
+        Some(ac) => format!("NT={label};AC={ac}"),
+        None => label.to_string(),
+    }
 }
 
 /// Channel of one visible row inside a depositor dimethyl set: a `delta<N>`
@@ -10678,33 +10679,21 @@ fn apply_late_label_normalization(
             .is_match(text)
     });
     let mut applied = 0usize;
-    if let Some(file_idx) = file_idx {
-        let all_text = haystack.join(" ");
-        let mixed_label_free = all_text.contains("4000 qtrap")
-            || all_text.contains("qtrap")
-            || all_text.contains("label-free");
-        let mut seen_wiff = BTreeSet::new();
-        rows.retain_mut(|row| {
-            let file = row.get(file_idx).cloned().unwrap_or_default();
-            let lower_file = file.to_ascii_lowercase();
-            let label = row.get(label_idx).cloned().unwrap_or_default();
-            let bare = label.trim().to_ascii_lowercase();
+    if file_idx.is_some() {
+        rows.iter_mut().for_each(|row| {
+            let bare = row
+                .get(label_idx)
+                .map(|v| v.trim().to_ascii_lowercase())
+                .unwrap_or_default();
             if bare == "tmt126" {
-                row[label_idx] = "NT=TMT126;AC=PRIDE:0000876".into();
+                row[label_idx] = "TMT126".into();
             } else if bare == "dimethyl0" {
                 row[label_idx] = "NT=DIMETHYL0;AC=PRIDE:0000848".into();
             } else if bare == "dimethyl8" {
                 row[label_idx] = "NT=DIMETHYL8;AC=PRIDE:0000852".into();
             } else if bare == "18o light" {
-                row[label_idx] = "NT=18O light;AC=PRIDE:0000853".into();
+                row[label_idx] = "18O light".into();
             }
-            if mixed_label_free && lower_file.ends_with(".wiff") && bare.starts_with("tmt") {
-                if !seen_wiff.insert(lower_file) {
-                    return false;
-                }
-                row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
-            }
-            true
         });
     }
     for row in rows.iter_mut() {
@@ -10892,6 +10881,16 @@ fn apply_late_label_normalization(
             for row in rows.iter() {
                 let current = row.get(label_idx).cloned().unwrap_or_default();
                 if is_missing_cell_value(&current) {
+                    let file = file_idx
+                        .and_then(|idx| row.get(idx))
+                        .map(|v| v.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let eligible =
+                        file.contains("tmt") || file.contains("itraq") || file.contains("silac");
+                    if !eligible {
+                        expanded_rows.push(row.clone());
+                        continue;
+                    }
                     for label in &labels {
                         let mut copy = row.clone();
                         copy[label_idx] = canonical_late_label(label);
