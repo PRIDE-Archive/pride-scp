@@ -11914,13 +11914,26 @@ fn apply_late_acquisition_method(
         });
     if has_dda && has_dia {
         let mut changed = 0usize;
+        let file_idx = header_first_index(headers, "comment[data file]").unwrap();
+        let tagged = rows.iter().filter_map(|row| {
+            let tokens = archive_name_tokens(&data_file_basename(&row[file_idx]));
+            if tokens.iter().any(|t| matches!(t.as_str(), "dda" | "ddapasef")) { Some(true) }
+            else if tokens.iter().any(|t| matches!(t.as_str(), "dia" | "diapasef" | "swath" | "mse")) { Some(false) }
+            else { None }
+        }).collect::<Vec<_>>();
+        let complement = tagged.len() > 0 && tagged.iter().all(|v| *v == tagged[0]);
         for row in rows.iter_mut().filter(|row| is_missing_cell_value(&row[j])) {
-            let name = data_file_basename(&row[header_first_index(headers, "comment[data file]").unwrap()]);
+            let name = data_file_basename(&row[file_idx]);
             let tokens = archive_name_tokens(&name);
             let mode = if tokens.iter().any(|t| matches!(t.as_str(), "swath" | "dia" | "diapasef") || (t.starts_with("dia") && t[3..].chars().all(|c| c.is_ascii_digit()))) {
                 Some("NT=data-independent acquisition;AC=PRIDE:0000450")
+            } else if tokens.iter().any(|t| t == "mse") {
+                Some("NT=data-independent acquisition;AC=PRIDE:0000450")
             } else if tokens.iter().any(|t| matches!(t.as_str(), "dda" | "ddapasef") || (t.starts_with("dda") && t[3..].chars().all(|c| c.is_ascii_digit()))) {
                 Some("NT=data-dependent acquisition;AC=PRIDE:0000627")
+            } else if complement {
+                if tagged[0] { Some("NT=data-independent acquisition;AC=PRIDE:0000450") }
+                else { Some("NT=data-dependent acquisition;AC=PRIDE:0000627") }
             } else { None };
             if let Some(mode) = mode { row[j] = mode.into(); changed += 1; }
         }
@@ -11993,7 +12006,9 @@ fn acquisition_mentions(text: &str) -> (bool, bool, bool, bool) {
         || text.contains("top n")
         || text.contains("top-speed")
         || text.contains("top speed")
-        || text.contains("most intense precursors selected");
+        || text.contains("most intense precursors selected")
+        || (Regex::new(r"\btop\s*\d+\b").unwrap().is_match(text)
+            && (text.contains("ms/ms") || text.contains("ms2") || text.contains("mass spect")));
     let dia = text.contains("data-independent")
         || text.contains("data independent")
         || text.contains("swath")
