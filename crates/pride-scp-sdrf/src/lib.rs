@@ -6088,6 +6088,11 @@ fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String,
 fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
     let mut terms = BTreeSet::new();
     let digestion = hay.contains("digest") || hay.contains("cleav") || hay.contains("proteol");
+    if hay.contains("tryplysc") || hay.contains("trypsin/lys-c") || hay.contains("trypsin/lysc") {
+        terms.insert("trypsin");
+        terms.insert("Lys-C");
+        return terms;
+    }
     if [
         "fpxiii",
         "fpx iii",
@@ -11535,8 +11540,16 @@ fn apply_late_cleavage(
         .filter_map(|(i, h)| (h == "comment[cleavage agent details]").then_some(i))
         .collect::<Vec<_>>();
     if evidence_has_unknown_mixed_protease(&evidence.evidence) {
+        for &column in cleavage_columns.iter().skip(1).rev() {
+            headers.remove(column);
+            for row in rows.iter_mut() {
+                if column < row.len() {
+                    row.remove(column);
+                }
+            }
+        }
         for row in rows.iter_mut() {
-            for &column in &cleavage_columns {
+            if let Some(&column) = cleavage_columns.first() {
                 if let Some(cell) = row.get_mut(column) {
                     *cell = "not available".into();
                 }
