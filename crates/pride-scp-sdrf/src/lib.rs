@@ -12320,8 +12320,8 @@ fn apply_declared_taxon_row_identity(
         .collect::<Vec<_>>()
         .join("\n");
     let text_cell_lines = crate::template_cell_lines::text_cell_lines(&project_text);
-    let project_fallback = single_declared_specific_organism(&evidence.evidence).map(|(n, _)| n);
-    let title_taxon = evidence
+    let _project_fallback = single_declared_specific_organism(&evidence.evidence).map(|(n, _)| n);
+    let _title_taxon = evidence
         .evidence
         .iter()
         .find(|item| item.source_kind == "pride_project" && item.source_label == "project:title")
@@ -12352,10 +12352,10 @@ fn apply_declared_taxon_row_identity(
     let uri_idx = header_first_index(headers, "comment[file uri]");
     let type_idx = header_first_index(headers, SC_SAMPLE_TYPE);
     let single_cell_line_taxon = single_cell_line_taxon(&evidence_text);
-    let project_cell_taxon = project_cell_source_taxon(&evidence_text);
+    let _project_cell_taxon = project_cell_source_taxon(&evidence_text);
     let mixed_name =
         Regex::new(r"(?i)(?:^|[_\-\s])mix(?:[_\-.\s]|$)").expect("static mixed sample regex");
-    let host_symbiont_taxon = if project_text
+    let _host_symbiont_taxon = if project_text
         .to_ascii_lowercase()
         .contains("host-symbiont interactions in the chemosynthetic riftia model symbiosis")
         && declared_map
@@ -12377,7 +12377,7 @@ fn apply_declared_taxon_row_identity(
             .map(|v| v.trim().to_string())
             .unwrap_or_default()
     };
-    let infection_host = infection_host_taxon(&project_text, &declared_map).filter(|host| {
+    let _infection_host = infection_host_taxon(&project_text, &declared_map).filter(|host| {
         // Rows that already name a non-host declared organism (pathogen-only
         // cultures) show that unnamed rows need not be host samples.
         !rows.iter().any(|row| {
@@ -12387,7 +12387,7 @@ fn apply_declared_taxon_row_identity(
                 && declared_taxon_match(&value, &declared_map).is_some()
         })
     });
-    let protocol_source = protocol_sample_source_taxon(&evidence.evidence, &declared_map);
+    let _protocol_source = protocol_sample_source_taxon(&evidence.evidence, &declared_map);
     let mut applied: BTreeMap<String, usize> = BTreeMap::new();
     for row in rows.iter_mut() {
         if !row.get(org_idx).is_some_and(|v| unresolved(v)) {
@@ -12429,20 +12429,7 @@ fn apply_declared_taxon_row_identity(
                     source_defined_alias_taxon(&[&source, &file], &source_alias_text, &declared_map)
                 })
                 .or_else(|| abbreviated_declared_taxon(&[&source, &file], &declared_map))
-                .or_else(|| standard_protein_declared_taxon(&[&source, &file], &declared_map))
-                .or_else(|| {
-                    project_cell_taxon
-                        .as_deref()
-                        .and_then(|taxon| declared_taxon_match(taxon, &declared_map))
-                })
-                .or_else(|| host_symbiont_taxon.clone())
-                .or_else(|| infection_host.clone())
-                .or_else(|| protocol_source.clone())
-                .or_else(|| title_taxon.clone())
-                .or_else(|| {
-                    let empty = row.get(org_idx).is_some_and(|v| is_missing_cell_value(v));
-                    empty.then(|| project_fallback.clone()).flatten()
-                }),
+                .or_else(|| standard_protein_declared_taxon(&[&source, &file], &declared_map)),
         };
         let Some(taxon) = taxon else { continue };
         row[org_idx] = taxon.clone();
