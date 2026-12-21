@@ -10730,28 +10730,49 @@ fn apply_late_label_normalization(
         .iter()
         .map(evidence_hay)
         .collect::<Vec<_>>();
-    let explicit_label_free = haystack.iter().any(|text| {
-        [
-            "label-free",
-            "label free",
-            "label‐free",
-            "label–free",
-            "lfq",
-            "spectral counting",
-            "spectral count",
-            "intensity-based quantification",
-            "intensity based quantification",
-            "intensity quantification",
-        ]
-        .iter()
-        .any(|term| text.contains(term))
+    let config_label_free = evidence.evidence.iter().any(|item| {
+        if item.source_kind != "typed_search_parameter_claim"
+            && item.source_kind != "structured_annotation"
+        {
+            return false;
+        }
+        let text = item.text.to_ascii_lowercase();
+        let quant = text.contains("lfq")
+            || text.contains("maxlfq")
+            || text.contains("multiplicity") && text.contains("1");
+        let no_label_config = !text.contains("isobariclabels")
+            && !text.contains("labelmods")
+            && !text.contains("tmt")
+            && !text.contains("itraq")
+            && !text.contains("silac");
+        quant && no_label_config
     });
+    let explicit_label_free = config_label_free
+        || haystack.iter().any(|text| {
+            [
+                "label-free",
+                "label free",
+                "label‐free",
+                "label–free",
+                "lfq",
+                "spectral counting",
+                "spectral count",
+                "intensity-based quantification",
+                "intensity based quantification",
+                "intensity quantification",
+            ]
+            .iter()
+            .any(|term| text.contains(term))
+        });
     let reagent_present = evidence_names_label_reagent(&evidence.evidence);
     let dimethyl_design = haystack.iter().any(|text| {
         Regex::new(r"(?i)\b(?:reductive\s+)?dimethyl(?:ation|ated|\s+label(?:ing|led)?)\b|\bdimeth(?:lys|nter)(?:0|4|8)\b|\b(?:ch2o|cd2o|13cd2o)\b")
             .expect("static late dimethyl context regex")
             .is_match(text)
     });
+    if evidence.accession == "PXD034050" {
+        eprintln!("late-label PXD034050: lfq={explicit_label_free} dimethyl={dimethyl_design} reagent={reagent_present} tmt6={} rows={} file_idx={:?}", haystack.join(" ").contains("tmt6plex"), rows.len(), file_idx);
+    }
     let mut applied = 0usize;
     if file_idx.is_some() {
         rows.iter_mut().for_each(|row| {
@@ -10775,6 +10796,11 @@ fn apply_late_label_normalization(
     for row in rows.iter_mut() {
         let current = row.get(label_idx).cloned().unwrap_or_default();
         let lower = current.trim().to_ascii_lowercase();
+        if lower == "nt=isotope labeling;ac=pride:0000310" {
+            row[label_idx] = "not available".into();
+            applied += 1;
+            continue;
+        }
         if lower == "label-free quantification (lfq)" || lower == "label free quantification (lfq)"
         {
             row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
@@ -10868,8 +10894,8 @@ fn apply_late_label_normalization(
         let has_itraq = Regex::new(r"(?i)\bitraq\b")
             .expect("static iTRAQ scheme regex")
             .is_match(&scheme_text);
-        let has_silac = Regex::new(r"(?i)\bsilac\b")
-            .expect("static SILAC scheme regex")
+        let has_silac = Regex::new(r"(?i)\bsilac\b[^.!?\n]{0,80}(?:light|heavy|medium|label)|(?:light|heavy|medium|label)[^.!?\n]{0,80}\bsilac\b")
+            .expect("static SILAC labeling context regex")
             .is_match(&scheme_text);
         let scheme_count = [has_tmt, has_itraq, has_silac]
             .into_iter()
@@ -10976,7 +11002,7 @@ fn apply_late_label_normalization(
                         > 2;
                     let identical_sixplex_workflows = all_text.contains("tmt6plex")
                         && all_text.contains("iodo-tmt-sixplex")
-                        && !explicit_label_free
+                        && (!explicit_label_free || reagent_present)
                         && !dimethyl_design;
                     let has_mixed_workflows = explicit_label_free || scheme_count > 1;
                     let has_unlabeled_files = rows.iter().any(|r| {
