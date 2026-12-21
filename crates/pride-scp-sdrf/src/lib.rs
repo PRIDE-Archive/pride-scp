@@ -3749,6 +3749,15 @@ fn project_record_names_label_reagent(evidence: &[EvidenceItem]) -> bool {
     !template_projection::no_label_reagent(&facts, &[])
 }
 
+fn evidence_names_label_reagent(evidence: &[EvidenceItem]) -> bool {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:tmt(?:pro)?|itraq|silac|dimethyl(?:ation|ated|[- ]label(?:ing|ed)?)?|isobaric|reporter\s+ion|tandem\s+mass\s+tag|mtraq|plexdia|neucode|icat|icpl)\b|\b(?:lys|arg)[- ]?(?:4|6|8|10)\b|\b(?:13c|15n|18o)\b[^.\n]{0,80}\b(?:label(?:ed|ing)?|tag(?:ged|ging)?)\b|\b(?:label(?:ed|ing)?|tag(?:ged|ging)?)\b[^.\n]{0,80}\b(?:13c|15n|18o)\b")
+            .expect("static evidence label reagent regex")
+    });
+    evidence.iter().any(|item| re.is_match(&item.text))
+}
+
 fn refs_for_predicate<F>(evidence: &[EvidenceItem], field: &str, predicate: F) -> Vec<String>
 where
     F: Fn(&str) -> bool,
@@ -6310,9 +6319,20 @@ fn infer_deterministic_metadata_scaffold(
     }
 
     let label_free_refs = refs_for_predicate(evidence, "label", |hay| {
-        ["label-free", "label free", "label‐free", "label–free"]
-            .iter()
-            .any(|term| hay.contains(term))
+        [
+            "label-free",
+            "label free",
+            "label‐free",
+            "label–free",
+            "lfq",
+            "spectral counting",
+            "spectral count",
+            "intensity-based quantification",
+            "intensity based quantification",
+            "intensity quantification",
+        ]
+        .iter()
+        .any(|term| hay.contains(term))
     });
     let inferred_label_free_refs = if label_free_refs.is_empty()
         && design.relation_mode_hint != "multiplexed_cells_per_data_file"
@@ -6354,6 +6374,7 @@ fn infer_deterministic_metadata_scaffold(
         && !out.values.contains_key("label")
         && design.relation_mode_hint != "multiplexed_cells_per_data_file"
         && !project_record_names_label_reagent(evidence)
+        && !evidence_names_label_reagent(evidence)
     {
         metadata_scaffold_insert(
             &mut out,
