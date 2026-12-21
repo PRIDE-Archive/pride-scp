@@ -287,7 +287,7 @@ pub(crate) fn canonical_organism_label(fact: &str) -> String {
         }
         break;
     }
-    if name.eq_ignore_ascii_case("Mycobacterium smegmatis") {
+    if name.eq_ignore_ascii_case("Mycobacterium smegmatis") && accession.is_empty() {
         "mycolicibacterium smegmatis mc2 155".into()
     } else if name.eq_ignore_ascii_case("Sphingomonas wittichii") {
         "rhizorhabdus wittichii".into()
