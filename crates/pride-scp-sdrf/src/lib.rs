@@ -10795,6 +10795,23 @@ fn apply_late_label_normalization(
             } else if bare == "18o heavy" {
                 row[label_idx] = "18O heavy".into();
             }
+            let identity = [source_idx, file_idx]
+                .into_iter().flatten().filter_map(|j| row.get(j))
+                .map(|v| v.to_ascii_lowercase()).collect::<Vec<_>>().join(" ");
+            let channel = Regex::new(r"(?i)(?:tmt|itraq)[ _-]?(11[4-9]|12[0-9]|13[0-5])\b")
+                .expect("static reporter channel regex").captures(&identity)
+                .and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
+            if let Some(ch) = channel {
+                let n = ch.parse::<u16>().unwrap_or(0);
+                row[label_idx] = if n >= 126 { format!("TMT{ch}") } else { format!("iTRAQ{ch}") };
+            } else if identity.contains("18o") || identity.contains("18_o") {
+                if identity.contains("heavy") || identity.contains("labeled") { row[label_idx] = "18O heavy".into(); }
+                else if identity.contains("light") || identity.contains("unlabeled") { row[label_idx] = "18O light".into(); }
+            } else if identity.contains("silac") {
+                if identity.contains("heavy") { row[label_idx] = "SILAC heavy".into(); }
+                else if identity.contains("medium") { row[label_idx] = "SILAC medium".into(); }
+                else if identity.contains("light") { row[label_idx] = "SILAC light".into(); }
+            }
         });
     }
     for row in rows.iter_mut() {
