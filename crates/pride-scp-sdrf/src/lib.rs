@@ -12922,11 +12922,11 @@ fn study_acquisition_text(evidence: &[EvidenceItem]) -> String {
 fn apply_counted_library_fraction_acquisition(headers: &[String], rows: &mut [Vec<String>], evidence: &DatasetEvidence) -> Vec<ValidationIssue> {
     let (Some(acq), Some(file)) = (header_first_index(headers, "comment[proteomics data acquisition method]"), header_first_index(headers, "comment[data file]")) else { return Vec::new(); };
     let text = evidence.evidence.iter().map(|e| e.text.to_ascii_lowercase()).collect::<Vec<_>>().join(" ");
-    if !(text.contains("fractions") && text.contains("dda")) { return Vec::new(); }
-    let fraction_rows = rows.iter_mut().filter(|r| is_missing_cell_value(&r[acq]) && { let n=r[file].to_ascii_lowercase(); n.contains("frac") || n.contains("deeprf") || n.contains("deepph") || n.contains("hph") }).collect::<Vec<_>>();
+    if !(text.contains("fractions, dda") || text.contains("fraction, dda")) { return Vec::new(); }
+    let fraction_rows = rows.iter_mut().filter(|r| { let n=r[file].to_ascii_lowercase(); n.contains("frac") || n.contains("deeprf") || n.contains("deepph") || n.contains("hph") }).collect::<Vec<_>>();
     let Some(count) = Regex::new(r"(\d+)\s+fractions").ok().and_then(|r| r.captures(&text)).and_then(|c| c[1].parse::<usize>().ok()) else { return Vec::new(); };
-    if count != fraction_rows.len() { return Vec::new(); }
-    for row in fraction_rows { row[acq] = "NT=data-dependent acquisition;AC=PRIDE:0000627".into(); }
+    if count != fraction_rows.len() || fraction_rows.iter().any(|r| !is_missing_cell_value(&r[acq]) && !r[acq].to_ascii_lowercase().contains("data-dependent")) { return Vec::new(); }
+    for row in fraction_rows { if is_missing_cell_value(&row[acq]) { row[acq] = "NT=data-dependent acquisition;AC=PRIDE:0000627".into(); } }
     vec![ValidationIssue { level: "warning".into(), code: "counted_library_fraction_dda_applied".into(), row: 0, column: headers[acq].clone(), message: format!("assigned DDA to {count} counted library fraction row(s)") }]
 }
 
