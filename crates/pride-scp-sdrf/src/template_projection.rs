@@ -265,6 +265,15 @@ pub(crate) fn canonical_organism_label(fact: &str) -> String {
     let accession_label = accession
         .strip_prefix("ncbitaxon:")
         .and_then(validator_cache_label);
+    let had_structured_ontology = raw.split(';').any(|part| part.starts_with("NT="))
+        && raw.split(';').any(|part| part.starts_with("AC="));
+    if had_structured_ontology
+        && accession_label
+            .as_deref()
+            .is_some_and(|label| label.eq_ignore_ascii_case(name.trim()))
+    {
+        return raw_fact.to_string();
+    }
     let mut name = accession_label
         .or_else(|| taxdump_label(&name))
         .unwrap_or_else(|| name.as_str().to_string())
