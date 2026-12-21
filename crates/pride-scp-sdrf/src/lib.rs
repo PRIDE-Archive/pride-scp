@@ -12765,7 +12765,7 @@ fn apply_declared_taxon_row_identity(
         let taxon = match taxon {
             Some(t) if t == "not applicable" => Some(t),
             Some(t) => declared_taxon_match(&t, &declared_map),
-            None => filename_declared_taxon(&file, &project_text, &declared_map)
+            None => filename_declared_taxon(&file, &evidence_text, &declared_map)
                 .or_else(|| cell_line_declared_taxon(&file, &text_cell_lines, &declared_map))
                 .or_else(|| {
                     source_defined_alias_taxon(&[&source, &file], &source_alias_text, &declared_map)
