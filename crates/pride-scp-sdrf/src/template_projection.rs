@@ -333,6 +333,13 @@ fn taxdump_label(name: &str) -> Option<String> {
 }
 
 fn validator_cache_label(accession: &str) -> Option<String> {
+    let accession = accession
+        .strip_prefix("NCBITaxon:")
+        .unwrap_or(accession)
+        .to_ascii_lowercase();
+    if let Some(label) = generated_taxid_label(&accession) {
+        return Some(label);
+    }
     use std::sync::OnceLock;
     static CACHE: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| {
@@ -367,7 +374,22 @@ fn validator_cache_label(accession: &str) -> Option<String> {
             })
             .unwrap_or_default()
     });
-    cache.get(&accession.to_ascii_lowercase()).cloned()
+    cache.get(&accession).cloned()
+}
+
+fn generated_taxid_label(accession: &str) -> Option<String> {
+    static MAP: std::sync::OnceLock<std::collections::HashMap<&'static str, &'static str>> =
+        std::sync::OnceLock::new();
+    let map = MAP.get_or_init(|| {
+        include_str!("../data/organism_taxid_map.tsv")
+            .lines()
+            .filter_map(|line| {
+                let (taxid, label) = line.split_once('\t')?;
+                (!taxid.starts_with('#')).then_some((taxid, label))
+            })
+            .collect()
+    });
+    map.get(accession).map(|label| (*label).to_string())
 }
 
 /// Organism name without a strain/common-name suffix, in canonical form.
