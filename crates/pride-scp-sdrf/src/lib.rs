@@ -10696,6 +10696,9 @@ fn apply_late_label_normalization(
             .expect("static late dimethyl context regex")
             .is_match(text)
     });
+    if evidence.accession == "PXD034050" {
+        eprintln!("late-label PXD034050: lfq={explicit_label_free} dimethyl={dimethyl_design} reagent={reagent_present} tmt6={} rows={} file_idx={:?}", haystack.join(" ").contains("tmt6plex"), rows.len(), file_idx);
+    }
     let mut applied = 0usize;
     if file_idx.is_some() {
         rows.iter_mut().for_each(|row| {
@@ -10812,8 +10815,8 @@ fn apply_late_label_normalization(
         let has_itraq = Regex::new(r"(?i)\bitraq\b")
             .expect("static iTRAQ scheme regex")
             .is_match(&scheme_text);
-        let has_silac = Regex::new(r"(?i)\bsilac\b")
-            .expect("static SILAC scheme regex")
+        let has_silac = Regex::new(r"(?i)\bsilac\b[^.!?\n]{0,80}(?:light|heavy|medium|label)|(?:light|heavy|medium|label)[^.!?\n]{0,80}\bsilac\b")
+            .expect("static SILAC labeling context regex")
             .is_match(&scheme_text);
         let scheme_count = [has_tmt, has_itraq, has_silac]
             .into_iter()
