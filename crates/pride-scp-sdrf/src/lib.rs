@@ -6208,21 +6208,11 @@ fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<Strin
 /// that the run structure includes a technical replicate dimension, while a
 /// project with no such statement must remain unresolved rather than gaining a
 /// fabricated replicate number.
-fn infer_explicit_technical_replicate(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
-    let mut refs = evidence
-        .iter()
-        .filter(|item| {
-            let hay = evidence_hay(item);
-            item.source_kind == "pride_project"
-                && (hay.contains("technical duplicate")
-                    || hay.contains("technical replicate")
-                    || hay.contains("technical repeat"))
-        })
-        .map(|item| item.id.clone())
-        .collect::<Vec<_>>();
-    refs.sort();
-    refs.dedup();
-    (!refs.is_empty()).then(|| ("1".into(), refs))
+fn infer_explicit_technical_replicate(_evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    // A wording-only claim establishes that a replicate dimension exists, but
+    // cannot identify the row index. Structural projection derives indices only
+    // from an exact file grouping, so never synthesize technical replicate 1.
+    None
 }
 
 /// DIA stated by the depositor's own PRIDE protocol wins over DDA hints that
@@ -11300,6 +11290,7 @@ fn apply_sdrf_structural_defaults(
             .any(|r| r.get(file_idx).is_some_and(|v| fraction_token(v).is_some()));
 
     let mut files_by_source = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut concrete_source_seen = false;
     for row in rows.iter() {
         let source = source_idx
             .and_then(|i| row.get(i))
@@ -11310,6 +11301,7 @@ fn apply_sdrf_structural_defaults(
             .map(|v| data_file_basename(v).to_ascii_lowercase())
             .unwrap_or_default();
         let sample = if usable_sample_source(&source, &file) {
+            concrete_source_seen = true;
             source
         } else {
             sample_stem(&file)
@@ -11409,7 +11401,11 @@ fn apply_sdrf_structural_defaults(
                 }
             }
         }
-        if one_file_per_source && explicit_technical_count.is_none() && !fractionated && !colliding
+        if one_file_per_source
+            && concrete_source_seen
+            && explicit_technical_count.is_none()
+            && !fractionated
+            && !colliding
         {
             if let Some(i) = tech_idx.filter(|&i| {
                 is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default())
