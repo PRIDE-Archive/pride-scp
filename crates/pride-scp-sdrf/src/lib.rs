@@ -11915,10 +11915,11 @@ fn apply_late_acquisition_method(
     if has_dda && has_dia {
         let mut changed = 0usize;
         for row in rows.iter_mut().filter(|row| is_missing_cell_value(&row[j])) {
-            let name = data_file_basename(&row[header_first_index(headers, "comment[data file]").unwrap()]).to_ascii_lowercase();
-            let mode = if name.contains("swath") || name.contains("diapasef") || name.contains("dia") {
+            let name = data_file_basename(&row[header_first_index(headers, "comment[data file]").unwrap()]);
+            let tokens = archive_name_tokens(&name);
+            let mode = if tokens.iter().any(|t| matches!(t.as_str(), "swath" | "dia" | "diapasef") || (t.starts_with("dia") && t[3..].chars().all(|c| c.is_ascii_digit()))) {
                 Some("NT=data-independent acquisition;AC=PRIDE:0000450")
-            } else if name.contains("ddapasef") || name.contains("dda") {
+            } else if tokens.iter().any(|t| matches!(t.as_str(), "dda" | "ddapasef") || (t.starts_with("dda") && t[3..].chars().all(|c| c.is_ascii_digit()))) {
                 Some("NT=data-dependent acquisition;AC=PRIDE:0000627")
             } else { None };
             if let Some(mode) = mode { row[j] = mode.into(); changed += 1; }
