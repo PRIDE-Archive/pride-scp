@@ -46,7 +46,7 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
     let icpl =
         Regex::new(r"(?i)\bicpl\s*(4|4plex)\b|\bicpl[_ -]?(0|4|6|10)(?:[_ -](0|4|6|10)){1,3}\b")
             .ok()?;
-    if let Some(c) = icpl.captures(text) {
+    if let Some(c) = icpl.captures(&text) {
         let whole = c.get(0)?.as_str();
         let mut values = whole
             .split(|ch: char| !ch.is_ascii_digit())
@@ -117,11 +117,11 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
             || text.contains("lys4")
             || text.contains("arg6"));
     let mut found: Vec<(&str, usize)> = Vec::new();
-    if let Some(c) = tmt.captures(text) {
+    if let Some(c) = tmt.captures(&text) {
         let n = c.get(1).or_else(|| c.get(2))?.as_str().parse().ok()?;
         found.push(("TMT", n));
     }
-    if let Some(c) = itraq.captures(text) {
+    if let Some(c) = itraq.captures(&text) {
         let n = c.get(1).or_else(|| c.get(2))?.as_str().parse().ok()?;
         found.push(("iTRAQ", n));
     }
