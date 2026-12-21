@@ -11909,8 +11909,8 @@ fn apply_late_acquisition_method(
     // ordering or by absence of a token.
     let (has_dda, has_dia) = evidence.evidence.iter().fold((false, false), |(dda, dia), item| {
             let text = item.text.to_ascii_lowercase();
-            (dda || text.contains("data-dependent acquisition") || text.contains("data dependent acquisition"),
-             dia || text.contains("data-independent acquisition") || text.contains("data independent acquisition"))
+            let (item_dda, item_dia, _, _) = acquisition_mentions(&text);
+            (dda || item_dda, dia || item_dia)
         });
     if has_dda && has_dia {
         let mut changed = 0usize;
@@ -11952,24 +11952,23 @@ fn infer_explicit_text_acquisition(evidence: &[EvidenceItem]) -> Option<(String,
     let mut modes = BTreeMap::<&str, Vec<String>>::new();
     for item in evidence {
         let text = item.text.to_ascii_lowercase();
+        let (mentions_dda, mentions_dia, mentions_prm, mentions_srm) = acquisition_mentions(&text);
         let candidates = [
             (
                 "NT=data-dependent acquisition;AC=PRIDE:0000627",
-                text.contains("data-dependent acquisition")
-                    || text.contains("data dependent acquisition"),
+                mentions_dda,
             ),
             (
                 "NT=data-independent acquisition;AC=PRIDE:0000450",
-                text.contains("data-independent acquisition")
-                    || text.contains("data independent acquisition"),
+                mentions_dia,
             ),
             (
                 "NT=Parallel reaction monitoring;AC=PRIDE:0000629",
-                text.contains("parallel reaction monitoring"),
+                mentions_prm,
             ),
             (
                 "NT=Selected reaction monitoring;AC=PRIDE:0000630",
-                text.contains("selected reaction monitoring"),
+                mentions_srm,
             ),
         ];
         for (mode, present) in candidates {
@@ -11982,6 +11981,30 @@ fn infer_explicit_text_acquisition(evidence: &[EvidenceItem]) -> Option<(String,
         let (mode, refs) = modes.into_iter().next().unwrap();
         (mode.to_string(), refs)
     })
+}
+
+fn acquisition_mentions(text: &str) -> (bool, bool, bool, bool) {
+    let tokens = || text.split(|c: char| !c.is_ascii_alphanumeric());
+    let has = |needle: &str| tokens().any(|t| t == needle);
+    let dda = text.contains("data-dependent")
+        || text.contains("data dependent")
+        || has("dda")
+        || text.contains("topn")
+        || text.contains("top n")
+        || text.contains("top-speed")
+        || text.contains("top speed")
+        || text.contains("most intense precursors selected");
+    let dia = text.contains("data-independent")
+        || text.contains("data independent")
+        || text.contains("swath")
+        || text.contains("diapasef")
+        || (text.contains("mse") && !text.contains("mean squared error"));
+    let prm = text.contains("parallel reaction monitoring") || has("prm");
+    let srm = text.contains("selected reaction monitoring")
+        || text.contains("multiple reaction monitoring")
+        || has("srm")
+        || has("mrm");
+    (dda, dia, prm, srm)
 }
 
 /// Recompute the deterministic scaffold after the scientific agent has
