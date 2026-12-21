@@ -12509,6 +12509,48 @@ fn search_parameter_row_taxon(
     (candidates.len() == 1).then(|| candidates.into_iter().next().unwrap())
 }
 
+fn filename_declared_taxon(
+    file: &str,
+    project_text: &str,
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    if declared.len() < 2 {
+        return None;
+    }
+    let lower = file.to_ascii_lowercase();
+    let methods = project_text.to_ascii_lowercase();
+    let mut found = BTreeSet::new();
+    for name in declared.values() {
+        let n = normalize_project_organism(name.clone()).to_ascii_lowercase();
+        let genus = n.split_whitespace().next().unwrap_or("");
+        let common = if n.starts_with("homo sapiens") {
+            "human"
+        } else if n.starts_with("mus musculus") {
+            "mouse"
+        } else {
+            ""
+        };
+        if lower.contains(&n)
+            || (!genus.is_empty() && lower.contains(genus))
+            || (!common.is_empty() && lower.contains(common))
+        {
+            found.insert(name.clone());
+        }
+    }
+    if found.is_empty() && lower.contains("brain") && methods.contains("mouse organ proteome") {
+        found.extend(
+            declared
+                .values()
+                .filter(|n| {
+                    normalize_project_organism((*n).clone())
+                        .to_ascii_lowercase()
+                        .starts_with("mus musculus")
+                })
+                .cloned(),
+        );
+    }
+    (found.len() == 1).then(|| found.into_iter().next().unwrap())
+}
 fn row_values_organism(
     source: &str,
     file: &str,
@@ -12716,7 +12758,8 @@ fn apply_declared_taxon_row_identity(
         let taxon = match taxon {
             Some(t) if t == "not applicable" => Some(t),
             Some(t) => declared_taxon_match(&t, &declared_map),
-            None => cell_line_declared_taxon(&file, &text_cell_lines, &declared_map)
+            None => filename_declared_taxon(&file, &project_text, &declared_map)
+                .or_else(|| cell_line_declared_taxon(&file, &text_cell_lines, &declared_map))
                 .or_else(|| {
                     source_defined_alias_taxon(&[&source, &file], &source_alias_text, &declared_map)
                 })
