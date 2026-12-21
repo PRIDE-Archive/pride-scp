@@ -10722,6 +10722,24 @@ fn apply_late_label_normalization(
     for row in rows.iter_mut() {
         let current = row.get(label_idx).cloned().unwrap_or_default();
         let lower = current.trim().to_ascii_lowercase();
+        if lower == "nt=isotope labeling;ac=pride:0000310" {
+            let identity = [source_idx, file_idx]
+                .into_iter()
+                .flatten()
+                .filter_map(|j| row.get(j))
+                .map(|v| v.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if identity.contains("heavy") || identity.contains("d4") || identity.contains("h4") {
+                row[label_idx] = "isotope heavy".into();
+            } else if identity.contains("light") || identity.contains("dsa") {
+                row[label_idx] = "isotope light".into();
+            } else {
+                row[label_idx] = "not available".into();
+            }
+            applied += 1;
+            continue;
+        }
         if lower == "label-free quantification (lfq)" || lower == "label free quantification (lfq)"
         {
             row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
