@@ -6149,6 +6149,16 @@ fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
 }
 
 fn evidence_has_unknown_mixed_protease(evidence: &[EvidenceItem]) -> bool {
+    let has_nepenthesin = evidence
+        .iter()
+        .any(|item| evidence_hay(item).contains("nepenthesin"));
+    let has_chymotrypsin_assay = evidence.iter().any(|item| {
+        let text = evidence_hay(item);
+        text.contains("chymotrypsin") && text.contains("assay")
+    });
+    if has_nepenthesin && has_chymotrypsin_assay {
+        return true;
+    }
     evidence.iter().any(|item| {
         let lower = evidence_hay(item);
         Regex::new(r"(?i)(?:digest|cleav|proteol)[^.!?]{0,160}(?:fpxiii|fpx iii|protease type xiii|aspergillopepsin|nepenthesin|rhizopuspepsin)|(?:fpxiii|fpx iii|protease type xiii|aspergillopepsin|nepenthesin|rhizopuspepsin)[^.!?]{0,160}(?:digest|cleav|proteol)|nepenthesin[^.!?]{0,120}assay|assay[^.!?]{0,120}nepenthesin")
