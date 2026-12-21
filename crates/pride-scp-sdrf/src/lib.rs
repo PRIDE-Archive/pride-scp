@@ -10788,7 +10788,7 @@ fn apply_late_label_normalization(
         let all_text = haystack.join(" ");
         let mut scheme_labels: Option<Vec<String>> = None;
         let scheme_text = all_text.to_ascii_lowercase();
-        let has_tmt = Regex::new(r"(?i)\b(?:tmt(?:pro)?|tandem mass tag)\b")
+        let has_tmt = Regex::new(r"(?i)\b(?:tmt(?:pro)?\s*(?:\d+\s*-?\s*plex|(?:six|sixplex)|(?:reagent|label|tag))|iodo-?tmt)\b")
             .expect("static TMT scheme regex")
             .is_match(&scheme_text);
         let has_itraq = Regex::new(r"(?i)\bitraq\b")
@@ -10801,8 +10801,10 @@ fn apply_late_label_normalization(
             .into_iter()
             .filter(|v| *v)
             .count();
-        let tmt = Regex::new(r"(?i)\btmt(?:pro)?\s*(6|10|11|16|18)\s*-?\s*plex\b")
-            .expect("static late TMT plex regex");
+        let tmt = Regex::new(
+            r"(?i)\btmt(?:pro)?\s*(6|10|11|16|18|six)\s*-?\s*plex\b|\biodo-?tmt\s*-?\s*sixplex\b",
+        )
+        .expect("static late TMT plex regex");
         let itraq =
             Regex::new(r"(?i)\bitraq\s*(4|8)\s*-?\s*plex\b").expect("static late iTRAQ plex regex");
         if scheme_count == 1 && has_tmt {
@@ -10822,27 +10824,33 @@ fn apply_late_label_normalization(
         }
         if scheme_count == 1 && has_tmt && scheme_labels.is_none() {
             if let Some(cap) = tmt.captures(&all_text) {
-                let labels = match cap.get(1).map(|m| m.as_str()) {
-                    Some("6") => vec!["TMT126", "TMT127", "TMT128", "TMT129", "TMT130", "TMT131"],
-                    Some("10") => vec![
-                        "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
-                        "TMT130N", "TMT130C", "TMT131",
-                    ],
-                    Some("11") => vec![
-                        "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
-                        "TMT130N", "TMT130C", "TMT131", "TMT131C",
-                    ],
-                    Some("16") => vec![
-                        "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
-                        "TMT130N", "TMT130C", "TMT131N", "TMT131C", "TMT132N", "TMT132C",
-                        "TMT133N", "TMT133C", "TMT134N",
-                    ],
-                    Some("18") => vec![
-                        "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
-                        "TMT130N", "TMT130C", "TMT131N", "TMT131C", "TMT132N", "TMT132C",
-                        "TMT133N", "TMT133C", "TMT134N", "TMT134C", "TMT135N",
-                    ],
-                    _ => Vec::new(),
+                let labels = if all_text.contains("iodo-tmt") {
+                    vec!["TMT126", "TMT127", "TMT128", "TMT129", "TMT130", "TMT131"]
+                } else {
+                    match cap.get(1).map(|m| m.as_str()) {
+                        Some("6") | Some("six") => {
+                            vec!["TMT126", "TMT127", "TMT128", "TMT129", "TMT130", "TMT131"]
+                        }
+                        Some("10") => vec![
+                            "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N",
+                            "TMT129C", "TMT130N", "TMT130C", "TMT131",
+                        ],
+                        Some("11") => vec![
+                            "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N",
+                            "TMT129C", "TMT130N", "TMT130C", "TMT131", "TMT131C",
+                        ],
+                        Some("16") => vec![
+                            "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N",
+                            "TMT129C", "TMT130N", "TMT130C", "TMT131N", "TMT131C", "TMT132N",
+                            "TMT132C", "TMT133N", "TMT133C", "TMT134N",
+                        ],
+                        Some("18") => vec![
+                            "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N",
+                            "TMT129C", "TMT130N", "TMT130C", "TMT131N", "TMT131C", "TMT132N",
+                            "TMT132C", "TMT133N", "TMT133C", "TMT134N", "TMT134C", "TMT135N",
+                        ],
+                        _ => Vec::new(),
+                    }
                 };
                 if !labels.is_empty() {
                     scheme_labels = Some(labels.into_iter().map(str::to_string).collect());
