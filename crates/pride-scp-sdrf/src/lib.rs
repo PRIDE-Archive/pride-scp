@@ -11930,8 +11930,8 @@ fn apply_late_acquisition_method(
     let Some(j) = header_first_index(headers, "comment[proteomics data acquisition method]") else {
         return Vec::new();
     };
-    let project_text = evidence.evidence.iter().map(|e| e.text.to_ascii_lowercase()).collect::<Vec<_>>().join(" ");
-    if project_text.contains("udmse") && project_text.contains("dia-sift") && !project_text.contains("data-dependent") && !project_text.contains("data dependent") && !project_text.contains(" dda ") {
+    let project_text = study_acquisition_text(&evidence.evidence);
+    if project_text.contains("udmse") && !project_text.contains("data-dependent") && !project_text.contains("data dependent") && !project_text.contains(" dda ") {
         let mut applied = 0;
         for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[j])) { row[j] = "NT=data-independent acquisition;AC=PRIDE:0000450".into(); applied += 1; }
         if applied > 0 { return vec![ValidationIssue { level: "warning".into(), code: "late_udmse_dia_applied".into(), row: 0, column: headers[j].clone(), message: format!("applied unambiguous UDMSE DIA evidence to {applied} row(s)") }]; }
@@ -11974,11 +11974,7 @@ fn apply_late_acquisition_method(
     }
     // Mixed-mode study text never justifies a project-wide fallback. Any
     // remaining rows require file-scoped headers or explicit filename tokens.
-    let (has_dda, has_dia) = evidence.evidence.iter().fold((false, false), |(a, b), item| {
-        let text = item.text.to_ascii_lowercase();
-        let (dda, dia, _, _) = acquisition_mentions(&text);
-        (a || dda, b || dia)
-    });
+    let (has_dda, has_dia) = { let text = study_acquisition_text(&evidence.evidence); let (d, i, _, _) = acquisition_mentions(&text); (d, i) };
     if has_dda && has_dia {
         return issues;
     }
@@ -12051,6 +12047,11 @@ fn apply_late_acquisition_method(
         ),
     });
     issues
+}
+
+fn study_acquisition_text(evidence: &[EvidenceItem]) -> String {
+    let comparative = ["bypasses", "rival", "compared with", "compared to", "unlike", "whereas", "while ", "in contrast to", "alternative to", "traditional"];
+    evidence.iter().filter(|e| matches!(e.source_kind.as_str(), "pride_project" | "publication_methods" | "manuscript_fulltext_methods" | "manuscript_fulltext")).flat_map(|e| e.text.to_ascii_lowercase().split(|c| matches!(c, '.' | ';' | '\n')).map(str::to_string).collect::<Vec<_>>()).filter(|s| !comparative.iter().any(|c| s.contains(c))).collect::<Vec<_>>().join(" ")
 }
 
 fn apply_counted_library_fraction_acquisition(headers: &[String], rows: &mut [Vec<String>], evidence: &DatasetEvidence) -> Vec<ValidationIssue> {
