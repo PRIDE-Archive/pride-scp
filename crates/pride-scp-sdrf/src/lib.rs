@@ -10844,7 +10844,8 @@ fn apply_sdrf_structural_defaults(
                     bio_idx
                 };
                 if let Some(i) = target.filter(|&i| {
-                    is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default())
+                    let current = row.get(i).map(String::as_str).unwrap_or_default();
+                    is_missing_cell_value(current) || (kind == "technical" && current.trim() == "1")
                 }) {
                     row[i] = number.to_string();
                     changed += 1;
@@ -10962,6 +10963,11 @@ fn colliding_replicate_type(text: &str, group_size: usize) -> Option<(String, us
             "technical",
             r"(?i)injected\s+(?:twice|in duplicate|in triplicate)",
         ),
+        (
+            "technical",
+            r"(?i)analyzed\s+in\s+(?:duplicate|triplicate)s?",
+        ),
+        ("technical", r"(?i)analyzed\s+in\s+(?:twice|three times)"),
     ];
     for (kind, pattern) in patterns {
         if let Some(caps) = Regex::new(pattern)
