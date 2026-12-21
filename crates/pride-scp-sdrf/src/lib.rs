@@ -12647,26 +12647,34 @@ fn apply_declared_taxon_row_identity(
         .join("\n");
     let text_cell_lines = crate::template_cell_lines::text_cell_lines(&project_text);
     let project_fallback = single_declared_specific_organism(&evidence.evidence).map(|(n, _)| n);
-    let title_taxon = evidence
-        .evidence
-        .iter()
-        .find(|item| item.source_kind == "pride_project" && item.source_label == "project:title")
-        .and_then(|item| {
-            let title = item.text.to_ascii_lowercase();
-            let matches = declared_map
-                .values()
-                .filter_map(|name| {
-                    let normalized = normalize_project_organism(name.clone()).to_ascii_lowercase();
-                    let words = normalized.split_whitespace().collect::<Vec<_>>();
-                    let full_name =
-                        words.len() >= 2 && title.contains(&format!("{} {}", words[0], words[1]));
-                    let staph_alias = normalized.starts_with("staphylococcus aureus")
-                        && (title.contains("staphylococcus aureus") || title.contains("s. aureus"));
-                    (full_name || staph_alias).then(|| name.clone())
+    let title_taxon = (declared_map.len() == 1)
+        .then(|| {
+            evidence
+                .evidence
+                .iter()
+                .find(|item| {
+                    item.source_kind == "pride_project" && item.source_label == "project:title"
                 })
-                .collect::<BTreeSet<_>>();
-            (matches.len() == 1).then(|| matches.into_iter().next().unwrap())
-        });
+                .and_then(|item| {
+                    let title = item.text.to_ascii_lowercase();
+                    let matches = declared_map
+                        .values()
+                        .filter_map(|name| {
+                            let normalized =
+                                normalize_project_organism(name.clone()).to_ascii_lowercase();
+                            let words = normalized.split_whitespace().collect::<Vec<_>>();
+                            let full_name = words.len() >= 2
+                                && title.contains(&format!("{} {}", words[0], words[1]));
+                            let staph_alias = normalized.starts_with("staphylococcus aureus")
+                                && (title.contains("staphylococcus aureus")
+                                    || title.contains("s. aureus"));
+                            (full_name || staph_alias).then(|| name.clone())
+                        })
+                        .collect::<BTreeSet<_>>();
+                    (matches.len() == 1).then(|| matches.into_iter().next().unwrap())
+                })
+        })
+        .flatten();
     let source_idx = header_first_index(headers, "source name");
     let evidence_text = evidence
         .evidence
@@ -12678,7 +12686,9 @@ fn apply_declared_taxon_row_identity(
     let uri_idx = header_first_index(headers, "comment[file uri]");
     let type_idx = header_first_index(headers, SC_SAMPLE_TYPE);
     let single_cell_line_taxon = single_cell_line_taxon(&evidence_text);
-    let project_cell_taxon = project_cell_source_taxon(&evidence_text);
+    let project_cell_taxon = (declared_map.len() == 1)
+        .then(|| project_cell_source_taxon(&evidence_text))
+        .flatten();
     let mixed_name =
         Regex::new(r"(?i)(?:^|[_\-\s])mix(?:[_\-.\s]|$)").expect("static mixed sample regex");
     let host_symbiont_taxon = if project_text
