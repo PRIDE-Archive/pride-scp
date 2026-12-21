@@ -3790,7 +3790,16 @@ pub(crate) fn project_to_templates(
     let tech_reps = injection_tech_reps;
     let acquisition =
         acquisition_from_text(facts).or_else(|| acquisition_from_evidence(&evidence.evidence));
-    let enzyme = protocol_enzyme(facts, &evidence.evidence);
+    let unknown_mixed_protease = evidence.evidence.iter().any(|item| {
+        let lower = item.text.to_ascii_lowercase();
+        (lower.contains("digest") || lower.contains("cleav") || lower.contains("proteol"))
+            && (lower.contains("fpxiii")
+                || lower.contains("fpx iii")
+                || lower.contains("aspergillopepsin"))
+    });
+    let enzyme = (!unknown_mixed_protease)
+        .then(|| protocol_enzyme(facts, &evidence.evidence))
+        .flatten();
     let files: Vec<String> = data_col
         .map(|j| project_rows.iter().map(|r| r[j].clone()).collect())
         .unwrap_or_default();
