@@ -11262,6 +11262,7 @@ fn apply_evidence_backed_biological_replicate(
 /// distinct-source rule and are assigned only when source identities are
 /// concrete and distinct. Explicit fraction tokens remain authoritative.
 /// Missing fractionation wording is not positive evidence for fraction `1`.
+/// Positive unfractionated or direct-injection wording is required.
 fn apply_sdrf_structural_defaults(
     headers: &[String],
     rows: &mut [Vec<String>],
@@ -11290,7 +11291,7 @@ fn apply_sdrf_structural_defaults(
         || text.contains("direct-injection")
         || text.contains("one-shot");
     let fractionated = text.contains("fractionation")
-        || text.contains("fractionated")
+        || (text.contains("fractionated") && !positive_unfractionated)
         || text.contains("scx")
         || text.contains("high-ph")
         || text.contains("high ph")
