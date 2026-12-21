@@ -12716,9 +12716,6 @@ fn apply_declared_taxon_row_identity(
     let protocol_source = protocol_sample_source_taxon(&evidence.evidence, &declared_map);
     let mut applied: BTreeMap<String, usize> = BTreeMap::new();
     for row in rows.iter_mut() {
-        if !row.get(org_idx).is_some_and(|v| unresolved(v)) {
-            continue;
-        }
         let source = cell(row, source_idx);
         let file = cell(row, file_idx);
         let archive = data_file_basename(&cell(row, uri_idx));
