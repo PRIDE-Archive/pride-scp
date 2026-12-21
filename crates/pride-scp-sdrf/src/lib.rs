@@ -11051,6 +11051,7 @@ fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: 
     let Some(root) = evidence_path.parent().and_then(Path::parent) else { return; };
     let dir = root.join("search_parameters").join(&evidence.accession);
     let Ok(entries) = fs::read_dir(dir) else { return; };
+    let mut project_enzymes = BTreeSet::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.to_string_lossy().ends_with(".search_params.row_metadata.tsv") { continue; }
@@ -11065,16 +11066,32 @@ fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: 
             let field = match get(fi).to_ascii_lowercase().as_str() {
                 "instrument" => "instrument",
                 "acquisition" | "acquisition_method" | "proteomics_data_acquisition_method" => "proteomics_data_acquisition_method",
+                "enzyme" | "cleavage_agent" | "cleavage agent" => "cleavage_agent_details",
                 _ => continue,
             };
             let raw = get(vi);
-            let value = if field == "proteomics_data_acquisition_method" {
+            let value = if field == "cleavage_agent_details" {
+                let r = raw.to_ascii_lowercase().replace('_', "-");
+                let v = if r.contains("trypsin") && r.contains("lys") { "Trypsin/Lys-C" }
+                    else if r.contains("chymotrypsin") { "Chymotrypsin" }
+                    else if r.contains("trypsin") { "Trypsin" }
+                    else if r.contains("lys-c") || r == "lysc" { "Lys-C" }
+                    else if r.contains("glu-c") || r.contains("v8-de") { "Glu-C" }
+                    else if r.contains("asp-n") { "Asp-N" }
+                    else if r.contains("arg-c") { "Arg-C" }
+                    else { continue };
+                if get(di).is_empty() { project_enzymes.insert(v.to_string()); }
+                v
+            } else if field == "proteomics_data_acquisition_method" {
                 if raw.contains("8") || raw.to_ascii_lowercase().contains("dd-ms2") || raw.to_ascii_lowercase().contains("top n") { "NT=data-dependent acquisition;AC=PRIDE:0000627" }
                 else if raw.contains("9") || raw.to_ascii_lowercase().contains("data independent") || raw.to_ascii_lowercase().contains("dia") { "NT=data-independent acquisition;AC=PRIDE:0000450" }
                 else { raw }
             } else { raw };
             evidence.metadata_scaffold.row_values.push(DepositorRowValue { data_file: get(di).into(), field: field.into(), value: value.into(), source: path.display().to_string() });
         }
+    }
+    if project_enzymes.len() == 1 {
+        evidence.metadata_scaffold.values.insert("cleavage_agent_details".into(), project_enzymes.into_iter().next().unwrap());
     }
 }
 
@@ -25615,6 +25632,31 @@ mod v18_generalization_tests {
             prideqc_runtime: None,
             template_context: Default::default(),
         }
+    }
+
+    #[test]
+    fn staged_search_enzyme_claims_map_and_require_project_agreement() {
+        let root = scratch("staged_search_enzyme");
+        let search = root.join("search_parameters/PXD000001");
+        fs::create_dir_all(&search).unwrap();
+        fs::write(
+            search.join("one.search_params.row_metadata.tsv"),
+            "accession\tdata_file\tfield\tvalue\tsource_file\nPXD000001\t\tenzyme\tTrypsin/Lys-C\tsearch.txt\n",
+        )
+        .unwrap();
+        let evidence_path = root.join("evidence/PXD000001.evidence.json");
+        fs::create_dir_all(evidence_path.parent().unwrap()).unwrap();
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        load_staged_search_row_claims(&mut evidence, &evidence_path);
+        assert_eq!(
+            evidence
+                .metadata_scaffold
+                .values
+                .get("cleavage_agent_details"),
+            Some(&"Trypsin/Lys-C".to_string())
+        );
+        assert_eq!(evidence.metadata_scaffold.row_values.len(), 1);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
