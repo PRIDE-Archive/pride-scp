@@ -3265,6 +3265,21 @@ fn protocol_enzyme(
     facts: &ProjectFacts,
     evidence: &[crate::EvidenceItem],
 ) -> Option<(String, String)> {
+    let unknown_mixed_protease = evidence.iter().any(|item| {
+        let lower = item.text.to_ascii_lowercase();
+        let digestion_context =
+            lower.contains("digest") || lower.contains("cleav") || lower.contains("proteol");
+        let unknown_protease = lower.contains("fpxiii")
+            || lower.contains("fpx iii")
+            || lower.contains("protease type xiii")
+            || lower.contains("aspergillopepsin")
+            || lower.contains("nepenthesin")
+            || lower.contains("rhizopuspepsin");
+        digestion_context && unknown_protease
+    });
+    if unknown_mixed_protease {
+        return None;
+    }
     let own = format!("{}\n{}", facts.sample_protocol, facts.data_protocol);
     // Some methods write the first and second digestion steps in prose that
     // does not repeat the exact "digested with" construction. Preserve both
@@ -6303,6 +6318,18 @@ mod tests {
             ..Default::default()
         };
         assert!(protocol_enzyme(&fpxiii, &[]).is_none());
+        let publication_fpxiii = crate::EvidenceItem {
+            id: "methods-fpxiii".into(),
+            source_kind: "manuscript_fulltext_methods".into(),
+            source_label: "publication_methods".into(),
+            text: "The protein was digested online by a pepsin/FPXIII mixed protease column."
+                .into(),
+        };
+        let pepsin_protocol = ProjectFacts {
+            sample_protocol: "digested with pepsin".into(),
+            ..Default::default()
+        };
+        assert!(protocol_enzyme(&pepsin_protocol, &[publication_fpxiii]).is_none());
         let chymotrypsin = ProjectFacts {
             sample_protocol: "digested with chymotrypsin".into(),
             ..Default::default()
