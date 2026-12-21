@@ -10926,15 +10926,25 @@ fn usable_sample_source(source: &str, file: &str) -> bool {
 }
 
 fn sample_stem(file: &str) -> String {
-    let stem = file
+    let mut stem = file
         .rsplit_once('.')
         .map(|(s, _)| s)
         .unwrap_or(file)
         .to_ascii_lowercase();
+    for ext in [".raw", ".baf", ".mzml", ".d", ".egg"] {
+        if let Some(stripped) = stem.strip_suffix(ext) {
+            stem = stripped.to_string();
+            break;
+        }
+    }
     let stem = Regex::new(r"(?i)(?:[_-](?:r|rep|tr|br)\d+)(?:[_-]\d{8}[_-]\d+)?$")
         .expect("sample replicate suffix regex")
         .replace(&stem, "")
         .to_string();
+    let lettered = Regex::new(r"(?i)([_-]\d+)[a-z]$").expect("lettered replicate suffix regex");
+    if lettered.is_match(&stem) {
+        return lettered.replace(&stem, "$1").to_string();
+    }
     Regex::new(r"(?i)(?:[_-](?:r|rep|tr|br)?\d+|[_-](?:[a-z]))$")
         .expect("sample replicate suffix regex")
         .replace(&stem, "")
