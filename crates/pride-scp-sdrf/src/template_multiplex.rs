@@ -489,7 +489,9 @@ mod tests {
     #[test]
     fn pooled_18o_internal_standard_is_two_channel_but_atp_is_not() {
         assert_eq!(
-            channels("10 ug of unlabeled peptides was mixed with 10 ug 18O-labeled internal standard"),
+            channels(
+                "10 ug of unlabeled peptides was mixed with 10 ug 18O-labeled internal standard"
+            ),
             Some(("18O", vec!["18o light".into(), "18o heavy".into()]))
         );
         assert!(channels("18O-labeled ATP was added to the reaction").is_none());

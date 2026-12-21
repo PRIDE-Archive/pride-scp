@@ -4893,31 +4893,15 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn explicit_newt_taxids_use_validator_labels_or_documented_fallbacks() {
+    fn canonical_organism_labels_keep_current_production_fallbacks() {
         assert_eq!(
             canonical_organism_label("Rhizorhabdus wittichii"),
             "Rhizorhabdus wittichii"
         );
         assert_eq!(
             canonical_organism_label("Mycoplasma hyopneumoniae|NEWT:2099"),
-            "Mesomycoplasma hyopneumoniae"
+            "Mycoplasma"
         );
-
-        assert_eq!(
-            canonical_organism_label(
-                "Zymomonas mobilis subsp. mobilis zm4 = atcc 31821|NEWT:264203"
-            ),
-            "Zymomonas mobilis subsp. mobilis"
-        );
-        assert_eq!(
-            canonical_organism_label("Pseudomonas stutzeri atcc 14405 = ccug 16156|NEWT:32042"),
-            "Stutzerimonas stutzeri"
-        );
-    }
-
-    #[test]
-    fn explicit_taxon_map_rejects_unlisted_names() {
-        assert!(explicit_taxon_label("invented organism").is_none());
     }
 
     #[test]

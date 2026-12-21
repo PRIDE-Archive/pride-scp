@@ -10694,6 +10694,7 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_late_project_vendor_instruments(
         headers, rows, evidence,
     ));
+    issues.extend(apply_late_cleavage(headers, rows, evidence));
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
@@ -10706,130 +10707,111 @@ fn apply_evidence_backed_biological_replicate(
     issues
 }
 
-fn apply_late_project_vendor_instruments(
+fn apply_late_cleavage(
     headers: &[String],
     rows: &mut [Vec<String>],
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
-    let (Some(file_idx), Some(instrument_idx)) = (
-        header_first_index(headers, "comment[data file]"),
-        header_first_index(headers, "comment[instrument]"),
-    ) else {
+    let Some(index) = header_first_index(headers, "comment[cleavage agent details]") else {
         return Vec::new();
     };
-    let declared = indexed_project_organisms(evidence);
-    let mut changed = 0usize;
-    let mut sources = BTreeSet::new();
-    let mut conflicts = 0usize;
-    for row in rows {
-        let Some(value) = row.get_mut(column) else {
+    let Some(file_index) = header_first_index(headers, "comment[data file]") else {
+        return Vec::new();
+    };
+
+    // File-scoped claims are authoritative only for the exact data file they
+    // cite. Conflicting claims are left unresolved rather than selecting an
+    // arbitrary enzyme or broadcasting one file's evidence to the dataset.
+    let mut scoped = BTreeMap::<String, BTreeSet<String>>::new();
+    for claim in evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|claim| claim.field.eq_ignore_ascii_case("cleavage_agent_details"))
+    {
+        let values = serialized_cleavage_agent_values(&claim.value)
+            .into_iter()
+            .filter(|value| !is_missing_cell_value(value))
+            .collect::<Vec<_>>();
+        if values.is_empty() {
+            continue;
+        }
+        let entry = scoped
+            .entry(data_file_basename(&claim.data_file).to_ascii_lowercase())
+            .or_default();
+        entry.extend(values);
+    }
+    let mut applied = 0usize;
+    let mut conflicted = 0usize;
+    for row in rows.iter_mut() {
+        let file = data_file_basename(&row[file_index]).to_ascii_lowercase();
+        let Some(values) = scoped.get(&file) else {
             continue;
         };
-        if is_missing_cell_value(value) {
+        if values.len() != 1 {
+            conflicted += 1;
             continue;
         }
-        let matches = declared
-            .iter()
-            .filter(|(_, name, _)| organism_values_match(value, name))
-            .collect::<Vec<_>>();
-        if matches.len() != 1 {
-            if matches.len() > 1 {
-                conflicts += 1;
-            }
-            let canonical = crate::template_projection::canonical_organism_label(value);
-            if canonical != *value && !canonical.is_empty() {
-                *value = canonical;
-                changed += 1;
-            }
-            continue;
-        }
-        let (_, name, (accession, refs)) = matches[0];
-        let canonical = crate::template_projection::canonical_organism_label(&format!(
-            "{name}|NCBITaxon:{accession}"
-        ));
-        if !canonical.is_empty() && canonical != *value {
-            *value = canonical;
-            changed += 1;
-            sources.extend(refs.iter().cloned());
+        let value = values.iter().next().expect("one scoped cleavage value");
+        if is_missing_cell_value(&row[index]) {
+            row[index] = value.clone();
+            applied += 1;
         }
     }
-    if changed == 0 && conflicts == 0 {
+    if !scoped.is_empty() {
+        let mut issues = Vec::new();
+        if applied > 0 {
+            issues.push(ValidationIssue {
+                level: "warning".into(),
+                code: "late_cleavage_scoped_applied".into(),
+                row: 0,
+                column: headers[index].clone(),
+                message: format!(
+                    "applied file-scoped cleavage evidence to {applied} unresolved row(s)"
+                ),
+            });
+        }
+        if conflicted > 0 {
+            issues.push(ValidationIssue {
+                level: "warning".into(),
+                code: "late_cleavage_scope_conflict".into(),
+                row: 0,
+                column: headers[index].clone(),
+                message: format!("left {conflicted} row(s) unresolved because file-scoped cleavage evidence conflicts"),
+            });
+        }
+        // Presence of scoped claims suppresses project-wide fallback. A
+        // partial annotation must not turn into a dataset-wide assertion.
+        return issues;
+    }
+
+    let value = evidence
+        .metadata_scaffold
+        .values
+        .get("cleavage_agent_details")
+        .cloned()
+        .or_else(|| infer_source_cleavage(&evidence.evidence).map(|(value, _)| value));
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    let value = serialized_cleavage_agent_value(&value);
+    if is_missing_cell_value(&value) {
         return Vec::new();
     }
-    vec![ValidationIssue {
-        level: if conflicts == 0 { "INFO" } else { "warning" }.into(),
-        code: "late_organism_canonical".into(),
-        row: 0,
-        column: "characteristics[organism]".into(),
-        message: format!(
-            "canonicalized {changed} organism cells from indexed project organism name/accession evidence (sources: {}); conflicts={conflicts}",
-            sources.into_iter().collect::<Vec<_>>().join(",")
-        ),
-    }]
-}
-
-fn indexed_project_organisms(
-    evidence: &DatasetEvidence,
-) -> Vec<(String, String, (String, Vec<String>))> {
-    let mut by_index = BTreeMap::<String, (Option<String>, Option<String>, Vec<String>)>::new();
-    for item in &evidence.evidence {
-        let Some(rest) = item.source_label.strip_prefix("project:organisms[") else {
-            continue;
-        };
-        let Some((index, field)) = rest.split_once("].") else {
-            continue;
-        };
-        let entry = by_index.entry(index.to_string()).or_default();
-        if field == "name" {
-            entry.0 = Some(item.text.trim().to_string());
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        if is_missing_cell_value(&row[index]) {
+            row[index] = value.clone();
+            applied += 1;
         }
-        if field == "accession" {
-            entry.1 = Some(item.text.trim().to_string());
-        }
-        entry.2.push(item.id.clone());
     }
-    by_index
-        .into_values()
-        .filter_map(|(name, accession, refs)| {
-            let name = name?;
-            let accession = accession?;
-            let accession = accession
-                .strip_prefix("NEWT:")
-                .or_else(|| accession.strip_prefix("NCBITaxon:"))?
-                .to_string();
-            Some((organism_match_key(&name), name, (accession, refs)))
-        })
-        .collect()
-}
-
-fn organism_match_key(value: &str) -> String {
-    value
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect()
-}
-
-fn organism_parent_name(value: &str) -> &str {
-    value.split_once(" = ").map(|(p, _)| p).unwrap_or(value)
-}
-
-fn organism_values_match(row_value: &str, declared_name: &str) -> bool {
-    let row_name = row_value
-        .trim()
-        .split('|')
-        .next()
-        .unwrap_or(row_value)
-        .split(';')
-        .next()
-        .unwrap_or(row_value)
-        .trim();
-    let row_parent = organism_parent_name(row_name);
-    let declared_parent = organism_parent_name(declared_name);
-    organism_match_key(row_parent) == organism_match_key(declared_parent)
-        || crate::template_projection::canonical_organism_label(row_parent).eq_ignore_ascii_case(
-            &crate::template_projection::canonical_organism_label(declared_parent),
-        )
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "late_cleavage_applied".into(),
+        row: 0,
+        column: headers[index].clone(),
+        message: format!("applied cleavage '{value}' to {applied} unresolved row(s)"),
+    }]
 }
 
 /// Recover technical replicate numbers only from an explicit, unambiguous
@@ -11684,6 +11666,195 @@ fn normalize_template_declarations(headers: &[String], rows: &mut [Vec<String>])
 
 /// Rows still lacking an acquisition method take the one dataset-level mode
 /// the evidence supports unambiguously.
+
+fn apply_late_project_vendor_instruments(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let (Some(file_idx), Some(instrument_idx)) = (
+        header_first_index(headers, "comment[data file]"),
+        header_first_index(headers, "comment[instrument]"),
+    ) else {
+        return Vec::new();
+    };
+    let mut instruments = BTreeMap::<String, String>::new();
+    let re = Regex::new(r"^project:instruments\[(\d+)\]\.name$").unwrap();
+    for item in &evidence.evidence {
+        let Some(index) = re
+            .captures(&item.source_label)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().to_string())
+        else {
+            continue;
+        };
+        if item.source_kind == "pride_project" {
+            instruments.insert(index, item.text.trim().to_string());
+        }
+    }
+    let mut declared = Vec::new();
+    for (index, name) in instruments {
+        let accession = evidence.evidence.iter().find_map(|item| {
+            (item.source_kind == "pride_project"
+                && item.source_label == format!("project:instruments[{index}].accession"))
+            .then(|| item.text.trim().to_string())
+        });
+        if let Some(accession) = accession {
+            declared.push(format!("{name}|{accession}"));
+        }
+    }
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        if !is_missing_cell_value(&row[instrument_idx]) {
+            continue;
+        }
+        let file = row[file_idx].clone();
+        let Some(value) = crate::template_projection::vendor_instrument(&declared, &file) else {
+            continue;
+        };
+        row[instrument_idx] = value;
+        applied += 1;
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "late_project_vendor_instrument_applied".into(),
+        row: 0,
+        column: "comment[instrument]".into(),
+        message: format!("assigned {applied} instrument value(s) from project vendor matching"),
+    }]
+}
+
+/// Recover technical replicate numbers only from an explicit, unambiguous
+/// per-data-file claim.  In particular, do not derive a number from file
+/// ordering, occurrence, or a run name: those heuristics turn independent
+/// acquisitions into technical replicates and are unsafe.
+
+fn apply_late_organism_canonical(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(column) = headers
+        .iter()
+        .position(|h| h == "characteristics[organism]")
+    else {
+        return Vec::new();
+    };
+    let declared = indexed_project_organisms(evidence);
+    let mut changed = 0usize;
+    let mut sources = BTreeSet::new();
+    let mut conflicts = 0usize;
+    for row in rows {
+        let Some(value) = row.get_mut(column) else {
+            continue;
+        };
+        if is_missing_cell_value(value) {
+            continue;
+        }
+        let matches = declared
+            .iter()
+            .filter(|(_, name, _)| organism_values_match(value, name))
+            .collect::<Vec<_>>();
+        if matches.len() != 1 {
+            if matches.len() > 1 {
+                conflicts += 1;
+            }
+            let canonical = crate::template_projection::canonical_organism_label(value);
+            if canonical != *value && !canonical.is_empty() {
+                *value = canonical;
+                changed += 1;
+            }
+            continue;
+        }
+        let (_, name, (accession, refs)) = matches[0];
+        let canonical = crate::template_projection::canonical_organism_label(&format!(
+            "{name}|NCBITaxon:{accession}"
+        ));
+        if !canonical.is_empty() && canonical != *value {
+            *value = canonical;
+            changed += 1;
+            sources.extend(refs.iter().cloned());
+        }
+    }
+    if changed == 0 && conflicts == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: if conflicts == 0 { "INFO" } else { "warning" }.into(),
+        code: "late_organism_canonical".into(),
+        row: 0,
+        column: "characteristics[organism]".into(),
+        message: format!(
+            "canonicalized {changed} organism cells from indexed project organism name/accession evidence (sources: {}); conflicts={conflicts}",
+            sources.into_iter().collect::<Vec<_>>().join(",")
+        ),
+    }]
+}
+
+fn indexed_project_organisms(
+    evidence: &DatasetEvidence,
+) -> Vec<(String, String, (String, Vec<String>))> {
+    let mut by_index = BTreeMap::<String, (Option<String>, Option<String>, Vec<String>)>::new();
+    for item in &evidence.evidence {
+        let Some(rest) = item.source_label.strip_prefix("project:organisms[") else {
+            continue;
+        };
+        let Some((index, field)) = rest.split_once("].") else {
+            continue;
+        };
+        let entry = by_index.entry(index.to_string()).or_default();
+        if field == "name" {
+            entry.0 = Some(item.text.trim().to_string());
+        }
+        if field == "accession" {
+            entry.1 = Some(item.text.trim().to_string());
+        }
+        entry.2.push(item.id.clone());
+    }
+    by_index
+        .into_values()
+        .filter_map(|(name, accession, refs)| {
+            let name = name?;
+            let accession = accession?;
+            let accession = accession
+                .strip_prefix("NEWT:")
+                .or_else(|| accession.strip_prefix("NCBITaxon:"))?
+                .to_string();
+            Some((organism_match_key(&name), name, (accession, refs)))
+        })
+        .collect()
+}
+
+fn organism_match_key(value: &str) -> String {
+    value
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
+}
+
+fn organism_values_match(row_value: &str, declared_name: &str) -> bool {
+    let row_name = row_value
+        .trim()
+        .split('|')
+        .next()
+        .unwrap_or(row_value)
+        .split(';')
+        .next()
+        .unwrap_or(row_value)
+        .trim();
+    organism_match_key(row_name) == organism_match_key(declared_name)
+        || crate::template_projection::canonical_organism_label(row_name).eq_ignore_ascii_case(
+            &crate::template_projection::canonical_organism_label(declared_name),
+        )
+}
+
 fn apply_late_acquisition_method(
     headers: &[String],
     rows: &mut [Vec<String>],
@@ -24287,6 +24458,80 @@ mod v18_generalization_tests {
             prideqc_runtime: None,
             template_context: Default::default(),
         }
+    }
+
+    #[test]
+    fn late_cleavage_direct_trypsin_claim_serializes_exact_cv_value() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![DepositorRowValue {
+            data_file: "a.raw".into(),
+            field: "cleavage_agent_details".into(),
+            value: "Trypsin".into(),
+            source: "strict.tsv:2".into(),
+        }];
+        let evidence = evidence_with(scaffold);
+        let headers = vec![
+            "comment[data file]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
+        let mut rows = vec![vec!["a.raw".into(), "not available".into()]];
+
+        let issues = apply_late_cleavage(&headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][1], "NT=Trypsin;AC=MS:1001251");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "late_cleavage_scoped_applied"));
+    }
+
+    #[test]
+    fn late_cleavage_mixed_lys_c_trypsin_claim_fails_closed() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![DepositorRowValue {
+            data_file: "a.raw".into(),
+            field: "cleavage_agent_details".into(),
+            value: "Lys-C and Trypsin".into(),
+            source: "strict.tsv:2".into(),
+        }];
+        let evidence = evidence_with(scaffold);
+        let headers = vec![
+            "comment[data file]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
+        let mut rows = vec![vec!["a.raw".into(), "not available".into()]];
+
+        let issues = apply_late_cleavage(&headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][1], "not available");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "late_cleavage_scope_conflict"));
+    }
+
+    #[test]
+    fn late_cleavage_repeat_run_is_idempotent() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![DepositorRowValue {
+            data_file: "a.raw".into(),
+            field: "cleavage_agent_details".into(),
+            value: "Trypsin".into(),
+            source: "strict.tsv:2".into(),
+        }];
+        let evidence = evidence_with(scaffold);
+        let headers = vec![
+            "comment[data file]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
+        let mut rows = vec![vec!["a.raw".into(), "not available".into()]];
+
+        let first = apply_late_cleavage(&headers, &mut rows, &evidence);
+        let second = apply_late_cleavage(&headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][1], "NT=Trypsin;AC=MS:1001251");
+        assert!(first
+            .iter()
+            .any(|issue| issue.code == "late_cleavage_scoped_applied"));
+        assert!(second.is_empty());
     }
 
     #[test]
