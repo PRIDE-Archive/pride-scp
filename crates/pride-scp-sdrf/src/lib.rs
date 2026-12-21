@@ -11890,6 +11890,7 @@ fn apply_late_acquisition_method(
         &evidence.evidence,
     );
     let mut issues = named;
+    issues.extend(apply_mixed_filename_acquisition_rows(headers, rows, evidence));
     let split = late_library_acquisition::apply_library_dda_sample_dia_rows(
         headers,
         rows,
@@ -11959,6 +11960,17 @@ fn apply_late_acquisition_method(
         ),
     });
     issues
+}
+
+fn apply_mixed_filename_acquisition_rows(headers: &[String], rows: &mut [Vec<String>], evidence: &DatasetEvidence) -> Vec<ValidationIssue> {
+    let (Some(acq), Some(file)) = (header_first_index(headers, "comment[proteomics data acquisition method]"), header_first_index(headers, "comment[data file]")) else { return Vec::new(); };
+    let (has_dda, has_dia) = evidence.evidence.iter().fold((false, false), |(a,b), item| { let t=item.text.to_ascii_lowercase(); let (d,i,_,_)=acquisition_mentions(&t); (a||d,b||i) });
+    if !(has_dda && has_dia) { return Vec::new(); }
+    let mut changed=0; let mut tagged=Vec::new();
+    for row in rows.iter() { let ts=archive_name_tokens(&data_file_basename(&row[file])); if ts.iter().any(|t| matches!(t.as_str(),"dda"|"ddapasef")){tagged.push(true)} else if ts.iter().any(|t| matches!(t.as_str(),"dia"|"diapasef"|"swath"|"mse")){tagged.push(false)} }
+    let complement=tagged.len()>0 && tagged.iter().all(|x|*x==tagged[0]);
+    for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[acq])) { let ts=archive_name_tokens(&data_file_basename(&row[file])); let mode=if ts.iter().any(|t| matches!(t.as_str(),"dia"|"diapasef"|"swath"|"mse")){Some("NT=data-independent acquisition;AC=PRIDE:0000450")} else if ts.iter().any(|t|matches!(t.as_str(),"dda"|"ddapasef")){Some("NT=data-dependent acquisition;AC=PRIDE:0000627")} else if complement {Some(if tagged[0]{"NT=data-independent acquisition;AC=PRIDE:0000450"}else{"NT=data-dependent acquisition;AC=PRIDE:0000627"})} else {None}; if let Some(v)=mode{row[acq]=v.into();changed+=1;} }
+    if changed==0 {Vec::new()} else {vec![ValidationIssue{level:"warning".into(),code:"mixed_filename_acquisition_applied".into(),row:0,column:headers[acq].clone(),message:format!("assigned {changed} mixed-mode rows from filename tokens/complement")}]}
 }
 
 fn infer_explicit_text_acquisition(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
