@@ -6048,6 +6048,14 @@ fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String,
 
 fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
     let mut terms = BTreeSet::new();
+    let digestion = hay.contains("digest")
+        || hay.contains("cleav")
+        || hay.contains("proteol");
+    // An unresolved second protease must not be reduced to a partial PepsinA
+    // claim, and trypsin used for cell detachment is not sample digestion.
+    if hay.contains("fpxiii") || hay.contains("fpx iii") || hay.contains("aspergillopepsin") {
+        return terms;
+    }
     let patterns = [
         ("lys-c", "Lys-C"),
         ("lys c", "Lys-C"),
@@ -6069,7 +6077,9 @@ fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
         ("thermolysin", "Thermolysin"),
     ];
     for (needle, term) in patterns {
-        if hay.contains(needle) {
+        if hay.contains(needle)
+            && (term != "trypsin" || digestion)
+        {
             terms.insert(term);
         }
     }
