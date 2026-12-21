@@ -6083,6 +6083,9 @@ fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
             terms.insert(term);
         }
     }
+    if digestion && hay.contains("trypsin") {
+        terms.insert("trypsin");
+    }
     terms
 }
 
