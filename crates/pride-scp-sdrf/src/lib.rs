@@ -13536,12 +13536,17 @@ fn apply_late_acquisition_method(
     if !rows.iter().any(|row| is_missing_cell_value(&row[j])) {
         return Vec::new();
     }
+    let mut issues = Vec::new();
+    issues.extend(apply_uniform_rawheader_acquisition(headers, rows, evidence));
+    if !rows.iter().any(|row| is_missing_cell_value(&row[j])) {
+        return issues;
+    }
     let named = late_library_acquisition::apply_file_named_acquisition_rows(
         headers,
         rows,
         &evidence.evidence,
     );
-    let mut issues = named;
+    issues.extend(named);
     if scoped_applied > 0 {
         issues.push(ValidationIssue {
             level: "warning".into(),
@@ -13685,6 +13690,63 @@ fn apply_late_acquisition_method(
         ),
     });
     issues
+}
+
+/// Broadcast a raw-header acquisition claim only when the complete acquisition
+/// claim set is exactly one value and no other acquisition claim disagrees.
+fn apply_uniform_rawheader_acquisition(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(acq) = header_first_index(headers, "comment[proteomics data acquisition method]") else {
+        return Vec::new();
+    };
+    let is_acquisition = |claim: &&DepositorRowValue| {
+        claim.field.eq_ignore_ascii_case("proteomics_data_acquisition_method")
+            || claim.field.eq_ignore_ascii_case("acquisition_method")
+    };
+    let rawheader_values = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(is_acquisition)
+        .filter(|claim| claim.source.to_ascii_lowercase().contains("rawheader"))
+        .map(|claim| serialized_acquisition_value(&claim.value))
+        .filter(|value| !value.is_empty() && !is_missing_cell_value(value))
+        .collect::<BTreeSet<_>>();
+    if rawheader_values.len() != 1 {
+        return Vec::new();
+    }
+    let value = rawheader_values.into_iter().next().unwrap();
+    let all_claim_values = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(is_acquisition)
+        .map(|claim| serialized_acquisition_value(&claim.value))
+        .filter(|claim| !claim.is_empty() && !is_missing_cell_value(claim))
+        .collect::<BTreeSet<_>>();
+    if all_claim_values.len() != 1 || !all_claim_values.contains(&value) {
+        return Vec::new();
+    }
+    let mut applied = 0usize;
+    for row in rows.iter_mut().filter(|row| is_missing_cell_value(&row[acq])) {
+        row[acq] = value.clone();
+        applied += 1;
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "late_uniform_rawheader_acquisition_applied".into(),
+        row: 0,
+        column: headers[acq].clone(),
+        message: format!(
+            "filled {applied} acquisition cell(s) with {value}; provenance=uniform raw-header acquisition"
+        ),
+    }]
 }
 
 fn unambiguous_experiment_type_dia(evidence: &DatasetEvidence) -> Option<&'static str> {
@@ -19880,6 +19942,41 @@ pub fn audit_sdrf_sources(opts: SdrfAuditOptions) -> Result<SdrfAuditSummary> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn uniform_acquisition_evidence(values: &[(&str, &str, &str)]) -> DatasetEvidence {
+        DatasetEvidence {
+            accession: "PXDTEST".into(), project_json_path: String::new(),
+            files_json_path: String::new(), existing_sdrf_path: String::new(),
+            raw_files: Vec::new(), study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold { row_values: values.iter().map(|(field, value, source)| DepositorRowValue {
+                data_file: String::new(), field: (*field).into(), value: (*value).into(), source: (*source).into(),
+            }).collect(), ..Default::default() },
+            evidence: Vec::new(), manuscript_sources: Vec::new(), annotation_sources: Vec::new(),
+            prideqc_runtime: None, template_context: TemplateContext::default(),
+        }
+    }
+
+    #[test]
+    fn uniform_rawheader_acquisition_gate_is_fail_closed_and_preserves_values() {
+        let headers = vec!["comment[proteomics data acquisition method]".into()];
+        let dda = "NT=data-dependent acquisition;AC=PRIDE:0000627";
+        let mut rows = vec![vec!["not available".into()], vec![dda.into()]];
+        let evidence = uniform_acquisition_evidence(&[("acquisition_method", dda, "rawheader/file.raw")]);
+        let issues = apply_uniform_rawheader_acquisition(&headers, &mut rows, &evidence);
+        assert_eq!(rows, vec![vec![dda.to_string()], vec![dda.to_string()]]);
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].message.contains("uniform raw-header acquisition"));
+
+        let mixed = uniform_acquisition_evidence(&[("acquisition_method", dda, "rawheader/file.raw"), ("proteomics_data_acquisition_method", "NT=data-independent acquisition;AC=PRIDE:0000450", "rawheader/other.raw")]);
+        let mut mixed_rows = vec![vec!["not available".into()]];
+        assert!(apply_uniform_rawheader_acquisition(&headers, &mut mixed_rows, &mixed).is_empty());
+        assert_eq!(mixed_rows[0][0], "not available");
+
+        let absent = uniform_acquisition_evidence(&[]);
+        let mut absent_rows = vec![vec!["not available".into()]];
+        assert!(apply_uniform_rawheader_acquisition(&headers, &mut absent_rows, &absent).is_empty());
+        assert_eq!(absent_rows[0][0], "not available");
+    }
 
     fn tmp() -> PathBuf {
         let stamp = SystemTime::now()
