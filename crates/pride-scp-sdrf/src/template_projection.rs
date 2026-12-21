@@ -3437,7 +3437,10 @@ const TRYPSIN: &str = "NT=Trypsin;AC=MS:1001251";
 const ENZYMES: &[(&str, &str)] = &[
     // `[RK]|{P}` is the X!Tandem/GPM cleavage rule of trypsin (after R or K,
     // not before P).
-    (r"\btrypsin\b|\btryptic\b|\[(?:rk|kr)\]\|\{p\}", TRYPSIN),
+    (
+        r"\btrypsin\b|\btryptic\b|\btryplys[- ]?c\b|\[(?:rk|kr)\]\|\{p\}",
+        TRYPSIN,
+    ),
     (
         r"\blys[- ]?c\b|lysyl endopeptidase",
         "NT=Lys-C;AC=MS:1001309",
