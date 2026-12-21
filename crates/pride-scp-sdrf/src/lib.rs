@@ -10920,7 +10920,7 @@ fn apply_late_label_normalization(
                         > 2;
                     let identical_sixplex_workflows = all_text.contains("tmt6plex")
                         && all_text.contains("iodo-tmt-sixplex")
-                        && !explicit_label_free
+                        && (!explicit_label_free || reagent_present)
                         && !dimethyl_design;
                     let has_mixed_workflows = explicit_label_free || scheme_count > 1;
                     let has_unlabeled_files = rows.iter().any(|r| {
