@@ -2644,6 +2644,7 @@ const DEPOSITOR_ROW_FIELDS: &[&str] = &[
     "organism",
     "label_channels",
     "proteomics_data_acquisition_method",
+    "acquisition_method",
     "instrument",
     "target_sample",
     // Used only by template mode (`template_projection`).
@@ -4290,7 +4291,7 @@ fn apply_depositor_row_values(
     });
     let raw_header_acq_complete = rows.iter().all(|row| {
         let file = row.get(data_idx).map(String::as_str).unwrap_or("");
-        row_values.iter().any(|v| v.field.eq_ignore_ascii_case("proteomics_data_acquisition_method") && v.source.to_ascii_lowercase().contains("rawheader") && normalized_data_file_aliases(&v.data_file).iter().any(|a| normalized_data_file_aliases(file).contains(a)) )
+        row_values.iter().any(|v| (v.field.eq_ignore_ascii_case("proteomics_data_acquisition_method") || v.field.eq_ignore_ascii_case("acquisition_method")) && v.source.to_ascii_lowercase().contains("rawheader") && normalized_data_file_aliases(&v.data_file).iter().any(|a| normalized_data_file_aliases(file).contains(a)) )
     });
     let mut sources = BTreeSet::new();
     // Columns whose cells are one value on every row. A depositor table that
@@ -4362,7 +4363,7 @@ fn apply_depositor_row_values(
                 }
                 let current = row[j].trim().to_string();
                 if item.field.eq_ignore_ascii_case("instrument") && item.source.to_ascii_lowercase().contains("rawheader") && !raw_header_complete && !is_missing_cell_value(&current) { continue; }
-                if item.field.eq_ignore_ascii_case("proteomics_data_acquisition_method") && item.source.to_ascii_lowercase().contains("rawheader") && !raw_header_acq_complete && !is_missing_cell_value(&current) { continue; }
+                if (item.field.eq_ignore_ascii_case("proteomics_data_acquisition_method") || item.field.eq_ignore_ascii_case("acquisition_method")) && item.source.to_ascii_lowercase().contains("rawheader") && !raw_header_acq_complete && !is_missing_cell_value(&current) { continue; }
                 let project_level = evidence
                     .metadata_scaffold
                     .values
@@ -4827,6 +4828,11 @@ fn canonical_depositor_value(
     match field {
         "organism" => canonical_depositor_organism(v, evidence),
         "proteomics_data_acquisition_method" | "acquisition_method" => {
+            if v.eq_ignore_ascii_case("NT=data-dependent acquisition;AC=PRIDE:0000627")
+                || v.eq_ignore_ascii_case("NT=data-independent acquisition;AC=PRIDE:0000450")
+            {
+                return Some(serialized_acquisition_value(v));
+            }
             let head = v
                 .split(|c| c == '(' || c == ',')
                 .next()
