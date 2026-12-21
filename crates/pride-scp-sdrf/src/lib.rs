@@ -10701,6 +10701,10 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_late_organism_canonical(headers, rows, evidence));
     issues.extend(apply_explicit_technical_replicates(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
+    // Row-scoped depositor/search evidence may fill an organism after the first
+    // canonicalization pass. Normalize again so stale aliases cannot bypass the
+    // taxid/name map.
+    issues.extend(apply_late_organism_canonical(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
     ));
