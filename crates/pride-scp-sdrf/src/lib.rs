@@ -6033,7 +6033,7 @@ fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String,
         acquisition_text_is_dda(hay)
     });
     let dia_refs = refs_for_predicate(evidence, "proteomics_data_acquisition_method", |hay| {
-        acquisition_text_is_dia(hay) || hay.contains(" dia ")
+        acquisition_text_is_dia(hay)
     });
     match (dda_refs.is_empty(), dia_refs.is_empty()) {
         (false, true) => Some((
@@ -12034,7 +12034,7 @@ fn apply_mixed_filename_acquisition_rows(headers: &[String], rows: &mut [Vec<Str
     let mut changed=0; let mut tagged=Vec::new();
     for row in rows.iter() { let ts=archive_name_tokens(&data_file_basename(&row[file])); if ts.iter().any(|t| matches!(t.as_str(),"dda"|"ddapasef")){tagged.push(true)} else if ts.iter().any(|t| matches!(t.as_str(),"dia"|"diapasef"|"swath"|"mse")){tagged.push(false)} }
     let complement=tagged.len()>0 && tagged.iter().all(|x|*x==tagged[0]);
-    for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[acq])) { let ts=archive_name_tokens(&data_file_basename(&row[file])); let mode=if ts.iter().any(|t| matches!(t.as_str(),"dia"|"diapasef"|"swath"|"mse")){Some("NT=data-independent acquisition;AC=PRIDE:0000450")} else if ts.iter().any(|t|matches!(t.as_str(),"dda"|"ddapasef")){Some("NT=data-dependent acquisition;AC=PRIDE:0000627")} else if complement {Some(if tagged[0]{"NT=data-independent acquisition;AC=PRIDE:0000450"}else{"NT=data-dependent acquisition;AC=PRIDE:0000627"})} else {None}; if let Some(v)=mode{row[acq]=v.into();changed+=1;} }
+    for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[acq])) { let ts=archive_name_tokens(&data_file_basename(&row[file])); let is_dia=ts.iter().any(|t| matches!(t.as_str(),"dia"|"diapasef"|"swath"|"mse")); let is_dda=ts.iter().any(|t|matches!(t.as_str(),"dda"|"ddapasef")); let mode=if is_dia && is_dda { None } else if is_dia {Some("NT=data-independent acquisition;AC=PRIDE:0000450")} else if is_dda {Some("NT=data-dependent acquisition;AC=PRIDE:0000627")} else if complement {Some(if tagged[0]{"NT=data-independent acquisition;AC=PRIDE:0000450"}else{"NT=data-dependent acquisition;AC=PRIDE:0000627"})} else {None}; if let Some(v)=mode{row[acq]=v.into();changed+=1;} }
     if changed==0 {Vec::new()} else {vec![ValidationIssue{level:"warning".into(),code:"mixed_filename_acquisition_applied".into(),row:0,column:headers[acq].clone(),message:format!("assigned {changed} mixed-mode rows from filename tokens/complement")}]}
 }
 
@@ -12090,7 +12090,9 @@ fn acquisition_mentions(text: &str) -> (bool, bool, bool, bool) {
         || text.contains("data independent")
         || text.contains("swath")
         || text.contains("diapasef")
-        || (text.contains("mse") && !text.contains("mean squared error"));
+        || (Regex::new(r"\bmse\b").unwrap().is_match(text)
+            && !text.contains("mean squared error")
+            && !text.contains("mean-squared error"));
     let prm = text.contains("parallel reaction monitoring") || has("prm");
     let srm = text.contains("selected reaction monitoring")
         || text.contains("multiple reaction monitoring")
