@@ -16,6 +16,7 @@ fn source_text(facts: &ProjectFacts) -> String {
 }
 
 fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
+    let text = text.to_ascii_lowercase();
     // Explicit light/heavy dimethyl chemistry with a +28/+36 treatment pair
     // is a dimethyl duplex even when the depositor does not spell out a
     // numeric plex in the quantification method. Do not trigger on a bare
