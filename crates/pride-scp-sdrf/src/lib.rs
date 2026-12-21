@@ -10697,6 +10697,7 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
+    issues.extend(apply_late_organism_canonical(headers, rows, evidence));
     issues.extend(apply_explicit_technical_replicates(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
@@ -10716,56 +10717,113 @@ fn apply_late_project_vendor_instruments(
     ) else {
         return Vec::new();
     };
-    let mut instruments = BTreeMap::<String, String>::new();
-    let re = Regex::new(r"^project:instruments\[(\d+)\]\.name$").unwrap();
-    for item in &evidence.evidence {
-        let Some(index) = re
-            .captures(&item.source_label)
-            .and_then(|c| c.get(1))
-            .map(|m| m.as_str().to_string())
-        else {
+    let declared = indexed_project_organisms(evidence);
+    let mut changed = 0usize;
+    let mut sources = BTreeSet::new();
+    let mut conflicts = 0usize;
+    for row in rows {
+        let Some(value) = row.get_mut(column) else {
             continue;
         };
-        if item.source_kind == "pride_project" {
-            instruments.insert(index, item.text.trim().to_string());
-        }
-    }
-    let mut declared = Vec::new();
-    for (index, name) in instruments {
-        let accession = evidence.evidence.iter().find_map(|item| {
-            (item.source_kind == "pride_project"
-                && item.source_label == format!("project:instruments[{index}].accession"))
-            .then(|| item.text.trim().to_string())
-        });
-        if let Some(accession) = accession {
-            declared.push(format!("{name}|{accession}"));
-        }
-    }
-    if declared.is_empty() {
-        return Vec::new();
-    }
-    let mut applied = 0usize;
-    for row in rows.iter_mut() {
-        if !is_missing_cell_value(&row[instrument_idx]) {
+        if is_missing_cell_value(value) {
             continue;
         }
-        let file = row[file_idx].clone();
-        let Some(value) = crate::template_projection::vendor_instrument(&declared, &file) else {
+        let matches = declared
+            .iter()
+            .filter(|(_, name, _)| organism_values_match(value, name))
+            .collect::<Vec<_>>();
+        if matches.len() != 1 {
+            if matches.len() > 1 {
+                conflicts += 1;
+            }
+            let canonical = crate::template_projection::canonical_organism_label(value);
+            if canonical != *value && !canonical.is_empty() {
+                *value = canonical;
+                changed += 1;
+            }
             continue;
-        };
-        row[instrument_idx] = value;
-        applied += 1;
+        }
+        let (_, name, (accession, refs)) = matches[0];
+        let canonical = crate::template_projection::canonical_organism_label(&format!(
+            "{name}|NCBITaxon:{accession}"
+        ));
+        if !canonical.is_empty() && canonical != *value {
+            *value = canonical;
+            changed += 1;
+            sources.extend(refs.iter().cloned());
+        }
     }
-    if applied == 0 {
+    if changed == 0 && conflicts == 0 {
         return Vec::new();
     }
     vec![ValidationIssue {
-        level: "warning".into(),
-        code: "late_project_vendor_instrument_applied".into(),
+        level: if conflicts == 0 { "INFO" } else { "warning" }.into(),
+        code: "late_organism_canonical".into(),
         row: 0,
-        column: "comment[instrument]".into(),
-        message: format!("assigned {applied} instrument value(s) from project vendor matching"),
+        column: "characteristics[organism]".into(),
+        message: format!(
+            "canonicalized {changed} organism cells from indexed project organism name/accession evidence (sources: {}); conflicts={conflicts}",
+            sources.into_iter().collect::<Vec<_>>().join(",")
+        ),
     }]
+}
+
+fn indexed_project_organisms(
+    evidence: &DatasetEvidence,
+) -> Vec<(String, String, (String, Vec<String>))> {
+    let mut by_index = BTreeMap::<String, (Option<String>, Option<String>, Vec<String>)>::new();
+    for item in &evidence.evidence {
+        let Some(rest) = item.source_label.strip_prefix("project:organisms[") else {
+            continue;
+        };
+        let Some((index, field)) = rest.split_once("].") else {
+            continue;
+        };
+        let entry = by_index.entry(index.to_string()).or_default();
+        if field == "name" {
+            entry.0 = Some(item.text.trim().to_string());
+        }
+        if field == "accession" {
+            entry.1 = Some(item.text.trim().to_string());
+        }
+        entry.2.push(item.id.clone());
+    }
+    by_index
+        .into_values()
+        .filter_map(|(name, accession, refs)| {
+            let name = name?;
+            let accession = accession?;
+            let accession = accession
+                .strip_prefix("NEWT:")
+                .or_else(|| accession.strip_prefix("NCBITaxon:"))?
+                .to_string();
+            Some((organism_match_key(&name), name, (accession, refs)))
+        })
+        .collect()
+}
+
+fn organism_match_key(value: &str) -> String {
+    value
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
+}
+
+fn organism_values_match(row_value: &str, declared_name: &str) -> bool {
+    let row_name = row_value
+        .trim()
+        .split('|')
+        .next()
+        .unwrap_or(row_value)
+        .split(';')
+        .next()
+        .unwrap_or(row_value)
+        .trim();
+    organism_match_key(row_name) == organism_match_key(declared_name)
+        || crate::template_projection::canonical_organism_label(row_name).eq_ignore_ascii_case(
+            &crate::template_projection::canonical_organism_label(declared_name),
+        )
 }
 
 /// Recover technical replicate numbers only from an explicit, unambiguous
