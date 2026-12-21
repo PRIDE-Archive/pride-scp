@@ -12588,10 +12588,7 @@ fn apply_late_project_vendor_instruments(
     let mut scoped = BTreeMap::<String, BTreeSet<String>>::new();
     for claim in &evidence.metadata_scaffold.row_values {
         if claim.field.eq_ignore_ascii_case("instrument") {
-            scoped
-                .entry(data_file_basename(&claim.data_file).to_ascii_lowercase())
-                .or_default()
-                .insert(claim.value.clone());
+            for alias in normalized_data_file_aliases(&claim.data_file) { scoped.entry(alias).or_default().insert(claim.value.clone()); }
         }
     }
     let derived_key = |name: &str| {
@@ -12603,7 +12600,16 @@ fn apply_late_project_vendor_instruments(
         (f.ends_with(".raw") && !is_missing_cell_value(&r[instrument_idx]))
             .then(|| (derived_key(&f), r[instrument_idx].clone()))
     }).collect::<BTreeMap<_, _>>();
+    let complete_staged = rows.iter().all(|row| normalized_data_file_aliases(&row[file_idx]).iter().any(|a| scoped.contains_key(a)));
+    let mut conflicts = 0usize;
     for row in rows.iter_mut() {
+        let aliases = normalized_data_file_aliases(&row[file_idx]);
+        let mut staged = BTreeSet::new(); for alias in &aliases { if let Some(v) = scoped.get(alias) { staged.extend(v.iter().cloned()); } }
+        if staged.len() == 1 && !is_missing_cell_value(&row[instrument_idx]) {
+            if complete_staged { row[instrument_idx] = staged.into_iter().next().unwrap(); applied += 1; }
+            else { conflicts += 1; }
+            continue;
+        }
         if !is_missing_cell_value(&row[instrument_idx]) {
             continue;
         }
@@ -12614,12 +12620,10 @@ fn apply_late_project_vendor_instruments(
                 row[instrument_idx] = value.clone(); applied += 1; continue;
             }
         }
-        if let Some(values) = scoped.get(&data_file_basename(&file).to_ascii_lowercase()) {
-            if values.len() == 1 {
-                row[instrument_idx] = values.iter().next().unwrap().clone();
+        if staged.len() == 1 {
+                row[instrument_idx] = staged.into_iter().next().unwrap();
                 applied += 1;
                 continue;
-            }
         }
         let Some(value) = crate::template_projection::vendor_instrument(&declared, &file)
             .or_else(|| crate::template_projection::filename_instrument(&declared, &file)) else {
@@ -12628,7 +12632,7 @@ fn apply_late_project_vendor_instruments(
         row[instrument_idx] = value;
         applied += 1;
     }
-    if applied == 0 {
+    if applied == 0 && conflicts == 0 {
         return Vec::new();
     }
     vec![ValidationIssue {
@@ -12636,7 +12640,7 @@ fn apply_late_project_vendor_instruments(
         code: "late_project_vendor_instrument_applied".into(),
         row: 0,
         column: "comment[instrument]".into(),
-        message: format!("assigned {applied} instrument value(s) from project vendor matching"),
+        message: format!("assigned {applied} instrument value(s); staged conflicts={conflicts}; complete coverage={complete_staged}"),
     }]
 }
 
