@@ -10736,7 +10736,7 @@ fn apply_sdrf_structural_defaults(
     let fractionated = text.contains("fractionation")
         || text.contains("fractionated")
         || text.contains("scx")
-        || text.contains("high-pH")
+        || text.contains("high-ph")
         || text.contains("high ph")
         || rows
             .iter()
@@ -10758,6 +10758,47 @@ fn apply_sdrf_structural_defaults(
     }
     let one_file_per_source =
         !files_by_source.is_empty() && files_by_source.values().all(|files| files.len() == 1);
+    let group_columns = headers
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| {
+            (h.starts_with("characteristics[") || h.starts_with("factor value["))
+                && !h.contains("biological replicate")
+                && !h.contains("individual")
+                && !h.contains("source name")
+        })
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    let mut group_sources = BTreeMap::<String, Vec<String>>::new();
+    if !group_columns.is_empty() {
+        for row in rows.iter() {
+            let key = group_columns
+                .iter()
+                .map(|&i| {
+                    row.get(i)
+                        .map(String::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                })
+                .collect::<Vec<_>>()
+                .join("\u{1f}");
+            if key.is_empty() || key.split('\u{1f}').all(|v| is_missing_cell_value(v)) {
+                continue;
+            }
+            let source = source_idx
+                .and_then(|i| row.get(i))
+                .map(|v| v.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if source.is_empty() || is_missing_cell_value(&source) {
+                continue;
+            }
+            let sources = group_sources.entry(key).or_default();
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
+    }
     let mut changed = 0usize;
     for row in rows.iter_mut() {
         let source = source_idx
@@ -10793,9 +10834,18 @@ fn apply_sdrf_structural_defaults(
         if let Some(i) = bio_idx
             .filter(|&i| is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default()))
         {
-            if !source.is_empty() && !is_missing_cell_value(&source) {
-                let mut sources = files_by_source.keys().cloned().collect::<Vec<_>>();
-                sources.sort();
+            let key = group_columns
+                .iter()
+                .map(|&j| {
+                    row.get(j)
+                        .map(String::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                })
+                .collect::<Vec<_>>()
+                .join("\u{1f}");
+            if let Some(sources) = group_sources.get(&key) {
                 if let Some(n) = sources.iter().position(|s| s == &source) {
                     row[i] = (n + 1).to_string();
                     changed += 1;
@@ -10816,9 +10866,8 @@ fn apply_sdrf_structural_defaults(
 }
 
 fn fraction_token(value: &str) -> Option<String> {
-    let re =
-        Regex::new(r"(?i)(?:^|[_\\-. ])(?:f|fr|frac|fraction)[_\\-]?0*(\\d{1,3})(?:[_\\-. ]|$)")
-            .ok()?;
+    let re = Regex::new(r"(?i)(?:^|[_\-. ])(?:f|fr|frac|fraction)[_\-]?0*(\d{1,3})(?:[_\-. ]|$)")
+        .ok()?;
     re.captures(&data_file_basename(value))
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string())
