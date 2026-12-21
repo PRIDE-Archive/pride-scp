@@ -13872,11 +13872,19 @@ fn append_header(headers: &mut Vec<String>, rows: &mut [Vec<String>], name: &str
     if let Some(i) = header_first_index(headers, name) {
         return i;
     }
-    headers.push(name.to_string());
+    let index = if name.starts_with("characteristics[") {
+        headers
+            .iter()
+            .position(|header| header == "assay name")
+            .unwrap_or(headers.len())
+    } else {
+        headers.len()
+    };
+    headers.insert(index, name.to_string());
     for row in rows.iter_mut() {
-        row.push(String::new());
+        row.insert(index, String::new());
     }
-    headers.len() - 1
+    index
 }
 
 fn set_missing(row: &mut [String], idx: Option<usize>, value: Option<String>) {
@@ -27743,6 +27751,28 @@ mod read_text_evidence_tests {
         apply_single_source_biological_replicate(&headers, &mut rows, &evidence);
         assert_eq!(rows[0][3], "3");
         assert_eq!(rows[1][3], "");
+    }
+
+    #[test]
+    fn appended_characteristics_stay_before_assay_columns() {
+        let mut headers = vec![
+            "source name".into(),
+            "assay name".into(),
+            "technology type".into(),
+            "comment[data file]".into(),
+        ];
+        let mut rows = vec![vec![
+            "source".into(),
+            "assay".into(),
+            "tech".into(),
+            "file".into(),
+        ]];
+        let index = append_header(&mut headers, &mut rows, "characteristics[cell line]");
+        assert_eq!(index, 1);
+        assert_eq!(headers[1], "characteristics[cell line]");
+        assert_eq!(headers[2], "assay name");
+        assert_eq!(rows[0][1], "");
+        assert_eq!(rows[0][3], "tech");
     }
 
     #[test]
