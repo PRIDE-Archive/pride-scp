@@ -6072,7 +6072,7 @@ fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String,
         acquisition_text_is_dda(hay)
     });
     let dia_refs = refs_for_predicate(evidence, "proteomics_data_acquisition_method", |hay| {
-        acquisition_text_is_dia(hay) || hay.contains(" dia ")
+        acquisition_text_is_dia(hay)
     });
     match (dda_refs.is_empty(), dia_refs.is_empty()) {
         (false, true) => Some((
@@ -11012,11 +11012,13 @@ fn apply_late_label_normalization(
 /// Returns one line per pass that changed rows.
 pub fn rerun_sdrf_late_passes(sdrf: &Path, evidence: &Path, output: &Path) -> Result<Vec<String>> {
     let (mut headers, mut rows) = read_existing_sdrf_table(sdrf)?;
-    let evidence: DatasetEvidence = serde_json::from_str(
-        &fs::read_to_string(evidence)
-            .with_context(|| format!("read evidence {}", evidence.display()))?,
+    let evidence_path = evidence.to_path_buf();
+    let mut evidence: DatasetEvidence = serde_json::from_str(
+        &fs::read_to_string(&evidence_path)
+            .with_context(|| format!("read evidence {}", evidence_path.display()))?,
     )
-    .with_context(|| format!("parse evidence {}", evidence.display()))?;
+    .with_context(|| format!("parse evidence {}", evidence_path.display()))?;
+    load_staged_search_row_claims(&mut evidence, &evidence_path);
     let mut issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
     issues.extend(apply_late_label_normalization(
         &headers, &mut rows, &evidence,
@@ -11026,6 +11028,37 @@ pub fn rerun_sdrf_late_passes(sdrf: &Path, evidence: &Path, output: &Path) -> Re
         .into_iter()
         .map(|i| format!("{}\t{}\t{}", i.level, i.code, i.message))
         .collect())
+}
+
+fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: &Path) {
+    let Some(root) = evidence_path.parent().and_then(Path::parent) else { return; };
+    let dir = root.join("search_parameters").join(&evidence.accession);
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.to_string_lossy().ends_with(".search_params.row_metadata.tsv") { continue; }
+        let Ok(text) = fs::read_to_string(&path) else { continue; };
+        let mut lines = text.lines(); let Some(header) = lines.next() else { continue; };
+        let cols = header.split('\t').collect::<Vec<_>>();
+        let pos = |name: &str| cols.iter().position(|c| *c == name);
+        let (Some(fi), Some(di), Some(vi)) = (pos("field"), pos("data_file"), pos("value")) else { continue; };
+        for line in lines {
+            let c = line.split('\t').collect::<Vec<_>>();
+            let get = |i| c.get(i).copied().unwrap_or("").trim();
+            let field = match get(fi).to_ascii_lowercase().as_str() {
+                "instrument" => "instrument",
+                "acquisition" | "acquisition_method" | "proteomics_data_acquisition_method" => "proteomics_data_acquisition_method",
+                _ => continue,
+            };
+            let raw = get(vi);
+            let value = if field == "proteomics_data_acquisition_method" {
+                if raw.contains("8") || raw.to_ascii_lowercase().contains("dd-ms2") || raw.to_ascii_lowercase().contains("top n") { "NT=data-dependent acquisition;AC=PRIDE:0000627" }
+                else if raw.contains("9") || raw.to_ascii_lowercase().contains("data independent") || raw.to_ascii_lowercase().contains("dia") { "NT=data-independent acquisition;AC=PRIDE:0000450" }
+                else { raw }
+            } else { raw };
+            evidence.metadata_scaffold.row_values.push(DepositorRowValue { data_file: get(di).into(), field: field.into(), value: value.into(), source: path.display().to_string() });
+        }
+    }
 }
 
 fn is_missing_cell_value(value: &str) -> bool {
@@ -12213,11 +12246,26 @@ fn apply_late_project_vendor_instruments(
                 .insert(claim.value.clone());
         }
     }
+    let derived_key = |name: &str| {
+        let stem = data_file_basename(name).to_ascii_lowercase();
+        stem.trim_end_matches("-calib").trim_end_matches("_calibrated").to_string()
+    };
+    let sibling_instruments = rows.iter().filter_map(|r| {
+        let f = r[file_idx].to_ascii_lowercase();
+        (f.ends_with(".raw") && !is_missing_cell_value(&r[instrument_idx]))
+            .then(|| (derived_key(&f), r[instrument_idx].clone()))
+    }).collect::<BTreeMap<_, _>>();
     for row in rows.iter_mut() {
         if !is_missing_cell_value(&row[instrument_idx]) {
             continue;
         }
         let file = row[file_idx].clone();
+        if [".mzml", ".mzxml", ".mgf", ".mzid"].iter().any(|e| file.to_ascii_lowercase().ends_with(e)) {
+            let key = derived_key(&file);
+            if let Some(value) = sibling_instruments.get(&key) {
+                row[instrument_idx] = value.clone(); applied += 1; continue;
+            }
+        }
         if let Some(values) = scoped.get(&data_file_basename(&file).to_ascii_lowercase()) {
             if values.len() == 1 {
                 row[instrument_idx] = values.iter().next().unwrap().clone();
@@ -12225,7 +12273,8 @@ fn apply_late_project_vendor_instruments(
                 continue;
             }
         }
-        let Some(value) = crate::template_projection::vendor_instrument(&declared, &file) else {
+        let Some(value) = crate::template_projection::vendor_instrument(&declared, &file)
+            .or_else(|| crate::template_projection::filename_instrument(&declared, &file)) else {
             continue;
         };
         row[instrument_idx] = value;
@@ -12376,6 +12425,27 @@ fn apply_late_acquisition_method(
     let Some(j) = header_first_index(headers, "comment[proteomics data acquisition method]") else {
         return Vec::new();
     };
+    let project_text = study_acquisition_text(&evidence.evidence);
+    if project_text.contains("udmse") && !project_text.contains("data-dependent") && !project_text.contains("data dependent") && !project_text.contains(" dda ") {
+        let mut applied = 0;
+        for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[j])) { row[j] = "NT=data-independent acquisition;AC=PRIDE:0000450".into(); applied += 1; }
+        if applied > 0 { return vec![ValidationIssue { level: "warning".into(), code: "late_udmse_dia_applied".into(), row: 0, column: headers[j].clone(), message: format!("applied unambiguous UDMSE DIA evidence to {applied} row(s)") }]; }
+    }
+    let mut scoped = BTreeMap::<String, BTreeSet<String>>::new();
+    for claim in evidence.metadata_scaffold.row_values.iter().filter(|c| c.field == "proteomics_data_acquisition_method") {
+        scoped.entry(data_file_basename(&claim.data_file).to_ascii_lowercase()).or_default().insert(serialized_acquisition_value(&claim.value));
+    }
+    let mut scoped_applied = 0;
+    if !scoped.is_empty() {
+        let file_idx = header_first_index(headers, "comment[data file]");
+        if let Some(file_idx) = file_idx {
+            for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[j])) {
+                if let Some(values) = scoped.get(&data_file_basename(&row[file_idx]).to_ascii_lowercase()) {
+                    if values.len() == 1 { row[j] = values.iter().next().unwrap().clone(); scoped_applied += 1; }
+                }
+            }
+        }
+    }
     if !rows.iter().any(|row| is_missing_cell_value(&row[j])) {
         return Vec::new();
     }
@@ -12385,7 +12455,9 @@ fn apply_late_acquisition_method(
         &evidence.evidence,
     );
     let mut issues = named;
+    if scoped_applied > 0 { issues.push(ValidationIssue { level: "warning".into(), code: "staged_search_acquisition_applied".into(), row: 0, column: headers[j].clone(), message: format!("applied {scoped_applied} file-scoped staged search acquisition claims") }); }
     issues.extend(apply_mixed_filename_acquisition_rows(headers, rows, evidence));
+    issues.extend(apply_counted_library_fraction_acquisition(headers, rows, evidence));
     let split = late_library_acquisition::apply_library_dda_sample_dia_rows(
         headers,
         rows,
@@ -12393,6 +12465,21 @@ fn apply_late_acquisition_method(
     );
     if !split.is_empty() {
         issues.extend(split);
+        return issues;
+    }
+    // Mixed-mode study text never justifies a project-wide fallback. Any
+    // remaining rows require file-scoped headers or explicit filename tokens.
+    let (has_dda, has_dia) = { let text = study_acquisition_text(&evidence.evidence); let (d, i, _, _) = acquisition_mentions(&text); (d, i) };
+    if has_dda && has_dia {
+        return issues;
+    }
+    if !has_dda && has_dia {
+        let mut applied = 0;
+        for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[j])) {
+            row[j] = "NT=data-independent acquisition;AC=PRIDE:0000450".into();
+            applied += 1;
+        }
+        if applied > 0 { issues.push(ValidationIssue { level: "warning".into(), code: "late_dia_only_method_applied".into(), row: 0, column: headers[j].clone(), message: format!("applied DIA-only method evidence to {applied} row(s)") }); }
         return issues;
     }
     let Some((value, refs)) = infer_explicit_text_acquisition(&evidence.evidence)
@@ -12457,6 +12544,22 @@ fn apply_late_acquisition_method(
     issues
 }
 
+fn study_acquisition_text(evidence: &[EvidenceItem]) -> String {
+    let comparative = ["bypasses", "rival", "compared with", "compared to", "unlike", "whereas", "while ", "in contrast to", "alternative to", "traditional"];
+    evidence.iter().filter(|e| matches!(e.source_kind.as_str(), "pride_project" | "publication_methods" | "manuscript_fulltext_methods" | "manuscript_fulltext")).flat_map(|e| e.text.to_ascii_lowercase().split(|c| matches!(c, '.' | ';' | '\n')).map(str::to_string).collect::<Vec<_>>()).filter(|s| !comparative.iter().any(|c| s.contains(c))).collect::<Vec<_>>().join(" ")
+}
+
+fn apply_counted_library_fraction_acquisition(headers: &[String], rows: &mut [Vec<String>], evidence: &DatasetEvidence) -> Vec<ValidationIssue> {
+    let (Some(acq), Some(file)) = (header_first_index(headers, "comment[proteomics data acquisition method]"), header_first_index(headers, "comment[data file]")) else { return Vec::new(); };
+    let text = evidence.evidence.iter().map(|e| e.text.to_ascii_lowercase()).collect::<Vec<_>>().join(" ");
+    if !(text.contains("fractions, dda") || text.contains("fraction, dda")) { return Vec::new(); }
+    let fraction_rows = rows.iter_mut().filter(|r| is_missing_cell_value(&r[acq]) && { let n=r[file].to_ascii_lowercase(); n.contains("frac") || n.contains("deeprf") || n.contains("deepph") || n.contains("hph") }).collect::<Vec<_>>();
+    let Some(count) = Regex::new(r"(\d+)\s+fractions").ok().and_then(|r| r.captures(&text)).and_then(|c| c[1].parse::<usize>().ok()) else { return Vec::new(); };
+    if count != fraction_rows.len() { return Vec::new(); }
+    for row in fraction_rows { row[acq] = "NT=data-dependent acquisition;AC=PRIDE:0000627".into(); }
+    vec![ValidationIssue { level: "warning".into(), code: "counted_library_fraction_dda_applied".into(), row: 0, column: headers[acq].clone(), message: format!("assigned DDA to {count} counted library fraction row(s)") }]
+}
+
 fn apply_mixed_filename_acquisition_rows(headers: &[String], rows: &mut [Vec<String>], evidence: &DatasetEvidence) -> Vec<ValidationIssue> {
     let (Some(acq), Some(file)) = (header_first_index(headers, "comment[proteomics data acquisition method]"), header_first_index(headers, "comment[data file]")) else { return Vec::new(); };
     let (has_dda, has_dia) = evidence.evidence.iter().fold((false, false), |(a,b), item| { let t=item.text.to_ascii_lowercase(); let (d,i,_,_)=acquisition_mentions(&t); (a||d,b||i) });
@@ -12464,7 +12567,7 @@ fn apply_mixed_filename_acquisition_rows(headers: &[String], rows: &mut [Vec<Str
     let mut changed=0; let mut tagged=Vec::new();
     for row in rows.iter() { let ts=archive_name_tokens(&data_file_basename(&row[file])); if ts.iter().any(|t| matches!(t.as_str(),"dda"|"ddapasef")){tagged.push(true)} else if ts.iter().any(|t| matches!(t.as_str(),"dia"|"diapasef"|"swath"|"mse")){tagged.push(false)} }
     let complement=tagged.len()>0 && tagged.iter().all(|x|*x==tagged[0]);
-    for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[acq])) { let ts=archive_name_tokens(&data_file_basename(&row[file])); let mode=if ts.iter().any(|t| matches!(t.as_str(),"dia"|"diapasef"|"swath"|"mse")){Some("NT=data-independent acquisition;AC=PRIDE:0000450")} else if ts.iter().any(|t|matches!(t.as_str(),"dda"|"ddapasef")){Some("NT=data-dependent acquisition;AC=PRIDE:0000627")} else if complement {Some(if tagged[0]{"NT=data-independent acquisition;AC=PRIDE:0000450"}else{"NT=data-dependent acquisition;AC=PRIDE:0000627"})} else {None}; if let Some(v)=mode{row[acq]=v.into();changed+=1;} }
+    for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[acq])) { let ts=archive_name_tokens(&data_file_basename(&row[file])); let is_dia=ts.iter().any(|t| matches!(t.as_str(),"dia"|"diapasef"|"swath"|"mse") || (t.starts_with("dia") && t.len()>6)); let is_dda=ts.iter().any(|t|matches!(t.as_str(),"dda"|"ddapasef")); let mode=if is_dia && is_dda { None } else if is_dia {Some("NT=data-independent acquisition;AC=PRIDE:0000450")} else if is_dda {Some("NT=data-dependent acquisition;AC=PRIDE:0000627")} else if complement {Some(if tagged[0]{"NT=data-independent acquisition;AC=PRIDE:0000450"}else{"NT=data-dependent acquisition;AC=PRIDE:0000627"})} else {None}; if let Some(v)=mode{row[acq]=v.into();changed+=1;} }
     if changed==0 {Vec::new()} else {vec![ValidationIssue{level:"warning".into(),code:"mixed_filename_acquisition_applied".into(),row:0,column:headers[acq].clone(),message:format!("assigned {changed} mixed-mode rows from filename tokens/complement")}]}
 }
 
@@ -12520,7 +12623,12 @@ fn acquisition_mentions(text: &str) -> (bool, bool, bool, bool) {
         || text.contains("data independent")
         || text.contains("swath")
         || text.contains("diapasef")
-        || (text.contains("mse") && !text.contains("mean squared error"));
+        || has("udmse")
+        || has("hdmse")
+        || has("sonar")
+        || (Regex::new(r"\bmse\b").unwrap().is_match(text)
+            && !text.contains("mean squared error")
+            && !text.contains("mean-squared error"));
     let prm = text.contains("parallel reaction monitoring") || has("prm");
     let srm = text.contains("selected reaction monitoring")
         || text.contains("multiple reaction monitoring")
