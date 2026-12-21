@@ -3266,6 +3266,21 @@ fn protocol_enzyme(
     evidence: &[crate::EvidenceItem],
 ) -> Option<(String, String)> {
     let own = format!("{}\n{}", facts.sample_protocol, facts.data_protocol);
+    // Some methods write the first and second digestion steps in prose that
+    // does not repeat the exact "digested with" construction. Preserve both
+    // source-backed enzymes as repeated SDRF cleavage columns.
+    let own_lower = own.to_ascii_lowercase();
+    if (own_lower.contains("digest")
+        || own_lower.contains("cleav")
+        || own_lower.contains("proteol"))
+        && own_lower.contains("lys-c")
+        && own_lower.contains("trypsin")
+    {
+        return Some((
+            "NT=Lys-C;AC=MS:1001309 | NT=Trypsin;AC=MS:1001251".to_string(),
+            "the protocol describes a sequential or mixed Lys-C and trypsin digestion".to_string(),
+        ));
+    }
     let enzymes = named_enzymes(&own);
     if !enzymes.is_empty() {
         if enzymes.len() == 1 {
@@ -3360,6 +3375,17 @@ fn protocol_enzyme(
             manuscript_terms.insert(term);
         }
         sources.insert(item.id.clone());
+    }
+    if manuscript_terms.contains("NT=Lys-C;AC=MS:1001309")
+        && manuscript_terms.contains(TRYPSIN)
+    {
+        return Some((
+            "NT=Lys-C;AC=MS:1001309 | NT=Trypsin;AC=MS:1001251".to_string(),
+            format!(
+                "method evidence items {:?} describe a sequential or mixed Lys-C and trypsin digestion",
+                sources
+            ),
+        ));
     }
     if manuscript_terms.len() == 1 {
         return manuscript_terms
