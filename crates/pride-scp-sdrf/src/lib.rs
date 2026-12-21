@@ -10626,7 +10626,7 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
 
 fn apply_late_label_normalization(
     headers: &[String],
-    rows: &mut [Vec<String>],
+    rows: &mut Vec<Vec<String>>,
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
     let Some(label_idx) = header_first_index(headers, "comment[label]") else {
@@ -10709,6 +10709,34 @@ fn apply_late_label_normalization(
         if is_missing_cell_value(&current) && explicit_label_free && !reagent_present {
             row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
             applied += 1;
+        }
+    }
+    if dimethyl_design {
+        let mut expanded_rows = Vec::with_capacity(rows.len() * 3);
+        let mut did_expand = false;
+        for row in rows.iter() {
+            let current = row.get(label_idx).cloned().unwrap_or_default();
+            let lower = current.trim().to_ascii_lowercase();
+            if lower == "dimethyl labeling (light and medium/heavy)"
+                || lower == "dimethyl labelling (light and medium/heavy)"
+            {
+                for label in [
+                    "NT=DIMETHYL0;AC=PRIDE:0000848",
+                    "NT=DIMETHYL4;AC=PRIDE:0000850",
+                    "NT=DIMETHYL8;AC=PRIDE:0000852",
+                ] {
+                    let mut copy = row.clone();
+                    copy[label_idx] = label.into();
+                    expanded_rows.push(copy);
+                }
+                did_expand = true;
+            } else {
+                expanded_rows.push(row.clone());
+            }
+        }
+        if did_expand {
+            *rows = expanded_rows;
+            applied += rows.len();
         }
     }
     if applied == 0 {
