@@ -6131,6 +6131,47 @@ fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String,
     }
 }
 
+fn explicit_validator_cleavage(hay: &str) -> Option<&'static str> {
+    let lower = hay.to_ascii_lowercase();
+    if lower.contains("nt=trypsin/p") || lower.contains("cle=trypsin/p") {
+        return Some("NT=Trypsin/P;AC=MS:1001313");
+    }
+    if lower.contains("nt=trypsin") || lower.contains("cle=trypsin") {
+        return Some("NT=Trypsin;AC=MS:1001251");
+    }
+    if lower.contains("nt=lys-c") || lower.contains("cle=lys-c") {
+        return Some("NT=Lys-C;AC=MS:1001309");
+    }
+    if lower.contains("nt=chymotrypsin") || lower.contains("cle=chymotrypsin") {
+        return Some("NT=Chymotrypsin;AC=MS:1001306");
+    }
+    if lower.contains("nt=glu-c") || lower.contains("cle=glu-c") {
+        return Some("NT=Glu-C;AC=MS:1001917");
+    }
+    if lower.contains("nt=asp-n") || lower.contains("cle=asp-n") {
+        return Some("NT=Asp-N;AC=MS:1001303");
+    }
+    None
+}
+
+fn infer_explicit_validator_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    let mut labels = BTreeSet::new();
+    let mut refs = Vec::new();
+    for item in evidence {
+        let hay = evidence_hay(item);
+        if let Some(label) = explicit_validator_cleavage(&hay) {
+            labels.insert(label);
+            refs.push(item.id.clone());
+        }
+    }
+    if labels.len() != 1 {
+        return None;
+    }
+    refs.sort();
+    refs.dedup();
+    Some((labels.into_iter().next().unwrap().to_string(), refs))
+}
+
 fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
     let mut terms = BTreeSet::new();
     let digestion = hay.contains("digest") || hay.contains("cleav") || hay.contains("proteol");
@@ -6213,6 +6254,9 @@ fn evidence_has_parallel_digest(evidence: &[EvidenceItem]) -> bool {
 }
 
 fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    if let Some(explicit) = infer_explicit_validator_cleavage(evidence) {
+        return Some(explicit);
+    }
     let mut terms = BTreeSet::new();
     let mut refs = Vec::new();
     for item in evidence {
@@ -11936,6 +11980,26 @@ fn apply_late_cleavage(
             message: "left cleavage unresolved because separate enzyme digests lack row mapping"
                 .into(),
         }];
+    }
+    if let Some((explicit_value, refs)) = infer_explicit_validator_cleavage(&evidence.evidence) {
+        let mut applied = 0usize;
+        for row in rows.iter_mut() {
+            for &column in &cleavage_columns {
+                if is_missing_cell_value(&row[column]) {
+                    row[column] = explicit_value.clone();
+                    applied += 1;
+                }
+            }
+        }
+        if applied > 0 {
+            return vec![ValidationIssue {
+                level: "warning".into(),
+                code: "late_cleavage_explicit_text_applied".into(),
+                row: 0,
+                column: headers[index].clone(),
+                message: format!("applied explicit text enzyme '{explicit_value}' to {applied} cell(s); provenance={}", refs.join(",")),
+            }];
+        }
     }
     let staged_enzyme_values = evidence
         .metadata_scaffold
@@ -30352,5 +30416,29 @@ mod read_text_evidence_tests {
             explicit_numeric_row_value(&evidence, "missing.raw", "fraction_identifier"),
             None
         );
+    }
+
+    #[test]
+    fn explicit_cleavage_emits_validator_label() {
+        assert_eq!(
+            explicit_validator_cleavage("search_cleavage_agent NT=Trypsin;AC=MS:1001251"),
+            Some("NT=Trypsin;AC=MS:1001251")
+        );
+        assert_eq!(explicit_validator_cleavage("CLE=Glu-C"), Some("NT=Glu-C;AC=MS:1001917"));
+    }
+
+    #[test]
+    fn explicit_cleavage_fails_closed_on_mixed_labels() {
+        let evidence = vec![
+            EvidenceItem { id: "E1".into(), source_kind: "test".into(), source_label: "test".into(), text: "search_cleavage_agent NT=Trypsin;AC=MS:1001251".into() },
+            EvidenceItem { id: "E2".into(), source_kind: "test".into(), source_label: "test".into(), text: "search_cleavage_agent NT=Lys-C;AC=MS:1001309".into() },
+        ];
+        assert!(infer_explicit_validator_cleavage(&evidence).is_none());
+    }
+
+    #[test]
+    fn explicit_cleavage_records_evidence_ids() {
+        let evidence = vec![EvidenceItem { id: "E42".into(), source_kind: "test".into(), source_label: "source:search".into(), text: "search_cleavage_agent NT=Asp-N;AC=MS:1001303".into() }];
+        assert_eq!(infer_explicit_validator_cleavage(&evidence), Some(("NT=Asp-N;AC=MS:1001303".into(), vec!["E42".into()])));
     }
 }
