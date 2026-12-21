@@ -64,3 +64,41 @@ placeholder terms that pass the validator but violate the documented correctness
 The safest fully evidence-backed result is **812/1000** at `r3/integration2` `9f8f8ef`
 (+46 over the 766 reference, +11 over Full C). The remaining 188 are genuinely evidence-limited
 at the row level. No pushes were made; all artifacts are under the scratch directory.
+
+---
+
+## R3.1 extraction-gap follow-up (gpt-5.6-luna workers) — FINAL: 823/1000
+
+After the 188-residual classification (see R3_RESIDUAL_CLASSIFICATION.md), two confirmed
+evidence-present-but-unextracted subsets were fixed by EBI gpt-5.6-luna swarm workers and
+merged into `r3/integration3` (HEAD `8682bd1`).
+
+Authoritative Codon full-1000 validation (lane r3_integration3_v2, SLURM job 60373296):
+- **PASS = 823 / 1000** (FAIL 177).
+- vs r3/integration2 (812): **net +11, ZERO regressions**.
+- Rust tests: 659 passed, 0 failed, 2 ignored.
+
+### Changes (all evidence-backed, reachable from rerun_sdrf_late_passes)
+1. cactus `dd3ea4b` — cleavage + acquisition extraction gaps:
+   - Uniform deposited search-param enzyme (`CLE=` in r2_stage5/search_parameters row_metadata,
+     previously skipped because its project-scoped claim has an empty data_file column and was
+     never loaded into evidence.json). Applied project-wide only when the deposited enzyme is a
+     single uniform value. New PASS: PXD001049 (Trypsin), PXD010164/PXD013774 (Trypsin/P);
+     cleavage also resolved on PXD006181/PXD009164/PXD011886 (still fail other fields).
+   - Unambiguous single-mode acquisition: project experimentTypes[*].name = diaPASEF (=DIA by
+     definition) with no DDA term -> DIA (PRIDE:0000450). New PASS: PXD050240.
+2. sunflower `c126a7f` — label-free from exclusive PRIDE quantificationMethods[*].name
+   (positive evidence, not inference-from-absence) -> NT=label free sample;AC=MS:1002038.
+   New PASS: PXD005253, PXD007237, PXD007965, PXD007991, PXD024091, PXD032830, PXD042070.
+3. coordinator `8682bd1` — made the label-free fill ADDITIVE (OR with the pre-existing
+   explicit_label_free && !reagent_present path) to fix 2 regressions introduced by step 2
+   (PXD004270 no quantificationMethods; PXD042261 method 'TIC' outside the allowed label-free
+   set) where a working 'label free sample' had dropped to 'not available'. Both now PASS.
+
+### Honest residual position (177 FAIL)
+Per R3_RESIDUAL_CLASSIFICATION.md, the remaining failures are dominated by multi-valued
+projects lacking per-row binding (multi-organism, multi-instrument, isobaric/isotopic
+per-channel labels, mixed DDA+DIA, technical-replicate designs with explicit-but-unmappable
+replicate wording) plus genuinely evidence-absent cells. Filling any of these would require
+fabrication, so they remain fail-closed. PXD003797 stays validator-ontology-blocked (Thermolysin
+MS:1003979 absent from the validator psi-ms cache).
