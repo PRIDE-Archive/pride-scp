@@ -11967,12 +11967,15 @@ fn apply_late_cleavage(
             _ => "",
         };
         if !value.is_empty() {
+            let mut applied = 0usize;
             for row in rows.iter_mut() {
                 for &column in &cleavage_columns {
-                    if is_missing_cell_value(&row[column]) { row[column] = value.into(); }
+                    if is_missing_cell_value(&row[column]) { row[column] = value.into(); applied += 1; }
                 }
             }
-            return vec![ValidationIssue { level: "warning".into(), code: "late_cleavage_uniform_staged_enzyme_applied".into(), row: 0, column: headers[index].clone(), message: format!("applied uniform staged enzyme '{value}' before conflict veto") }];
+            if applied > 0 {
+                return vec![ValidationIssue { level: "warning".into(), code: "late_cleavage_uniform_staged_enzyme_applied".into(), row: 0, column: headers[index].clone(), message: format!("applied uniform staged enzyme '{value}' before conflict veto; provenance=staged metadata") }];
+            }
         }
     }
     if evidence_has_unknown_mixed_protease(&evidence.evidence) {
