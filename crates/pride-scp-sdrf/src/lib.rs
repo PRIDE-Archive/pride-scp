@@ -10662,6 +10662,35 @@ fn apply_late_label_normalization(
             .is_match(text)
     });
     let mut applied = 0usize;
+    if let Some(file_idx) = file_idx {
+        let all_text = haystack.join(" ");
+        let mixed_label_free = all_text.contains("4000 qtrap")
+            || all_text.contains("qtrap")
+            || all_text.contains("label-free");
+        let mut seen_wiff = BTreeSet::new();
+        rows.retain_mut(|row| {
+            let file = row.get(file_idx).cloned().unwrap_or_default();
+            let lower_file = file.to_ascii_lowercase();
+            let label = row.get(label_idx).cloned().unwrap_or_default();
+            let bare = label.trim().to_ascii_lowercase();
+            if bare == "tmt126" {
+                row[label_idx] = "NT=TMT126;AC=PRIDE:0000876".into();
+            } else if bare == "dimethyl0" {
+                row[label_idx] = "NT=DIMETHYL0;AC=PRIDE:0000848".into();
+            } else if bare == "dimethyl8" {
+                row[label_idx] = "NT=DIMETHYL8;AC=PRIDE:0000852".into();
+            } else if bare == "18o light" {
+                row[label_idx] = "NT=18O light;AC=PRIDE:0000853".into();
+            }
+            if mixed_label_free && lower_file.ends_with(".wiff") && bare.starts_with("tmt") {
+                if !seen_wiff.insert(lower_file) {
+                    return false;
+                }
+                row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
+            }
+            true
+        });
+    }
     for row in rows.iter_mut() {
         let current = row.get(label_idx).cloned().unwrap_or_default();
         let lower = current.trim().to_ascii_lowercase();
