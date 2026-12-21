@@ -10657,9 +10657,9 @@ fn apply_late_label_normalization(
     });
     let reagent_present = evidence_names_label_reagent(&evidence.evidence);
     let dimethyl_design = haystack.iter().any(|text| {
-        text.contains("dimethyl")
-            && ((text.contains("light") && text.contains("medium"))
-                || (text.contains("light") && text.contains("heavy")))
+        Regex::new(r"(?i)\b(?:reductive\s+)?dimethyl(?:ation|ated|\s+label(?:ing|led)?)\b|\bdimeth(?:lys|nter)(?:0|4|8)\b|\b(?:ch2o|cd2o|13cd2o)\b")
+            .expect("static late dimethyl context regex")
+            .is_match(text)
     });
     let mut applied = 0usize;
     for row in rows.iter_mut() {
@@ -10719,8 +10719,9 @@ fn apply_late_label_normalization(
         let tag_text = haystack.join(" ");
         if tag_text.contains("dimethlys8")
             || tag_text.contains("dimethnter8")
-            || tag_text.contains("triple")
+            || tag_text.contains("triple dimethyl")
             || tag_text.contains("three-plex")
+            || tag_text.contains("triple-label")
         {
             dimethyl_labels.push("NT=DIMETHYL8;AC=PRIDE:0000852");
         }
