@@ -17,7 +17,35 @@ fn source_text(facts: &ProjectFacts) -> String {
 
 fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
     let text = text.to_ascii_lowercase();
-    // Explicit light/heavy dimethyl chemistry with a +28/+36 treatment pair
+    let dimethyl_context = Regex::new(
+        r"(?i)\b(?:reductive\s+)?dimethyl(?:ation|ated|\s+label(?:ing|led)?|\s+labeling)\b|\bdimeth(?:lys|nter)(?:0|4|8)\b|\b(?:ch2o|cd2o|13cd2o)\b",
+    )
+    .expect("static dimethyl labeling context regex");
+    if dimethyl_context.is_match(&text) {
+        let mut values = BTreeSet::new();
+        let tag_re =
+            Regex::new(r"(?i)dimeth(?:lys|nter)(0|4|8)").expect("static dimethyl tag regex");
+        for cap in tag_re.captures_iter(&text) {
+            if let Some(value) = cap.get(1) {
+                values.insert(value.as_str().to_string());
+            }
+        }
+        if values.len() >= 2 {
+            return Some((
+                "dimethyl",
+                values.into_iter().map(|n| format!("dimethyl{n}")).collect(),
+            ));
+        }
+        if Regex::new(r"(?i)\b(?:triple\s+dimethyl|three-plex|triple[- ]label(?:ing|ed)?)\b")
+            .expect("static dimethyl plex regex")
+            .is_match(&text)
+        {
+            return Some((
+                "dimethyl",
+                vec!["dimethyl0".into(), "dimethyl4".into(), "dimethyl8".into()],
+            ));
+        }
+    }
     // is a dimethyl duplex even when the depositor does not spell out a
     // numeric plex in the quantification method. Do not trigger on a bare
     // filename or on generic dimethylated search modifications.
@@ -397,7 +425,13 @@ pub(crate) fn expand_multiplex_rows(
                 .map(|(channel, sample)| {
                     let label = if source.starts_with("iTRAQ") {
                         format!("ITRAQ{channel}")
-                    } else if source == "dimethyl" || source == "ICPL" {
+                    } else if source == "dimethyl" {
+                        match channel.as_str() {
+                            "dimethyl0" => "NT=DIMETHYL0;AC=PRIDE:0000848".into(),
+                            "dimethyl4" => "NT=DIMETHYL4;AC=PRIDE:0000850".into(),
+                            _ => "NT=DIMETHYL8;AC=PRIDE:0000852".into(),
+                        }
+                    } else if source == "ICPL" {
                         channel.clone()
                     } else {
                         format!("TMT{channel}")
@@ -462,6 +496,27 @@ fn file_name_channels(rows: &[Vec<String>], data_i: usize) -> Option<(&'static s
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dimethyl_detection_rejects_drugs_and_tripletof() {
+        assert!(channels("2-chloro-4-((2,5-dimethyl-1-phenyl)-1H-imidazol)").is_none());
+        assert!(channels("TripleTOF 6600 was used for acquisition").is_none());
+        assert!(channels("Triple TOF 5600 label-free SWATH").is_none());
+    }
+
+    #[test]
+    fn explicit_plex_channel_sets_are_complete() {
+        let (_, tmt) = channels("methods used TMT10plex").unwrap();
+        assert_eq!(tmt.len(), 10);
+        assert_eq!(tmt[0], "TMT126");
+        let (_, silac) = channels("heavy and light SILAC").unwrap();
+        assert_eq!(silac, vec!["SILAC light", "SILAC heavy"]);
+        let (_, dimethyl) = channels(
+            "light and heavy dimethyl labeling DimethLys0 DimethNter0 DimethLys4 DimethNter4",
+        )
+        .unwrap();
+        assert_eq!(dimethyl, vec!["dimethyl0", "dimethyl4"]);
+    }
+
     #[test]
     fn file_names_give_the_plex_only_when_all_runs_agree() {
         let row = |f: &str| vec![f.to_string()];

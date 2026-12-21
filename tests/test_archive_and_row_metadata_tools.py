@@ -1307,6 +1307,24 @@ class SearchParametersTest(unittest.TestCase):
 
     def test_hyphenated_lys_c_is_recognized(self):
         self.assertEqual(SEARCH.enzyme_value(["Lys-C"], ""), "NT=Lys-C;AC=MS:1001309")
+        self.assertEqual(SEARCH.enzyme_value(["Thermolysin"], ""), "NT=Thermolysin;AC=MS:1001307")
+        self.assertEqual(SEARCH.enzyme_value(["Non-specific"], ""), SEARCH.UNSPECIFIC)
+
+    def test_publication_mixed_digest_keeps_both_enzymes(self):
+        values = SEARCH.publication_enzyme_values(
+            "digested overnight with endoproteinase Lys-C and the following day "
+            "with 1 ug of modified trypsin"
+        )
+        self.assertEqual(values, {"NT=Lys-C;AC=MS:1001309", "NT=Trypsin;AC=MS:1001251"})
+
+    def test_trypsinized_cell_detachment_is_not_digestion(self):
+        self.assertEqual(
+            SEARCH.publication_enzyme_values("Trypsin-EDTA was used for cell detachment; cells were trypsinized"),
+            set(),
+        )
+
+    def test_unknown_mixed_protease_does_not_emit_partial_pepsin(self):
+        self.assertEqual(SEARCH.publication_enzyme_values("pepsin/FPXIII mixed protease column"), set())
 
     def test_pepxml_conflicting_summaries_remain_unresolved(self):
         text = (
