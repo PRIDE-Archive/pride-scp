@@ -14028,6 +14028,7 @@ fn row_values_organism(
     for item in values.iter().filter(|v| {
         v.field.eq_ignore_ascii_case("organism")
             && (row_metadata_file_exact_match(&v.data_file, file)
+                || timestamped_raw_alias_match(&v.data_file, file)
                 || v.data_file.eq_ignore_ascii_case(source))
     }) {
         if let Some(name) = declared_taxon_match(&item.value, declared) {
@@ -14035,6 +14036,22 @@ fn row_values_organism(
         }
     }
     (found.len() == 1).then(|| found.into_iter().next().unwrap())
+}
+
+/// Deposited search results sometimes append a 12-digit acquisition timestamp
+/// to a RAW basename. Treat that as the same file only for organism claims,
+/// preserving the claim's explicit species scope without broadcasting it to
+/// unrelated runs.
+fn timestamped_raw_alias_match(claim_file: &str, row_file: &str) -> bool {
+    let claim = data_file_basename(claim_file).to_ascii_lowercase();
+    let row = data_file_basename(row_file).to_ascii_lowercase();
+    fn base_with_timestamp(base: &str, candidate: &str) -> bool {
+        candidate
+            .strip_prefix(base)
+            .and_then(|rest| rest.strip_prefix('_'))
+            .is_some_and(|s| s.len() == 12 && s.chars().all(|c| c.is_ascii_digit()))
+    }
+    base_with_timestamp(&claim, &row) || base_with_timestamp(&row, &claim)
 }
 fn name_tokens_for_matching(value: &str) -> BTreeSet<String> {
     value
