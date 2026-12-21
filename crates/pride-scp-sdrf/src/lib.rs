@@ -10747,6 +10747,87 @@ fn apply_late_label_normalization(
             applied += rows.len();
         }
     }
+    if !dimethyl_design {
+        let all_text = haystack.join(" ");
+        let mut scheme_labels: Option<Vec<&'static str>> = None;
+        let tmt = Regex::new(r"(?i)\btmt(?:pro)?\s*(6|10|11|16|18)\s*-?\s*plex\b")
+            .expect("static late TMT plex regex");
+        let itraq =
+            Regex::new(r"(?i)\bitraq\s*(4|8)\s*-?\s*plex\b").expect("static late iTRAQ plex regex");
+        if let Some(cap) = tmt.captures(&all_text) {
+            let labels = match cap.get(1).map(|m| m.as_str()) {
+                Some("6") => vec!["TMT126", "TMT127", "TMT128", "TMT129", "TMT130", "TMT131"],
+                Some("10") => vec![
+                    "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
+                    "TMT130N", "TMT130C", "TMT131",
+                ],
+                Some("11") => vec![
+                    "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
+                    "TMT130N", "TMT130C", "TMT131", "TMT131C",
+                ],
+                Some("16") => vec![
+                    "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
+                    "TMT130N", "TMT130C", "TMT131N", "TMT131C", "TMT132N", "TMT132C", "TMT133N",
+                    "TMT133C", "TMT134N",
+                ],
+                Some("18") => vec![
+                    "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N", "TMT129C",
+                    "TMT130N", "TMT130C", "TMT131N", "TMT131C", "TMT132N", "TMT132C", "TMT133N",
+                    "TMT133C", "TMT134N", "TMT134C", "TMT135N",
+                ],
+                _ => Vec::new(),
+            };
+            if !labels.is_empty() {
+                scheme_labels = Some(labels);
+            }
+        } else if let Some(cap) = itraq.captures(&all_text) {
+            let labels = match cap.get(1).map(|m| m.as_str()) {
+                Some("4") => vec!["ITRAQ114", "ITRAQ115", "ITRAQ116", "ITRAQ117"],
+                Some("8") => vec![
+                    "ITRAQ113", "ITRAQ114", "ITRAQ115", "ITRAQ116", "ITRAQ117", "ITRAQ118",
+                    "ITRAQ119", "ITRAQ121",
+                ],
+                _ => Vec::new(),
+            };
+            if !labels.is_empty() {
+                scheme_labels = Some(labels);
+            }
+        } else if all_text.contains("silac")
+            && all_text.contains("light")
+            && all_text.contains("heavy")
+        {
+            let labels = if all_text.contains("medium")
+                || all_text.contains("lys4")
+                || all_text.contains("arg6")
+            {
+                vec!["SILAC light", "SILAC medium", "SILAC heavy"]
+            } else {
+                vec!["SILAC light", "SILAC heavy"]
+            };
+            scheme_labels = Some(labels);
+        }
+        if let Some(labels) = scheme_labels {
+            let mut expanded_rows = Vec::with_capacity(rows.len() * labels.len());
+            let mut did_expand = false;
+            for row in rows.iter() {
+                let current = row.get(label_idx).cloned().unwrap_or_default();
+                if is_missing_cell_value(&current) {
+                    for label in &labels {
+                        let mut copy = row.clone();
+                        copy[label_idx] = (*label).into();
+                        expanded_rows.push(copy);
+                    }
+                    did_expand = true;
+                } else {
+                    expanded_rows.push(row.clone());
+                }
+            }
+            if did_expand {
+                *rows = expanded_rows;
+                applied += rows.len();
+            }
+        }
+    }
     if applied == 0 {
         return Vec::new();
     }
