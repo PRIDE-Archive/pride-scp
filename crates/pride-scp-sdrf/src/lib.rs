@@ -10608,17 +10608,50 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
 /// Returns one line per pass that changed rows.
 pub fn rerun_sdrf_late_passes(sdrf: &Path, evidence: &Path, output: &Path) -> Result<Vec<String>> {
     let (mut headers, mut rows) = read_existing_sdrf_table(sdrf)?;
-    let evidence: DatasetEvidence = serde_json::from_str(
-        &fs::read_to_string(evidence)
-            .with_context(|| format!("read evidence {}", evidence.display()))?,
+    let evidence_path = evidence.to_path_buf();
+    let mut evidence: DatasetEvidence = serde_json::from_str(
+        &fs::read_to_string(&evidence_path)
+            .with_context(|| format!("read evidence {}", evidence_path.display()))?,
     )
-    .with_context(|| format!("parse evidence {}", evidence.display()))?;
+    .with_context(|| format!("parse evidence {}", evidence_path.display()))?;
+    load_staged_search_row_claims(&mut evidence, &evidence_path);
     let issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
     write_sdrf(output, &headers, &rows)?;
     Ok(issues
         .into_iter()
         .map(|i| format!("{}\t{}\t{}", i.level, i.code, i.message))
         .collect())
+}
+
+fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: &Path) {
+    let Some(root) = evidence_path.parent().and_then(Path::parent) else { return; };
+    let dir = root.join("search_parameters").join(&evidence.accession);
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.to_string_lossy().ends_with(".search_params.row_metadata.tsv") { continue; }
+        let Ok(text) = fs::read_to_string(&path) else { continue; };
+        let mut lines = text.lines(); let Some(header) = lines.next() else { continue; };
+        let cols = header.split('\t').collect::<Vec<_>>();
+        let pos = |name: &str| cols.iter().position(|c| *c == name);
+        let (Some(fi), Some(di), Some(vi)) = (pos("field"), pos("data_file"), pos("value")) else { continue; };
+        for line in lines {
+            let c = line.split('\t').collect::<Vec<_>>();
+            let get = |i| c.get(i).copied().unwrap_or("").trim();
+            let field = match get(fi).to_ascii_lowercase().as_str() {
+                "instrument" => "instrument",
+                "acquisition" | "acquisition_method" | "proteomics_data_acquisition_method" => "proteomics_data_acquisition_method",
+                _ => continue,
+            };
+            let raw = get(vi);
+            let value = if field == "proteomics_data_acquisition_method" {
+                if raw.contains("8") || raw.to_ascii_lowercase().contains("dd-ms2") || raw.to_ascii_lowercase().contains("top n") { "NT=data-dependent acquisition;AC=PRIDE:0000627" }
+                else if raw.contains("9") || raw.to_ascii_lowercase().contains("data independent") || raw.to_ascii_lowercase().contains("dia") { "NT=data-independent acquisition;AC=PRIDE:0000450" }
+                else { raw }
+            } else { raw };
+            evidence.metadata_scaffold.row_values.push(DepositorRowValue { data_file: get(di).into(), field: field.into(), value: value.into(), source: path.display().to_string() });
+        }
+    }
 }
 
 fn is_missing_cell_value(value: &str) -> bool {
@@ -11881,6 +11914,21 @@ fn apply_late_acquisition_method(
     let Some(j) = header_first_index(headers, "comment[proteomics data acquisition method]") else {
         return Vec::new();
     };
+    let mut scoped = BTreeMap::<String, BTreeSet<String>>::new();
+    for claim in evidence.metadata_scaffold.row_values.iter().filter(|c| c.field == "proteomics_data_acquisition_method") {
+        scoped.entry(data_file_basename(&claim.data_file).to_ascii_lowercase()).or_default().insert(serialized_acquisition_value(&claim.value));
+    }
+    let mut scoped_applied = 0;
+    if !scoped.is_empty() {
+        let file_idx = header_first_index(headers, "comment[data file]");
+        if let Some(file_idx) = file_idx {
+            for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[j])) {
+                if let Some(values) = scoped.get(&data_file_basename(&row[file_idx]).to_ascii_lowercase()) {
+                    if values.len() == 1 { row[j] = values.iter().next().unwrap().clone(); scoped_applied += 1; }
+                }
+            }
+        }
+    }
     if !rows.iter().any(|row| is_missing_cell_value(&row[j])) {
         return Vec::new();
     }
@@ -11890,6 +11938,7 @@ fn apply_late_acquisition_method(
         &evidence.evidence,
     );
     let mut issues = named;
+    if scoped_applied > 0 { issues.push(ValidationIssue { level: "warning".into(), code: "staged_search_acquisition_applied".into(), row: 0, column: headers[j].clone(), message: format!("applied {scoped_applied} file-scoped staged search acquisition claims") }); }
     issues.extend(apply_mixed_filename_acquisition_rows(headers, rows, evidence));
     let split = late_library_acquisition::apply_library_dda_sample_dia_rows(
         headers,
