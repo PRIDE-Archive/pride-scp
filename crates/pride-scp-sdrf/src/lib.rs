@@ -6151,15 +6151,9 @@ fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
 fn evidence_has_unknown_mixed_protease(evidence: &[EvidenceItem]) -> bool {
     evidence.iter().any(|item| {
         let lower = evidence_hay(item);
-        let digestion =
-            lower.contains("digest") || lower.contains("cleav") || lower.contains("proteol");
-        let unknown = lower.contains("fpxiii")
-            || lower.contains("fpx iii")
-            || lower.contains("protease type xiii")
-            || lower.contains("aspergillopepsin")
-            || lower.contains("nepenthesin")
-            || lower.contains("rhizopuspepsin");
-        digestion && unknown
+        Regex::new(r"(?i)(?:digest|cleav|proteol)[^.!?]{0,160}(?:fpxiii|fpx iii|protease type xiii|aspergillopepsin|nepenthesin|rhizopuspepsin)|(?:fpxiii|fpx iii|protease type xiii|aspergillopepsin|nepenthesin|rhizopuspepsin)[^.!?]{0,160}(?:digest|cleav|proteol)")
+            .expect("static unknown protease context regex")
+            .is_match(&lower)
     })
 }
 
@@ -6171,6 +6165,9 @@ fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<Strin
             continue;
         }
         let hay = evidence_hay(item);
+        if hay.contains("enzyme specificity") || hay.contains("semi-arg-c") {
+            continue;
+        }
         let found = source_cleavage_terms(&hay);
         if found.is_empty() {
             continue;
@@ -11671,6 +11668,41 @@ fn apply_late_cleavage(
                 "left cleavage unresolved because digestion names an unrecognized mixed protease"
                     .into(),
         }];
+    }
+    if let Some((method_value, _)) = infer_source_cleavage(&evidence.evidence) {
+        let method_values = primary_cleavage_first(serialized_cleavage_agent_values(&method_value));
+        if !method_values.is_empty() {
+            while headers
+                .iter()
+                .filter(|header| *header == "comment[cleavage agent details]")
+                .count()
+                < method_values.len()
+            {
+                headers.push("comment[cleavage agent details]".into());
+                for row in rows.iter_mut() {
+                    row.push(String::new());
+                }
+            }
+            let method_columns = headers
+                .iter()
+                .enumerate()
+                .filter_map(|(column, header)| {
+                    (header == "comment[cleavage agent details]").then_some(column)
+                })
+                .collect::<Vec<_>>();
+            for row in rows.iter_mut() {
+                for (column, value) in method_columns.iter().zip(method_values.iter()) {
+                    row[*column] = value.clone();
+                }
+            }
+            return vec![ValidationIssue {
+                level: "warning".into(),
+                code: "late_cleavage_methods_recomputed".into(),
+                row: 0,
+                column: "comment[cleavage agent details]".into(),
+                message: "recomputed cleavage from physical methods evidence".into(),
+            }];
+        }
     }
     let mut applied = 0usize;
     let mut conflicted = 0usize;
