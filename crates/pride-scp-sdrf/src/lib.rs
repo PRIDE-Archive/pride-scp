@@ -11067,7 +11067,10 @@ fn apply_late_label_normalization(
         code: "late_label_normalization_applied".into(),
         row: 0,
         column: headers[label_idx].clone(),
-        message: format!("normalized label values on {applied} row(s)"),
+        message: format!(
+            "normalized label values on {applied} row(s); provenance evidence={}",
+            evidence_refs_containing(&evidence.evidence, &["tmt", "itraq", "18o", "silac", "label-free", "label free"]).join(",")
+        ),
     }]
 }
 
