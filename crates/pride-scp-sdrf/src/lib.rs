@@ -11830,11 +11830,29 @@ fn apply_late_project_vendor_instruments(
         return Vec::new();
     }
     let mut applied = 0usize;
+    // Prefer exact per-file evidence, notably raw-header metadata. Project
+    // instrument lists are often multi-vendor and must not be broadcast.
+    let mut scoped = BTreeMap::<String, BTreeSet<String>>::new();
+    for claim in &evidence.metadata_scaffold.row_values {
+        if claim.field.eq_ignore_ascii_case("instrument") {
+            scoped
+                .entry(data_file_basename(&claim.data_file).to_ascii_lowercase())
+                .or_default()
+                .insert(claim.value.clone());
+        }
+    }
     for row in rows.iter_mut() {
         if !is_missing_cell_value(&row[instrument_idx]) {
             continue;
         }
         let file = row[file_idx].clone();
+        if let Some(values) = scoped.get(&data_file_basename(&file).to_ascii_lowercase()) {
+            if values.len() == 1 {
+                row[instrument_idx] = values.iter().next().unwrap().clone();
+                applied += 1;
+                continue;
+            }
+        }
         let Some(value) = crate::template_projection::vendor_instrument(&declared, &file) else {
             continue;
         };
@@ -12009,6 +12027,44 @@ fn apply_late_acquisition_method(
     else {
         return Vec::new();
     };
+    // When methods mention both DDA and DIA, only assign a row when its file
+    // name explicitly identifies the mode. Never choose one project mode by
+    // ordering or by absence of a token.
+    let (has_dda, has_dia) = evidence.evidence.iter().fold((false, false), |(dda, dia), item| {
+            let text = item.text.to_ascii_lowercase();
+            let (item_dda, item_dia, _, _) = acquisition_mentions(&text);
+            (dda || item_dda, dia || item_dia)
+        });
+    if has_dda && has_dia {
+        let mut changed = 0usize;
+        let file_idx = header_first_index(headers, "comment[data file]").unwrap();
+        let tagged = rows.iter().filter_map(|row| {
+            let tokens = archive_name_tokens(&data_file_basename(&row[file_idx]));
+            if tokens.iter().any(|t| matches!(t.as_str(), "dda" | "ddapasef")) { Some(true) }
+            else if tokens.iter().any(|t| matches!(t.as_str(), "dia" | "diapasef" | "swath" | "mse")) { Some(false) }
+            else { None }
+        }).collect::<Vec<_>>();
+        let complement = tagged.len() > 0 && tagged.iter().all(|v| *v == tagged[0]);
+        for row in rows.iter_mut().filter(|row| is_missing_cell_value(&row[j])) {
+            let name = data_file_basename(&row[file_idx]);
+            let tokens = archive_name_tokens(&name);
+            let mode = if tokens.iter().any(|t| matches!(t.as_str(), "swath" | "dia" | "diapasef") || (t.starts_with("dia") && t[3..].chars().all(|c| c.is_ascii_digit()))) {
+                Some("NT=data-independent acquisition;AC=PRIDE:0000450")
+            } else if tokens.iter().any(|t| t == "mse") {
+                Some("NT=data-independent acquisition;AC=PRIDE:0000450")
+            } else if tokens.iter().any(|t| matches!(t.as_str(), "dda" | "ddapasef") || (t.starts_with("dda") && t[3..].chars().all(|c| c.is_ascii_digit()))) {
+                Some("NT=data-dependent acquisition;AC=PRIDE:0000627")
+            } else if complement {
+                if tagged[0] { Some("NT=data-independent acquisition;AC=PRIDE:0000450") }
+                else { Some("NT=data-dependent acquisition;AC=PRIDE:0000627") }
+            } else { None };
+            if let Some(mode) = mode { row[j] = mode.into(); changed += 1; }
+        }
+        if changed > 0 {
+            return vec![ValidationIssue { level: "warning".into(), code: "late_mixed_acquisition_filename_applied".into(), row: 0, column: headers[j].clone(), message: format!("assigned {changed} mixed-mode acquisition row(s) from explicit filename tokens") }];
+        }
+        return Vec::new();
+    }
     let value = serialized_acquisition_value(&value);
     let mut applied = 0usize;
     for row in rows.iter_mut().filter(|row| is_missing_cell_value(&row[j])) {
@@ -12032,24 +12088,23 @@ fn infer_explicit_text_acquisition(evidence: &[EvidenceItem]) -> Option<(String,
     let mut modes = BTreeMap::<&str, Vec<String>>::new();
     for item in evidence {
         let text = item.text.to_ascii_lowercase();
+        let (mentions_dda, mentions_dia, mentions_prm, mentions_srm) = acquisition_mentions(&text);
         let candidates = [
             (
                 "NT=data-dependent acquisition;AC=PRIDE:0000627",
-                text.contains("data-dependent acquisition")
-                    || text.contains("data dependent acquisition"),
+                mentions_dda,
             ),
             (
                 "NT=data-independent acquisition;AC=PRIDE:0000450",
-                text.contains("data-independent acquisition")
-                    || text.contains("data independent acquisition"),
+                mentions_dia,
             ),
             (
                 "NT=Parallel reaction monitoring;AC=PRIDE:0000629",
-                text.contains("parallel reaction monitoring"),
+                mentions_prm,
             ),
             (
                 "NT=Selected reaction monitoring;AC=PRIDE:0000630",
-                text.contains("selected reaction monitoring"),
+                mentions_srm,
             ),
         ];
         for (mode, present) in candidates {
@@ -12062,6 +12117,32 @@ fn infer_explicit_text_acquisition(evidence: &[EvidenceItem]) -> Option<(String,
         let (mode, refs) = modes.into_iter().next().unwrap();
         (mode.to_string(), refs)
     })
+}
+
+fn acquisition_mentions(text: &str) -> (bool, bool, bool, bool) {
+    let tokens = || text.split(|c: char| !c.is_ascii_alphanumeric());
+    let has = |needle: &str| tokens().any(|t| t == needle);
+    let dda = text.contains("data-dependent")
+        || text.contains("data dependent")
+        || has("dda")
+        || text.contains("topn")
+        || text.contains("top n")
+        || text.contains("top-speed")
+        || text.contains("top speed")
+        || text.contains("most intense precursors selected")
+        || (Regex::new(r"\btop\s*\d+\b").unwrap().is_match(text)
+            && (text.contains("ms/ms") || text.contains("ms2") || text.contains("mass spect")));
+    let dia = text.contains("data-independent")
+        || text.contains("data independent")
+        || text.contains("swath")
+        || text.contains("diapasef")
+        || (text.contains("mse") && !text.contains("mean squared error"));
+    let prm = text.contains("parallel reaction monitoring") || has("prm");
+    let srm = text.contains("selected reaction monitoring")
+        || text.contains("multiple reaction monitoring")
+        || has("srm")
+        || has("mrm");
+    (dda, dia, prm, srm)
 }
 
 /// Recompute the deterministic scaffold after the scientific agent has
