@@ -10752,8 +10752,13 @@ fn apply_sdrf_structural_defaults(
             .get(file_idx)
             .map(|v| data_file_basename(v).to_ascii_lowercase())
             .unwrap_or_default();
-        if !source.is_empty() && !is_missing_cell_value(&source) && !file.is_empty() {
-            files_by_source.entry(source).or_default().insert(file);
+        let sample = if usable_sample_source(&source, &file) {
+            source
+        } else {
+            sample_stem(&file)
+        };
+        if !sample.is_empty() && !is_missing_cell_value(&sample) && !file.is_empty() {
+            files_by_source.entry(sample).or_default().insert(file);
         }
     }
     let one_file_per_source =
@@ -10790,6 +10795,15 @@ fn apply_sdrf_structural_defaults(
                 .and_then(|i| row.get(i))
                 .map(|v| v.trim().to_ascii_lowercase())
                 .unwrap_or_default();
+            let file = row
+                .get(file_idx)
+                .map(|v| data_file_basename(v).to_ascii_lowercase())
+                .unwrap_or_default();
+            let source = if usable_sample_source(&source, &file) {
+                source
+            } else {
+                sample_stem(&file)
+            };
             if source.is_empty() || is_missing_cell_value(&source) {
                 continue;
             }
@@ -10801,7 +10815,7 @@ fn apply_sdrf_structural_defaults(
     }
     let mut changed = 0usize;
     for row in rows.iter_mut() {
-        let source = source_idx
+        let raw_source = source_idx
             .and_then(|i| row.get(i))
             .map(|v| v.trim().to_ascii_lowercase())
             .unwrap_or_default();
@@ -10809,7 +10823,21 @@ fn apply_sdrf_structural_defaults(
             .get(file_idx)
             .map(|v| data_file_basename(v))
             .unwrap_or_default();
-        if one_file_per_source && !fractionated {
+        let source = if usable_sample_source(&raw_source, &file) {
+            raw_source
+        } else {
+            sample_stem(&file)
+        };
+        let colliding = files_by_source
+            .get(&source)
+            .is_some_and(|files| files.len() > 1);
+        let explicit_tech = text.contains("technical replicate")
+            || text.contains("technical duplicate")
+            || text.contains("injected in triplicate")
+            || text.contains("injection");
+        let explicit_bio =
+            text.contains("biological replicate") || text.contains("biological duplicate");
+        if one_file_per_source && !fractionated && !colliding {
             if let Some(i) = tech_idx.filter(|&i| {
                 is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default())
             }) {
@@ -10845,7 +10873,10 @@ fn apply_sdrf_structural_defaults(
                 })
                 .collect::<Vec<_>>()
                 .join("\u{1f}");
-            if let Some(sources) = group_sources.get(&key) {
+            if let Some(sources) = group_sources
+                .get(&key)
+                .filter(|_| !colliding || explicit_bio || explicit_tech)
+            {
                 if let Some(n) = sources.iter().position(|s| s == &source) {
                     row[i] = (n + 1).to_string();
                     changed += 1;
@@ -10871,6 +10902,27 @@ fn fraction_token(value: &str) -> Option<String> {
     re.captures(&data_file_basename(value))
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string())
+}
+
+fn usable_sample_source(source: &str, file: &str) -> bool {
+    !source.is_empty()
+        && !is_missing_cell_value(source)
+        && !Regex::new(r"^run_\d+$")
+            .expect("source placeholder regex")
+            .is_match(source)
+        && source != sample_stem(file)
+}
+
+fn sample_stem(file: &str) -> String {
+    let stem = file
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(file)
+        .to_ascii_lowercase();
+    Regex::new(r"(?i)(?:[_-](?:r|rep|tr|br)?\d+|[_-](?:[a-z]))$")
+        .expect("sample replicate suffix regex")
+        .replace(&stem, "")
+        .to_string()
 }
 
 fn apply_late_cleavage(
