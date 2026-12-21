@@ -16,6 +16,28 @@ fn source_text(facts: &ProjectFacts) -> String {
 }
 
 fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
+    // Explicit light/heavy dimethyl chemistry with a +28/+36 treatment pair
+    // is a dimethyl duplex even when the depositor does not spell out a
+    // numeric plex in the quantification method. Do not trigger on a bare
+    // filename or on generic dimethylated search modifications.
+    if text.contains("light")
+        && text.contains("heavy")
+        && text.contains("dimethyl")
+        && text.contains("+28")
+        && text.contains("+36")
+        && text.contains("pooled")
+    {
+        return Some(("dimethyl", vec!["dimethyl0".into(), "dimethyl8".into()]));
+    }
+    // 18O is a two-state pooled internal-standard design only when the
+    // protocol explicitly says individual unlabeled peptides were mixed with
+    // an 18O-labeled internal standard. This excludes 18O ATP/reagent prose.
+    if text.contains("18o-labeled internal standard")
+        && text.contains("mixed with")
+        && text.contains("unlabeled")
+    {
+        return Some(("18O", vec!["18o light".into(), "18o heavy".into()]));
+    }
     let tmt =
         Regex::new(r"(?i)\btmt(?:pro)?\s*(2|6|10|11|16|18)\s*-?\s*plex\b|\btmtpro\s*(16|18)\b")
             .ok()?;
@@ -453,6 +475,23 @@ mod tests {
         assert!(file_name_channels(&mixed, 0).is_none());
         // A bare `TMT10` token can be a sample number; it names no plex.
         assert!(file_name_channels(&[row("WT_TMT10_1.raw")], 0).is_none());
+    }
+
+    #[test]
+    fn explicit_pooled_dimethyl_pair_is_two_channel() {
+        assert_eq!(
+            channels("DMSO-treated peptides were light dimethylated (+28 Da) and trametinib-treated peptides were heavy dimethylated (+36 Da); samples were pooled"),
+            Some(("dimethyl", vec!["dimethyl0".into(), "dimethyl8".into()]))
+        );
+    }
+
+    #[test]
+    fn pooled_18o_internal_standard_is_two_channel_but_atp_is_not() {
+        assert_eq!(
+            channels("10 ug of unlabeled peptides was mixed with 10 ug 18O-labeled internal standard"),
+            Some(("18O", vec!["18o light".into(), "18o heavy".into()]))
+        );
+        assert!(channels("18O-labeled ATP was added to the reaction").is_none());
     }
     #[test]
     fn numeric_sample_ids_do_not_infer_a_kit() {
