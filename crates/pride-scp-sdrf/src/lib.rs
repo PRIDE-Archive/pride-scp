@@ -14455,22 +14455,36 @@ fn enrich_existing_sdrf_rows(
     } else {
         None
     };
-    let idx = |name: &str| header_first_index(&headers, name);
     let mut source_occurrences = HashMap::<String, usize>::new();
     let mut tmt_cell_occurrences = HashMap::<String, usize>::new();
 
-    let source_idx = idx("source name");
-    let data_idx = idx("comment[data file]");
-    let sample_type_idx = idx(SC_SAMPLE_TYPE);
-    let cell_idx = idx(SC_CELL_IDENTIFIER);
-    let isolation_idx = idx(SC_ISOLATION_METHOD);
-    let cells_idx = idx(SC_CELLS_PER_WELL);
+    let source_idx = header_first_index(&headers, "source name");
+    let data_idx = header_first_index(&headers, "comment[data file]");
+    let sample_type_idx = header_first_index(&headers, SC_SAMPLE_TYPE);
+    let cell_idx = header_first_index(&headers, SC_CELL_IDENTIFIER);
+    let isolation_idx = header_first_index(&headers, SC_ISOLATION_METHOD);
+    let cells_idx = header_first_index(&headers, SC_CELLS_PER_WELL);
+    let existing_cleavage_count = headers
+        .iter()
+        .filter(|header| *header == "comment[cleavage agent details]")
+        .count();
+    let scaffold_cleavage = evidence
+        .metadata_scaffold
+        .values
+        .get("cleavage_agent_details")
+        .map(|value| serialized_cleavage_agent_values(value))
+        .unwrap_or_default();
+    let proposal_cleavage = serialized_cleavage_agent_values(&proposal.cleavage_agent_details);
+    let needed_cleavage_count = scaffold_cleavage.len().max(proposal_cleavage.len());
+    for _ in existing_cleavage_count..needed_cleavage_count {
+        headers.push("comment[cleavage agent details]".into());
+        for row in rows.iter_mut() { row.push(String::new()); }
+    }
+    let idx = |name: &str| header_first_index(&headers, name);
     let cleavage_columns = headers
         .iter()
         .enumerate()
-        .filter_map(|(index, header)| {
-            (header == "comment[cleavage agent details]").then_some(index)
-        })
+        .filter_map(|(index, header)| (header == "comment[cleavage agent details]").then_some(index))
         .collect::<Vec<_>>();
     let row_has_cleavage = |row: &[String]| {
         cleavage_columns.iter().any(|&index| {
