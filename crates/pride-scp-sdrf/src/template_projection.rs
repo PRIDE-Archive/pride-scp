@@ -265,10 +265,20 @@ pub(crate) fn canonical_organism_label(fact: &str) -> String {
     let accession_label = accession
         .strip_prefix("ncbitaxon:")
         .and_then(validator_cache_label);
+    // The current validator cache omits these species entries, while their
+    // accepted nearest genus ancestors remain present (NCBITaxon:5475,
+    // NCBITaxon:2093). Keep the fallback explicit and auditable rather than
+    // emitting a strain or structured NT/AC value that the validator rejects.
+    let accession_fallback = match accession.strip_prefix("ncbitaxon:") {
+        Some("5478") => Some("candida"),
+        Some("2104" | "272634") => Some("mycoplasma"),
+        _ => None,
+    };
     // Even when the incoming NT/AC pair already names the cache primary label,
     // emit the plain primary label. The validator matches labels, not PRIDE's
     // structured `NT=...;AC=...` serialization.
     let mut name = accession_label
+        .or_else(|| accession_fallback.map(str::to_string))
         .or_else(|| taxdump_label(&name))
         .unwrap_or_else(|| name.as_str().to_string())
         .trim()
