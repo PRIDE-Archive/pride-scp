@@ -10838,16 +10838,6 @@ fn apply_sdrf_structural_defaults(
                 resolved.as_ref(),
                 colliding_suffix_number(&file, files_by_source.get(&source)),
             ) {
-                let suffixes_valid = resolved.as_ref().is_some_and(|(_, count)| {
-                    files_by_source.get(&source).is_some_and(|files| {
-                        files.iter().all(|f| {
-                            colliding_suffix_number(f, Some(files)).is_some_and(|n| n <= *count)
-                        })
-                    })
-                });
-                if !suffixes_valid {
-                    continue;
-                }
                 let target = if kind == "technical" {
                     tech_idx
                 } else {
