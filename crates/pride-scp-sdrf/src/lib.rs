@@ -26107,7 +26107,7 @@ mod v18_generalization_tests {
     }
 
     #[test]
-    fn explicit_technical_duplicate_protocol_fills_first_replicate() {
+    fn explicit_technical_duplicate_protocol_does_not_fabricate_first_replicate() {
         let evidence = vec![item(
             "E0001",
             "pride_project",
@@ -26121,12 +26121,9 @@ mod v18_generalization_tests {
                 .values
                 .get("technical_replicate")
                 .map(String::as_str),
-            Some("1")
+            None
         );
-        assert_eq!(
-            scaffold.evidence_refs.get("technical_replicate"),
-            Some(&vec!["E0001".into()])
-        );
+        assert!(!scaffold.evidence_refs.contains_key("technical_replicate"));
     }
 
     #[test]
