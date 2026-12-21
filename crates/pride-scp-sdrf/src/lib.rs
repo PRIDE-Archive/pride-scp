@@ -11930,6 +11930,10 @@ fn apply_late_acquisition_method(
     let Some(j) = header_first_index(headers, "comment[proteomics data acquisition method]") else {
         return Vec::new();
     };
+    for row in rows.iter_mut() {
+        let normalized = serialized_acquisition_value(&row[j]);
+        if normalized != row[j] { row[j] = normalized; }
+    }
     let project_text = study_acquisition_text(&evidence.evidence);
     if project_text.contains("udmse") && !project_text.contains("data-dependent") && !project_text.contains("data dependent") && !project_text.contains(" dda ") {
         let mut applied = 0;
