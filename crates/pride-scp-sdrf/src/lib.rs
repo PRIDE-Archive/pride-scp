@@ -15599,6 +15599,11 @@ fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
         return vec!["not available".into()];
     }
     let lower = v.to_ascii_lowercase();
+    if lower.contains("non-specific") || lower.contains("nonspecific") {
+        // Search configuration explicitly permits cleavage anywhere. This is
+        // not a physical digestion reagent and must remain fail-closed.
+        return vec!["not available".into()];
+    }
     let mut values = Vec::new();
     if lower.contains("lys-c") {
         values.push("NT=Lys-C;AC=MS:1001309".into());
@@ -15625,11 +15630,8 @@ fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
         values.push("NT=Lys-N;AC=MS:1003093".into());
     }
     if lower.contains("thermolysin") {
-        // Thermolysin has no supported PSI-MS accession in the validator's
-        // cleavage-agent vocabulary. Keep the source-backed enzyme name and
-        // omit an unrelated accession rather than emitting a false ontology
-        // mapping.
-        values.push("NT=Thermolysin".into());
+        // PSI-MS primary label and accession for Thermolysin.
+        values.push("NT=Thermolysin;AC=MS:1003979".into());
     }
     if values.is_empty() && !v.is_empty() {
         values.push(v.to_string());

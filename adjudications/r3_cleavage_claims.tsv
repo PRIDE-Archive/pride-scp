@@ -1,0 +1,4 @@
+accession	field	scope	value	source
+PXD003797	comment[cleavage agent details]	dataset	NT=Thermolysin;AC=MS:1003979	../r2_pubstage/evidence/PXD003797.evidence.json (sampleProcessingProtocol; Europe PMC/methods evidence)
+PXD019887	comment[cleavage agent details]	dataset	not available	../r2_pubstage/evidence/PXD019887.evidence.json (mzIdentML Enzymes userParam Non-specific; no physical protease)
+PXD003884	comment[cleavage agent details]	dataset	NT=Lys-C;AC=MS:1001309 | NT=Trypsin;AC=MS:1001251 | NT=Chymotrypsin;AC=MS:1001306 | NT=glutamyl endopeptidase;AC=MS:1001917 | NT=Thermolysin;AC=MS:1003979	../r2_stage5/evidence/PXD003884.evidence.json metadata_scaffold.values.cleavage_agent_details
