@@ -11952,6 +11952,29 @@ fn apply_late_cleavage(
             }];
         }
     }
+    let staged_enzyme_values = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|claim| claim.field == "cleavage_agent_details" && claim.data_file.trim().is_empty())
+        .map(|claim| claim.value.trim())
+        .filter(|value| !value.is_empty() && !is_missing_cell_value(value))
+        .collect::<BTreeSet<_>>();
+    if staged_enzyme_values.len() == 1 {
+        let value = match staged_enzyme_values.iter().next().copied() {
+            Some(value) if value.eq_ignore_ascii_case("trypsin/p") => "Trypsin/P",
+            Some(value) if value.eq_ignore_ascii_case("trypsin") => "Trypsin",
+            _ => "",
+        };
+        if !value.is_empty() {
+            for row in rows.iter_mut() {
+                for &column in &cleavage_columns {
+                    if is_missing_cell_value(&row[column]) { row[column] = value.into(); }
+                }
+            }
+            return vec![ValidationIssue { level: "warning".into(), code: "late_cleavage_uniform_staged_enzyme_applied".into(), row: 0, column: headers[index].clone(), message: format!("applied uniform staged enzyme '{value}' before conflict veto") }];
+        }
+    }
     if evidence_has_unknown_mixed_protease(&evidence.evidence) {
         for &column in cleavage_columns.iter().skip(1).rev() {
             headers.remove(column);
