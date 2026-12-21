@@ -34,8 +34,8 @@ pub use design_discovery::{
 };
 pub use design_legend::{run_design_legends, SdrfDesignLegendOptions};
 pub use parameter_evidence::{
-    parse_parameters_file, parse_parameters_text, SearchParameterEvidenceClaim,
-    SearchParameterEvidenceKind,
+    parse_parameters_file, parse_parameters_text, parse_search_row_metadata_text,
+    SearchParameterEvidenceClaim, SearchParameterEvidenceKind,
 };
 pub use release_gate::{run_sdrf_release_gate, SdrfReleaseGateOptions, SdrfReleaseGateSummary};
 pub use sample_information::{
@@ -2526,9 +2526,13 @@ fn annotation_evidence_text_paths(root: &Path, accession: &str) -> Result<Vec<Pa
 }
 
 fn annotation_structured_text_paths(root: &Path, accession: &str) -> Result<Vec<PathBuf>> {
-    let dir = root.join(accession);
-    if !dir.is_dir() {
-        return Ok(Vec::new());
+    let mut dirs = vec![root.join(accession)];
+    let staged = root
+        .join("search_parameters")
+        .join(accession)
+        .join("sources");
+    if staged.is_dir() {
+        dirs.push(staged);
     }
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         for entry in fs::read_dir(dir)? {
@@ -2570,7 +2574,11 @@ fn annotation_structured_text_paths(root: &Path, accession: &str) -> Result<Vec<
         Ok(())
     }
     let mut out = Vec::new();
-    walk(&dir, &mut out)?;
+    for dir in dirs {
+        if dir.is_dir() {
+            walk(&dir, &mut out)?;
+        }
+    }
     out.sort_by_key(|path| {
         let name = path
             .file_name()
@@ -2709,16 +2717,11 @@ fn load_depositor_series(root: &Path, accession: &str) -> Result<Vec<DepositorSe
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    let mut paths = fs::read_dir(&dir)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".row_metadata.tsv"))
-        })
-        .collect::<Vec<_>>();
-    paths.sort();
-    for path in paths {
+    for entry in fs::read_dir(&dir)? {
+        let path = entry?.path();
+        if !path.is_file() {
+            continue;
+        }
         let mut reader = ReaderBuilder::new()
             .delimiter(b'\t')
             .flexible(true)
@@ -2850,8 +2853,12 @@ fn load_depositor_row_values(
     raw_files: &[RawFile],
     archive_members: &[ArchiveMemberListing],
 ) -> Result<Vec<DepositorRowValue>> {
-    let dir = root.join(accession);
-    if !dir.is_dir() {
+    let mut dirs = vec![root.join(accession)];
+    let staged = root.join("search_parameters").join(accession);
+    if staged.is_dir() {
+        dirs.push(staged);
+    }
+    if !dirs.iter().any(|dir| dir.is_dir()) {
         return Ok(Vec::new());
     }
     let inventory: HashMap<String, String> = raw_files
@@ -2883,14 +2890,20 @@ fn load_depositor_row_values(
             .collect::<Vec<_>>()
     };
     let mut by_key: BTreeMap<(String, String), BTreeMap<String, String>> = BTreeMap::new();
-    let mut paths = fs::read_dir(&dir)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".row_metadata.tsv"))
-        })
-        .collect::<Vec<_>>();
+    let mut paths = Vec::new();
+    for dir in dirs {
+        if dir.is_dir() {
+            paths.extend(
+                fs::read_dir(dir)?
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.ends_with(".row_metadata.tsv"))
+                    }),
+            );
+        }
+    }
     paths.sort();
     for path in paths {
         let mut reader = ReaderBuilder::new()
@@ -6074,6 +6087,20 @@ fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String,
 
 fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
     let mut terms = BTreeSet::new();
+    let digestion = hay.contains("digest") || hay.contains("cleav") || hay.contains("proteol");
+    if [
+        "fpxiii",
+        "fpx iii",
+        "protease type xiii",
+        "aspergillopepsin",
+        "nepenthesin",
+        "rhizopuspepsin",
+    ]
+    .iter()
+    .any(|term| hay.contains(term) && digestion)
+    {
+        return terms;
+    }
     let patterns = [
         ("lys-c", "Lys-C"),
         ("lys c", "Lys-C"),
@@ -6094,12 +6121,31 @@ fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
         ("pepsin", "pepsin"),
         ("thermolysin", "Thermolysin"),
     ];
+    let protein_name = hay.contains("antichymotrypsin") || hay.contains("chymotrypsinogen");
     for (needle, term) in patterns {
-        if hay.contains(needle) {
+        if protein_name && term == "Chymotrypsin" {
+            continue;
+        }
+        if hay.contains(needle) && (term != "trypsin" || digestion) {
             terms.insert(term);
         }
     }
     terms
+}
+
+fn evidence_has_unknown_mixed_protease(evidence: &[EvidenceItem]) -> bool {
+    evidence.iter().any(|item| {
+        let lower = evidence_hay(item);
+        let digestion =
+            lower.contains("digest") || lower.contains("cleav") || lower.contains("proteol");
+        let unknown = lower.contains("fpxiii")
+            || lower.contains("fpx iii")
+            || lower.contains("protease type xiii")
+            || lower.contains("aspergillopepsin")
+            || lower.contains("nepenthesin")
+            || lower.contains("rhizopuspepsin");
+        digestion && unknown
+    })
 }
 
 fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
@@ -6119,6 +6165,11 @@ fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<Strin
     }
     if terms.is_empty() {
         return None;
+    }
+    if terms.contains("Lys-C") && terms.contains("trypsin") {
+        refs.sort();
+        refs.dedup();
+        return Some(("Lys-C;trypsin".into(), refs));
     }
     // Keep only the source-supported enzyme set. Conflicting protocols are
     // deliberately left unresolved instead of broadcasting one enzyme.
@@ -7119,6 +7170,24 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
                     .to_ascii_lowercase();
                 if name.contains("parameter") {
                     if !read.truncated {
+                        if name.contains("row_metadata") {
+                            for claim in crate::parameter_evidence::parse_search_row_metadata_text(
+                                &read.text, &source,
+                            ) {
+                                typed_search_parameter_claims.push(claim.clone());
+                                push_evidence(
+                                    &mut evidence,
+                                    "typed_search_parameter_claim",
+                                    format!("{}:line={}", claim.source_path, claim.source_line),
+                                    format!(
+                                        "row_key={} kind={:?} value={} source_text={}",
+                                        claim.row_key, claim.kind, claim.value, claim.source_text
+                                    ),
+                                    pre_manuscript_max_items,
+                                    pre_manuscript_max_chars,
+                                );
+                            }
+                        }
                         for claim in crate::parameter_evidence::parse_parameters_text(
                             &read.text,
                             path.file_stem()
@@ -11076,8 +11145,8 @@ fn apply_evidence_backed_biological_replicate(
 }
 
 fn apply_late_cleavage(
-    headers: &[String],
-    rows: &mut [Vec<String>],
+    headers: &mut Vec<String>,
+    rows: &mut Vec<Vec<String>>,
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
     let Some(index) = header_first_index(headers, "comment[cleavage agent details]") else {
@@ -11109,6 +11178,41 @@ fn apply_late_cleavage(
             .or_default();
         entry.extend(values);
     }
+    let max_scoped = scoped.values().map(BTreeSet::len).max().unwrap_or(0);
+    while headers
+        .iter()
+        .filter(|h| *h == "comment[cleavage agent details]")
+        .count()
+        < max_scoped
+    {
+        headers.push("comment[cleavage agent details]".into());
+        for row in rows.iter_mut() {
+            row.push(String::new());
+        }
+    }
+    let cleavage_columns = headers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| (h == "comment[cleavage agent details]").then_some(i))
+        .collect::<Vec<_>>();
+    if evidence_has_unknown_mixed_protease(&evidence.evidence) {
+        for row in rows.iter_mut() {
+            for &column in &cleavage_columns {
+                if let Some(cell) = row.get_mut(column) {
+                    *cell = "not available".into();
+                }
+            }
+        }
+        return vec![ValidationIssue {
+            level: "warning".into(),
+            code: "late_cleavage_unknown_mixed_protease".into(),
+            row: 0,
+            column: "comment[cleavage agent details]".into(),
+            message:
+                "left cleavage unresolved because digestion names an unrecognized mixed protease"
+                    .into(),
+        }];
+    }
     let mut applied = 0usize;
     let mut conflicted = 0usize;
     for row in rows.iter_mut() {
@@ -11116,14 +11220,16 @@ fn apply_late_cleavage(
         let Some(values) = scoped.get(&file) else {
             continue;
         };
-        if values.len() != 1 {
+        if values.is_empty() {
             conflicted += 1;
             continue;
         }
-        let value = values.iter().next().expect("one scoped cleavage value");
-        if is_missing_cell_value(&row[index]) {
-            row[index] = value.clone();
-            applied += 1;
+        let ordered_values = primary_cleavage_first(values.iter().cloned().collect());
+        for (column, value) in cleavage_columns.iter().zip(ordered_values.iter()) {
+            if is_missing_cell_value(&row[*column]) {
+                row[*column] = value.clone();
+                applied += 1;
+            }
         }
     }
     if !scoped.is_empty() {
@@ -11162,15 +11268,33 @@ fn apply_late_cleavage(
     let Some(value) = value else {
         return Vec::new();
     };
-    let value = serialized_cleavage_agent_value(&value);
-    if is_missing_cell_value(&value) {
+    let values = primary_cleavage_first(serialized_cleavage_agent_values(&value));
+    if values.is_empty() {
         return Vec::new();
     }
+    while headers
+        .iter()
+        .filter(|h| *h == "comment[cleavage agent details]")
+        .count()
+        < values.len()
+    {
+        headers.push("comment[cleavage agent details]".into());
+        for row in rows.iter_mut() {
+            row.push(String::new());
+        }
+    }
+    let columns = headers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| (h == "comment[cleavage agent details]").then_some(i))
+        .collect::<Vec<_>>();
     let mut applied = 0usize;
     for row in rows.iter_mut() {
-        if is_missing_cell_value(&row[index]) {
-            row[index] = value.clone();
-            applied += 1;
+        for (column, value) in columns.iter().zip(values.iter()) {
+            if is_missing_cell_value(&row[*column]) {
+                row[*column] = value.clone();
+                applied += 1;
+            }
         }
     }
     vec![ValidationIssue {
@@ -11178,7 +11302,10 @@ fn apply_late_cleavage(
         code: "late_cleavage_applied".into(),
         row: 0,
         column: headers[index].clone(),
-        message: format!("applied cleavage '{value}' to {applied} unresolved row(s)"),
+        message: format!(
+            "applied cleavage '{}' to {applied} unresolved cell(s)",
+            values.join(" | ")
+        ),
     }]
 }
 
@@ -12408,8 +12535,8 @@ fn acquisition_mentions(text: &str) -> (bool, bool, bool, bool) {
 /// scaffold may be stale. Only uniformly unresolved columns are repaired here
 /// to avoid broadcasting a project value into a partially annotated table.
 fn apply_late_uniform_metadata_scaffold(
-    headers: &[String],
-    rows: &mut [Vec<String>],
+    headers: &mut Vec<String>,
+    rows: &mut Vec<Vec<String>>,
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
     let fresh = infer_deterministic_metadata_scaffold(&evidence.evidence, &evidence.study_design);
@@ -12431,18 +12558,53 @@ fn apply_late_uniform_metadata_scaffold(
         }) {
             continue;
         }
-        let serialized = if field == "label" {
-            serialized_label_value(value)
+        let serialized_values = if field == "label" {
+            vec![serialized_label_value(value)]
         } else {
-            serialized_cleavage_agent_value(value)
+            primary_cleavage_first(serialized_cleavage_agent_values(value))
         };
-        if is_missing_cell_value(&serialized) {
+        let serialized_values = serialized_values
+            .into_iter()
+            .filter(|value| !is_missing_cell_value(value))
+            .collect::<Vec<_>>();
+        if serialized_values.is_empty() {
             continue;
         }
-        for row in rows.iter_mut() {
-            if let Some(cell) = row.get_mut(index) {
-                if is_missing_cell_value(cell) {
-                    *cell = serialized.clone();
+        if field == "cleavage_agent_details" {
+            while headers
+                .iter()
+                .filter(|header| *header == "comment[cleavage agent details]")
+                .count()
+                < serialized_values.len()
+            {
+                headers.push("comment[cleavage agent details]".into());
+                for row in rows.iter_mut() {
+                    row.push(String::new());
+                }
+            }
+            let columns = headers
+                .iter()
+                .enumerate()
+                .filter_map(|(column, header)| {
+                    (header == "comment[cleavage agent details]").then_some(column)
+                })
+                .collect::<Vec<_>>();
+            for row in rows.iter_mut() {
+                for (column, serialized) in columns.iter().zip(serialized_values.iter()) {
+                    if let Some(cell) = row.get_mut(*column) {
+                        if is_missing_cell_value(cell) {
+                            *cell = serialized.clone();
+                        }
+                    }
+                }
+            }
+        } else {
+            let serialized = &serialized_values[0];
+            for row in rows.iter_mut() {
+                if let Some(cell) = row.get_mut(index) {
+                    if is_missing_cell_value(cell) {
+                        *cell = serialized.clone();
+                    }
                 }
             }
         }
@@ -12453,7 +12615,8 @@ fn apply_late_uniform_metadata_scaffold(
             row: 0,
             column: header.into(),
             message: format!(
-                "applied source-backed {field} '{serialized}' to uniformly unresolved rows from refs {}",
+                "applied source-backed {field} '{}' to uniformly unresolved rows from refs {}",
+                serialized_values.join(" | "),
                 refs.join(", ")
             ),
         });
@@ -14957,16 +15120,34 @@ fn enrich_existing_sdrf_rows(
     } else {
         None
     };
-    let idx = |name: &str| header_first_index(&headers, name);
     let mut source_occurrences = HashMap::<String, usize>::new();
     let mut tmt_cell_occurrences = HashMap::<String, usize>::new();
 
-    let source_idx = idx("source name");
-    let data_idx = idx("comment[data file]");
-    let sample_type_idx = idx(SC_SAMPLE_TYPE);
-    let cell_idx = idx(SC_CELL_IDENTIFIER);
-    let isolation_idx = idx(SC_ISOLATION_METHOD);
-    let cells_idx = idx(SC_CELLS_PER_WELL);
+    let source_idx = header_first_index(&headers, "source name");
+    let data_idx = header_first_index(&headers, "comment[data file]");
+    let sample_type_idx = header_first_index(&headers, SC_SAMPLE_TYPE);
+    let cell_idx = header_first_index(&headers, SC_CELL_IDENTIFIER);
+    let isolation_idx = header_first_index(&headers, SC_ISOLATION_METHOD);
+    let cells_idx = header_first_index(&headers, SC_CELLS_PER_WELL);
+    let existing_cleavage_count = headers
+        .iter()
+        .filter(|header| *header == "comment[cleavage agent details]")
+        .count();
+    let scaffold_cleavage = evidence
+        .metadata_scaffold
+        .values
+        .get("cleavage_agent_details")
+        .map(|value| serialized_cleavage_agent_values(value))
+        .unwrap_or_default();
+    let proposal_cleavage = serialized_cleavage_agent_values(&proposal.cleavage_agent_details);
+    let needed_cleavage_count = scaffold_cleavage.len().max(proposal_cleavage.len());
+    for _ in existing_cleavage_count..needed_cleavage_count {
+        headers.push("comment[cleavage agent details]".into());
+        for row in rows.iter_mut() {
+            row.push(String::new());
+        }
+    }
+    let idx = |name: &str| header_first_index(&headers, name);
     let cleavage_columns = headers
         .iter()
         .enumerate()
@@ -15200,12 +15381,10 @@ fn enrich_existing_sdrf_rows(
             .as_deref()
             .map(serialized_cleavage_agent_values)
             .unwrap_or_default();
-        // Template mode only: the single-cell column set keeps its output.
-        if evidence.template_context.uses_template_columns()
-            && cleavage_columns.len() < cleavage_values.len()
-        {
-            cleavage_values = primary_cleavage_first(cleavage_values);
-        }
+        // Keep Trypsin first for every multi-column output. Template mode
+        // additionally uses only the first value when its schema has one
+        // cleavage column.
+        cleavage_values = primary_cleavage_first(cleavage_values);
         if !cleavage_values.is_empty() {
             if cleavage_values.len() == 1 {
                 // Deposited SDRFs occasionally contain duplicate cleavage columns even
@@ -19217,7 +19396,7 @@ mod tests {
 
     #[test]
     fn structured_existing_sdrf_relation_detects_multiplexing() {
-        let headers = vec![
+        let mut headers = vec![
             "source name".into(),
             "comment[data file]".into(),
             SC_CELL_IDENTIFIER.into(),
@@ -19245,7 +19424,7 @@ mod tests {
 
     #[test]
     fn pooled_control_labels_do_not_make_single_cell_branch_multiplexed() {
-        let headers = vec![
+        let mut headers = vec![
             "source name".into(),
             "comment[data file]".into(),
             SC_SAMPLE_TYPE.into(),
@@ -21515,7 +21694,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             cleavage,
-            vec!["NT=Lys-C;AC=MS:1001309", "NT=Trypsin;AC=MS:1001251"]
+            vec!["NT=Trypsin;AC=MS:1001251", "NT=Lys-C;AC=MS:1001309"]
         );
 
         // One cleavage column in template mode: trypsin, the enzyme that most
@@ -25007,13 +25186,13 @@ mod v18_generalization_tests {
             source: "strict.tsv:2".into(),
         }];
         let evidence = evidence_with(scaffold);
-        let headers = vec![
+        let mut headers = vec![
             "comment[data file]".into(),
             "comment[cleavage agent details]".into(),
         ];
         let mut rows = vec![vec!["a.raw".into(), "not available".into()]];
 
-        let issues = apply_late_cleavage(&headers, &mut rows, &evidence);
+        let issues = apply_late_cleavage(&mut headers, &mut rows, &evidence);
 
         assert_eq!(rows[0][1], "NT=Trypsin;AC=MS:1001251");
         assert!(issues
@@ -25031,18 +25210,26 @@ mod v18_generalization_tests {
             source: "strict.tsv:2".into(),
         }];
         let evidence = evidence_with(scaffold);
-        let headers = vec![
+        let mut headers = vec![
             "comment[data file]".into(),
             "comment[cleavage agent details]".into(),
         ];
         let mut rows = vec![vec!["a.raw".into(), "not available".into()]];
 
-        let issues = apply_late_cleavage(&headers, &mut rows, &evidence);
+        let issues = apply_late_cleavage(&mut headers, &mut rows, &evidence);
 
-        assert_eq!(rows[0][1], "not available");
+        assert_eq!(
+            headers
+                .iter()
+                .filter(|h| *h == "comment[cleavage agent details]")
+                .count(),
+            2
+        );
+        assert_eq!(rows[0][1], "NT=Trypsin;AC=MS:1001251");
+        assert_eq!(rows[0][2], "NT=Lys-C;AC=MS:1001309");
         assert!(issues
             .iter()
-            .any(|issue| issue.code == "late_cleavage_scope_conflict"));
+            .any(|issue| issue.code == "late_cleavage_scoped_applied"));
     }
 
     #[test]
@@ -25055,14 +25242,14 @@ mod v18_generalization_tests {
             source: "strict.tsv:2".into(),
         }];
         let evidence = evidence_with(scaffold);
-        let headers = vec![
+        let mut headers = vec![
             "comment[data file]".into(),
             "comment[cleavage agent details]".into(),
         ];
         let mut rows = vec![vec!["a.raw".into(), "not available".into()]];
 
-        let first = apply_late_cleavage(&headers, &mut rows, &evidence);
-        let second = apply_late_cleavage(&headers, &mut rows, &evidence);
+        let first = apply_late_cleavage(&mut headers, &mut rows, &evidence);
+        let second = apply_late_cleavage(&mut headers, &mut rows, &evidence);
 
         assert_eq!(rows[0][1], "NT=Trypsin;AC=MS:1001251");
         assert!(first
@@ -25243,7 +25430,7 @@ mod v18_generalization_tests {
                 "Tryptic peptides were separated by nanoscale C18 chromatography. Heavy-labeled reference peptides were added to the samples.",
             ),
         ];
-        let headers = vec![
+        let mut headers = vec![
             "comment[label]".into(),
             "comment[cleavage agent details]".into(),
         ];
@@ -25252,7 +25439,7 @@ mod v18_generalization_tests {
             vec!["not available".into(), "not available".into()],
         ];
 
-        let issues = apply_late_uniform_metadata_scaffold(&headers, &mut rows, &evidence);
+        let issues = apply_late_uniform_metadata_scaffold(&mut headers, &mut rows, &evidence);
 
         assert_eq!(rows[0][0], "NT=isotope labeling;AC=PRIDE:0000310");
         assert_eq!(rows[0][1], "NT=Trypsin;AC=MS:1001251");

@@ -3303,8 +3303,52 @@ fn protocol_enzyme(
     facts: &ProjectFacts,
     evidence: &[crate::EvidenceItem],
 ) -> Option<(String, String)> {
+    let unknown_mixed_protease = evidence.iter().any(|item| {
+        let lower = item.text.to_ascii_lowercase();
+        let digestion_context =
+            lower.contains("digest") || lower.contains("cleav") || lower.contains("proteol");
+        let unknown_protease = lower.contains("fpxiii")
+            || lower.contains("fpx iii")
+            || lower.contains("protease type xiii")
+            || lower.contains("aspergillopepsin")
+            || lower.contains("nepenthesin")
+            || lower.contains("rhizopuspepsin");
+        digestion_context && unknown_protease
+    });
+    if unknown_mixed_protease {
+        return None;
+    }
     let own = format!("{}\n{}", facts.sample_protocol, facts.data_protocol);
-    let enzymes = named_enzymes(&own);
+    // Some methods write the first and second digestion steps in prose that
+    // does not repeat the exact "digested with" construction. Preserve both
+    // source-backed enzymes as repeated SDRF cleavage columns.
+    let own_lower = own.to_ascii_lowercase();
+    if (own_lower.contains("digest")
+        || own_lower.contains("cleav")
+        || own_lower.contains("proteol"))
+        && (own_lower.contains("fpxiii")
+            || own_lower.contains("fpx iii")
+            || own_lower.contains("aspergillopepsin"))
+    {
+        return None;
+    }
+    if (own_lower.contains("digest")
+        || own_lower.contains("cleav")
+        || own_lower.contains("proteol"))
+        && own_lower.contains("lys-c")
+        && own_lower.contains("trypsin")
+    {
+        return Some((
+            "NT=Lys-C;AC=MS:1001309 | NT=Trypsin;AC=MS:1001251".to_string(),
+            "the protocol describes a sequential or mixed Lys-C and trypsin digestion".to_string(),
+        ));
+    }
+    let contextual_own = digestion_context(&own);
+    let enzymes = if contextual_own.is_empty() {
+        named_enzymes(&own)
+    } else {
+        named_enzymes(&contextual_own)
+    };
     if !enzymes.is_empty() {
         if enzymes.len() == 1 {
             if let Some(term) = enzymes.first().filter(|t| !t.is_empty()) {
@@ -3399,6 +3443,15 @@ fn protocol_enzyme(
         }
         sources.insert(item.id.clone());
     }
+    if manuscript_terms.contains("NT=Lys-C;AC=MS:1001309") && manuscript_terms.contains(TRYPSIN) {
+        return Some((
+            "NT=Lys-C;AC=MS:1001309 | NT=Trypsin;AC=MS:1001251".to_string(),
+            format!(
+                "method evidence items {:?} describe a sequential or mixed Lys-C and trypsin digestion",
+                sources
+            ),
+        ));
+    }
     if manuscript_terms.len() == 1 {
         return manuscript_terms
             .into_iter()
@@ -3439,6 +3492,11 @@ const ENZYMES: &[(&str, &str)] = &[
     (r"\barg[- ]?c\b", "NT=Arg-C;AC=MS:1001303"),
     (r"\blys[- ]?n\b", "NT=Lys-N;AC=MS:1003093"),
     (r"\bpepsin\b", "NT=PepsinA;AC=MS:1001311"),
+    (r"\bthermolysin\b", "NT=Thermolysin;AC=MS:1001307"),
+    (
+        r"\b(?:non[- ]?specific|nonspecific|unspecific|no[- ]?enzyme|no[- ]?cleavage)\b",
+        "NT=unspecific cleavage;AC=MS:1001956",
+    ),
     (r"\belastase\b", ""),
     (r"\bproteinase k\b", ""),
 ];
@@ -3459,6 +3517,30 @@ fn named_enzymes(text: &str) -> Vec<&'static str> {
         .filter(|(re, _)| Regex::new(re).unwrap().is_match(&text))
         .map(|(_, term)| *term)
         .collect()
+}
+
+fn digestion_context(text: &str) -> String {
+    let with_enzyme = Regex::new(r"\bwith\s+(?:the\s+)?[a-z]").unwrap();
+    text.split(|c| matches!(c, '.' | '!' | '?' | ';' | '\n'))
+        .filter(|sentence| {
+            let lower = sentence.to_ascii_lowercase();
+            let unrelated = lower.contains("assay")
+                || lower.contains("inhibitor")
+                || lower.contains("antichymotrypsin")
+                || lower.contains("chymotrypsinogen")
+                || lower.contains("coupled")
+                || lower.contains("ppiase")
+                || lower.contains("pias e");
+            if unrelated {
+                return false;
+            }
+            lower.contains("digest")
+                || lower.contains("cleav")
+                || lower.contains("proteol")
+                || with_enzyme.is_match(&lower)
+        })
+        .collect::<Vec<_>>()
+        .join(". ")
 }
 
 /// The term when `text` names exactly one enzyme with a term.
@@ -3790,7 +3872,16 @@ pub(crate) fn project_to_templates(
     let tech_reps = injection_tech_reps;
     let acquisition =
         acquisition_from_text(facts).or_else(|| acquisition_from_evidence(&evidence.evidence));
-    let enzyme = protocol_enzyme(facts, &evidence.evidence);
+    let unknown_mixed_protease = evidence.evidence.iter().any(|item| {
+        let lower = item.text.to_ascii_lowercase();
+        (lower.contains("digest") || lower.contains("cleav") || lower.contains("proteol"))
+            && (lower.contains("fpxiii")
+                || lower.contains("fpx iii")
+                || lower.contains("aspergillopepsin"))
+    });
+    let enzyme = (!unknown_mixed_protease)
+        .then(|| protocol_enzyme(facts, &evidence.evidence))
+        .flatten();
     let files: Vec<String> = data_col
         .map(|j| project_rows.iter().map(|r| r[j].clone()).collect())
         .unwrap_or_default();
@@ -6289,6 +6380,23 @@ mod tests {
             ..Default::default()
         };
         assert!(protocol_enzyme(&elastase, &[]).is_none());
+        let fpxiii = ProjectFacts {
+            sample_protocol: "digested with pepsin and FPXIII protease".into(),
+            ..Default::default()
+        };
+        assert!(protocol_enzyme(&fpxiii, &[]).is_none());
+        let publication_fpxiii = crate::EvidenceItem {
+            id: "methods-fpxiii".into(),
+            source_kind: "manuscript_fulltext_methods".into(),
+            source_label: "publication_methods".into(),
+            text: "The protein was digested online by a pepsin/FPXIII mixed protease column."
+                .into(),
+        };
+        let pepsin_protocol = ProjectFacts {
+            sample_protocol: "digested with pepsin".into(),
+            ..Default::default()
+        };
+        assert!(protocol_enzyme(&pepsin_protocol, &[publication_fpxiii]).is_none());
         let chymotrypsin = ProjectFacts {
             sample_protocol: "digested with chymotrypsin".into(),
             ..Default::default()
