@@ -4603,6 +4603,23 @@ fn dimethyl_label_term(channel: u8) -> &'static str {
     }
 }
 
+fn canonical_late_label(label: &str) -> String {
+    let upper = label.to_ascii_uppercase();
+    if upper.starts_with("NT=") {
+        return label.to_string();
+    }
+    let ac = match upper.as_str() {
+        "DIMETHYL0" => Some("PRIDE:0000848"),
+        "DIMETHYL4" => Some("PRIDE:0000850"),
+        "DIMETHYL8" => Some("PRIDE:0000852"),
+        _ => None,
+    };
+    match ac {
+        Some(ac) => format!("NT={label};AC={ac}"),
+        None => label.to_string(),
+    }
+}
+
 /// Channel of one visible row inside a depositor dimethyl set: a `delta<N>`
 /// source-name token names target channel N; a source name with the token
 /// `reference` is the reference channel. The reference channel is the light
@@ -10626,7 +10643,7 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
 
 fn apply_late_label_normalization(
     headers: &[String],
-    rows: &mut [Vec<String>],
+    rows: &mut Vec<Vec<String>>,
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
     let Some(label_idx) = header_first_index(headers, "comment[label]") else {
@@ -10657,11 +10674,30 @@ fn apply_late_label_normalization(
     });
     let reagent_present = evidence_names_label_reagent(&evidence.evidence);
     let dimethyl_design = haystack.iter().any(|text| {
-        text.contains("dimethyl")
-            && ((text.contains("light") && text.contains("medium"))
-                || (text.contains("light") && text.contains("heavy")))
+        Regex::new(r"(?i)\b(?:reductive\s+)?dimethyl(?:ation|ated|\s+label(?:ing|led)?)\b|\bdimeth(?:lys|nter)(?:0|4|8)\b|\b(?:ch2o|cd2o|13cd2o)\b")
+            .expect("static late dimethyl context regex")
+            .is_match(text)
     });
     let mut applied = 0usize;
+    if file_idx.is_some() {
+        rows.iter_mut().for_each(|row| {
+            let bare = row
+                .get(label_idx)
+                .map(|v| v.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if bare == "tmt126" {
+                row[label_idx] = "TMT126".into();
+            } else if bare == "dimethyl0" {
+                row[label_idx] = "NT=DIMETHYL0;AC=PRIDE:0000848".into();
+            } else if bare == "dimethyl8" {
+                row[label_idx] = "NT=DIMETHYL8;AC=PRIDE:0000852".into();
+            } else if bare == "18o light" {
+                row[label_idx] = "18O light".into();
+            } else if bare == "18o heavy" {
+                row[label_idx] = "18O heavy".into();
+            }
+        });
+    }
     for row in rows.iter_mut() {
         let current = row.get(label_idx).cloned().unwrap_or_default();
         let lower = current.trim().to_ascii_lowercase();
@@ -10709,6 +10745,185 @@ fn apply_late_label_normalization(
         if is_missing_cell_value(&current) && explicit_label_free && !reagent_present {
             row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
             applied += 1;
+        }
+    }
+    if dimethyl_design {
+        let mut dimethyl_labels = vec![
+            "NT=DIMETHYL0;AC=PRIDE:0000848",
+            "NT=DIMETHYL4;AC=PRIDE:0000850",
+        ];
+        let tag_text = haystack.join(" ");
+        if tag_text.contains("dimethlys8")
+            || tag_text.contains("dimethnter8")
+            || tag_text.contains("triple dimethyl")
+            || tag_text.contains("three-plex")
+            || tag_text.contains("triple-label")
+        {
+            dimethyl_labels.push("NT=DIMETHYL8;AC=PRIDE:0000852");
+        }
+        let mut expanded_rows = Vec::with_capacity(rows.len() * dimethyl_labels.len());
+        let mut did_expand = false;
+        for row in rows.iter() {
+            let current = row.get(label_idx).cloned().unwrap_or_default();
+            let lower = current.trim().to_ascii_lowercase();
+            if lower == "dimethyl labeling (light and medium/heavy)"
+                || lower == "dimethyl labelling (light and medium/heavy)"
+            {
+                for label in dimethyl_labels.iter().copied() {
+                    let mut copy = row.clone();
+                    copy[label_idx] = label.into();
+                    expanded_rows.push(copy);
+                }
+                did_expand = true;
+            } else {
+                expanded_rows.push(row.clone());
+            }
+        }
+        if did_expand {
+            *rows = expanded_rows;
+            applied += rows.len();
+        }
+    }
+    if !dimethyl_design {
+        let all_text = haystack.join(" ");
+        let mut scheme_labels: Option<Vec<String>> = None;
+        let scheme_text = all_text.to_ascii_lowercase();
+        let has_tmt = Regex::new(r"(?i)\b(?:tmt(?:pro)?\s*(?:\d+\s*-?\s*plex|(?:six|sixplex)|(?:reagent|label|tag))|iodo-?tmt)\b")
+            .expect("static TMT scheme regex")
+            .is_match(&scheme_text);
+        let has_itraq = Regex::new(r"(?i)\bitraq\b")
+            .expect("static iTRAQ scheme regex")
+            .is_match(&scheme_text);
+        let has_silac = Regex::new(r"(?i)\bsilac\b")
+            .expect("static SILAC scheme regex")
+            .is_match(&scheme_text);
+        let scheme_count = [has_tmt, has_itraq, has_silac]
+            .into_iter()
+            .filter(|v| *v)
+            .count();
+        let tmt = Regex::new(
+            r"(?i)\btmt(?:pro)?\s*(6|10|11|16|18|six)\s*-?\s*plex\b|\biodo-?tmt\s*-?\s*sixplex\b",
+        )
+        .expect("static late TMT plex regex");
+        let itraq =
+            Regex::new(r"(?i)\bitraq\s*(4|8)\s*-?\s*plex\b").expect("static late iTRAQ plex regex");
+        if scheme_count == 1 && has_tmt {
+            let specific = Regex::new(r"(?i)\b(?:tmt|tandem\s+mass\s+tag)[^.!?\n]{0,100}?\b(12[6-9]|130|131)(?:-tag|\s+tag)\b").expect("static TMT channel regex");
+            let labels = specific
+                .captures_iter(&all_text)
+                .filter_map(|cap| cap.get(1).map(|m| format!("TMT{}", m.as_str())))
+                .fold(Vec::new(), |mut acc, label| {
+                    if !acc.contains(&label) {
+                        acc.push(label);
+                    }
+                    acc
+                });
+            if labels.len() >= 2 {
+                scheme_labels = Some(labels);
+            }
+        }
+        if scheme_count == 1 && has_tmt && scheme_labels.is_none() {
+            if let Some(cap) = tmt.captures(&all_text) {
+                let labels = if all_text.contains("iodo-tmt") {
+                    vec!["TMT126", "TMT127", "TMT128", "TMT129", "TMT130", "TMT131"]
+                } else {
+                    match cap.get(1).map(|m| m.as_str()) {
+                        Some("6") | Some("six") => {
+                            vec!["TMT126", "TMT127", "TMT128", "TMT129", "TMT130", "TMT131"]
+                        }
+                        Some("10") => vec![
+                            "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N",
+                            "TMT129C", "TMT130N", "TMT130C", "TMT131",
+                        ],
+                        Some("11") => vec![
+                            "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N",
+                            "TMT129C", "TMT130N", "TMT130C", "TMT131", "TMT131C",
+                        ],
+                        Some("16") => vec![
+                            "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N",
+                            "TMT129C", "TMT130N", "TMT130C", "TMT131N", "TMT131C", "TMT132N",
+                            "TMT132C", "TMT133N", "TMT133C", "TMT134N",
+                        ],
+                        Some("18") => vec![
+                            "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N",
+                            "TMT129C", "TMT130N", "TMT130C", "TMT131N", "TMT131C", "TMT132N",
+                            "TMT132C", "TMT133N", "TMT133C", "TMT134N", "TMT134C", "TMT135N",
+                        ],
+                        _ => Vec::new(),
+                    }
+                };
+                if !labels.is_empty() {
+                    scheme_labels = Some(labels.into_iter().map(str::to_string).collect());
+                }
+            }
+        } else if scheme_count == 1 && has_itraq {
+            if let Some(cap) = itraq.captures(&all_text) {
+                let labels = match cap.get(1).map(|m| m.as_str()) {
+                    Some("4") => vec!["ITRAQ114", "ITRAQ115", "ITRAQ116", "ITRAQ117"],
+                    Some("8") => vec![
+                        "ITRAQ113", "ITRAQ114", "ITRAQ115", "ITRAQ116", "ITRAQ117", "ITRAQ118",
+                        "ITRAQ119", "ITRAQ121",
+                    ],
+                    _ => Vec::new(),
+                };
+                if !labels.is_empty() {
+                    scheme_labels = Some(labels.into_iter().map(str::to_string).collect());
+                }
+            }
+        } else if scheme_count == 1
+            && has_silac
+            && all_text.contains("light")
+            && all_text.contains("heavy")
+        {
+            let labels = if all_text.contains("medium")
+                || all_text.contains("lys4")
+                || all_text.contains("arg6")
+            {
+                vec!["SILAC light", "SILAC medium", "SILAC heavy"]
+            } else {
+                vec!["SILAC light", "SILAC heavy"]
+            };
+            scheme_labels = Some(labels.into_iter().map(str::to_string).collect());
+        }
+        if let Some(labels) = scheme_labels {
+            let mut expanded_rows = Vec::with_capacity(rows.len() * labels.len());
+            let mut did_expand = false;
+            for row in rows.iter() {
+                let current = row.get(label_idx).cloned().unwrap_or_default();
+                if is_missing_cell_value(&current) {
+                    let file = file_idx
+                        .and_then(|idx| row.get(idx))
+                        .map(|v| v.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let has_mixed_workflows = explicit_label_free || scheme_count > 1;
+                    let has_unlabeled_files = rows.iter().any(|r| {
+                        file_idx
+                            .and_then(|idx| r.get(idx))
+                            .map(|v| v.to_ascii_lowercase().contains(".wiff"))
+                            .unwrap_or(false)
+                    });
+                    let eligible = file.contains("tmt")
+                        || file.contains("itraq")
+                        || file.contains("silac")
+                        || (!has_mixed_workflows && !has_unlabeled_files);
+                    if !eligible {
+                        expanded_rows.push(row.clone());
+                        continue;
+                    }
+                    for label in &labels {
+                        let mut copy = row.clone();
+                        copy[label_idx] = canonical_late_label(label);
+                        expanded_rows.push(copy);
+                    }
+                    did_expand = true;
+                } else {
+                    expanded_rows.push(row.clone());
+                }
+            }
+            if did_expand {
+                *rows = expanded_rows;
+                applied += rows.len();
+            }
         }
     }
     if applied == 0 {
@@ -10779,21 +10994,47 @@ fn apply_evidence_backed_biological_replicate(
                 .is_some_and(|value| is_missing_cell_value(value))
         });
         if all_unresolved {
+            let file_idx = header_first_index(headers, "comment[data file]");
+            let mut eligible = Vec::new();
+            let mut ineligible = Vec::new();
+            if let Some(file_idx) = file_idx {
+                for row in rows.iter().cloned() {
+                    let file = row
+                        .get(file_idx)
+                        .map(|v| v.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if file.contains("tmt") || file.contains("itraq") || file.contains("silac") {
+                        eligible.push(row);
+                    } else {
+                        ineligible.push(row);
+                    }
+                }
+            }
+            let target = if eligible.is_empty() {
+                rows.clone()
+            } else {
+                eligible.clone()
+            };
             if let Some((expanded, mut expansion_issues)) =
                 template_multiplex::expand_multiplex_rows(
                     headers,
-                    rows,
+                    &target,
                     &evidence.template_context.facts,
                     &evidence.manuscript_sources,
                 )
             {
-                if expanded.len() > rows.len()
+                if expanded.len() > target.len()
                     && expanded.iter().all(|row| {
                         row.get(label_idx)
                             .is_some_and(|value| !is_missing_cell_value(value))
                     })
                 {
-                    *rows = expanded;
+                    if eligible.is_empty() {
+                        *rows = expanded;
+                    } else {
+                        ineligible.extend(expanded);
+                        *rows = ineligible;
+                    }
                     issues.append(&mut expansion_issues);
                 }
             }
