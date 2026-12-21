@@ -11751,11 +11751,26 @@ fn apply_late_project_vendor_instruments(
                 .insert(claim.value.clone());
         }
     }
+    let derived_key = |name: &str| {
+        let stem = data_file_basename(name).to_ascii_lowercase();
+        stem.trim_end_matches("-calib").trim_end_matches("_calibrated").to_string()
+    };
+    let sibling_instruments = rows.iter().filter_map(|r| {
+        let f = r[file_idx].to_ascii_lowercase();
+        (f.ends_with(".raw") && !is_missing_cell_value(&r[instrument_idx]))
+            .then(|| (derived_key(&f), r[instrument_idx].clone()))
+    }).collect::<BTreeMap<_, _>>();
     for row in rows.iter_mut() {
         if !is_missing_cell_value(&row[instrument_idx]) {
             continue;
         }
         let file = row[file_idx].clone();
+        if [".mzml", ".mzxml", ".mgf", ".mzid"].iter().any(|e| file.to_ascii_lowercase().ends_with(e)) {
+            let key = derived_key(&file);
+            if let Some(value) = sibling_instruments.get(&key) {
+                row[instrument_idx] = value.clone(); applied += 1; continue;
+            }
+        }
         if let Some(values) = scoped.get(&data_file_basename(&file).to_ascii_lowercase()) {
             if values.len() == 1 {
                 row[instrument_idx] = values.iter().next().unwrap().clone();

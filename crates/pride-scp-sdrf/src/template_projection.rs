@@ -2007,9 +2007,12 @@ pub(crate) fn vendor_instrument(instruments: &[String], data_file: &str) -> Opti
             "bruker"
         } else if file.ends_with(".d") || file.ends_with(".d.zip") {
             if has("agilent") {
+                "agilent"
+            } else if has("bruker") {
+                "bruker"
+            } else {
                 return None;
             }
-            "bruker"
         } else if file.ends_with(".raw") {
             if has("waters") {
                 return None;
