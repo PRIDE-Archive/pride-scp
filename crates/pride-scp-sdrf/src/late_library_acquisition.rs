@@ -224,6 +224,15 @@ pub(crate) fn apply_library_dda_sample_dia_rows(
 mod tests {
     use super::*;
 
+    #[test]
+    fn diabetes_filename_is_not_dia_token() {
+        let tokens = archive_name_tokens("Diabetes_patient_01.raw");
+        assert!(!tokens.iter().any(|t| {
+            matches!(t.as_str(), "dia" | "diapasef")
+                || (t.starts_with("dia") && t[3..].chars().all(|c| c.is_ascii_digit()))
+        }));
+    }
+
     fn item(id: &str, text: &str) -> EvidenceItem {
         EvidenceItem {
             id: id.into(),
