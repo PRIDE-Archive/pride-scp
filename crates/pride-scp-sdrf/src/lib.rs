@@ -11166,6 +11166,7 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
     issues.extend(apply_late_organism_canonical(headers, rows, evidence));
     issues.extend(apply_explicit_technical_replicates(headers, rows, evidence));
+    issues.extend(apply_sdrf_structural_defaults(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     // Row-scoped depositor/search evidence may fill an organism after the first
     // canonicalization pass. Normalize again so stale aliases cannot bypass the
@@ -11175,6 +11176,311 @@ fn apply_evidence_backed_biological_replicate(
         headers, rows, evidence,
     ));
     issues
+}
+
+/// SDRF-Proteomics structural defaults: a sample with one deposited data file
+/// has technical replicate `1`, and a non-fractionated sample has fraction
+/// identifier `1`. These are spec defaults, not guesses, so they are applied
+/// only when every source has exactly one file and the protocol/file set does
+/// not describe fractionation. Biological replicate numbers follow the spec's
+/// distinct-source rule and are assigned only when source identities are
+/// concrete and distinct. Explicit fraction tokens remain authoritative.
+fn apply_sdrf_structural_defaults(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(file_idx) = header_first_index(headers, "comment[data file]") else {
+        return Vec::new();
+    };
+    let source_idx = header_first_index(headers, "source name");
+    let tech_idx = header_first_index(headers, "comment[technical replicate]");
+    let frac_idx = header_first_index(headers, "comment[fraction identifier]");
+    let bio_idx = header_first_index(headers, "characteristics[biological replicate]");
+    let text = evidence
+        .evidence
+        .iter()
+        .map(|e| e.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let fractionated = text.contains("fractionation")
+        || text.contains("fractionated")
+        || text.contains("scx")
+        || text.contains("high-ph")
+        || text.contains("high ph")
+        || rows
+            .iter()
+            .any(|r| r.get(file_idx).is_some_and(|v| fraction_token(v).is_some()));
+
+    let mut files_by_source = BTreeMap::<String, BTreeSet<String>>::new();
+    for row in rows.iter() {
+        let source = source_idx
+            .and_then(|i| row.get(i))
+            .map(|v| v.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let file = row
+            .get(file_idx)
+            .map(|v| data_file_basename(v).to_ascii_lowercase())
+            .unwrap_or_default();
+        let sample = if usable_sample_source(&source, &file) {
+            source
+        } else {
+            sample_stem(&file)
+        };
+        if !sample.is_empty() && !is_missing_cell_value(&sample) && !file.is_empty() {
+            files_by_source.entry(sample).or_default().insert(file);
+        }
+    }
+    let one_file_per_source =
+        !files_by_source.is_empty() && files_by_source.values().all(|files| files.len() == 1);
+    let group_columns = headers
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| {
+            (h.starts_with("characteristics[") || h.starts_with("factor value["))
+                && !h.contains("biological replicate")
+                && !h.contains("individual")
+                && !h.contains("source name")
+        })
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    let mut group_sources = BTreeMap::<String, Vec<String>>::new();
+    if !group_columns.is_empty() {
+        for row in rows.iter() {
+            let key = group_columns
+                .iter()
+                .map(|&i| {
+                    row.get(i)
+                        .map(String::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                })
+                .collect::<Vec<_>>()
+                .join("\u{1f}");
+            if key.is_empty() || key.split('\u{1f}').all(|v| is_missing_cell_value(v)) {
+                continue;
+            }
+            let source = source_idx
+                .and_then(|i| row.get(i))
+                .map(|v| v.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let file = row
+                .get(file_idx)
+                .map(|v| data_file_basename(v).to_ascii_lowercase())
+                .unwrap_or_default();
+            let source = if usable_sample_source(&source, &file) {
+                source
+            } else {
+                sample_stem(&file)
+            };
+            if source.is_empty() || is_missing_cell_value(&source) {
+                continue;
+            }
+            let sources = group_sources.entry(key).or_default();
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
+    }
+    let mut changed = 0usize;
+    for row in rows.iter_mut() {
+        let raw_source = source_idx
+            .and_then(|i| row.get(i))
+            .map(|v| v.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let file = row
+            .get(file_idx)
+            .map(|v| data_file_basename(v))
+            .unwrap_or_default();
+        let source = if usable_sample_source(&raw_source, &file) {
+            raw_source
+        } else {
+            sample_stem(&file)
+        };
+        let colliding = files_by_source
+            .get(&source)
+            .is_some_and(|files| files.len() > 1);
+        let resolved =
+            colliding_replicate_type(&text, files_by_source.get(&source).map_or(0, BTreeSet::len));
+        if colliding {
+            if let (Some((kind, _)), Some(number)) = (
+                resolved.as_ref(),
+                colliding_suffix_number(&file, files_by_source.get(&source)),
+            ) {
+                let target = if kind == "technical" {
+                    tech_idx
+                } else {
+                    bio_idx
+                };
+                if let Some(i) = target.filter(|&i| {
+                    let current = row.get(i).map(String::as_str).unwrap_or_default();
+                    is_missing_cell_value(current) || (kind == "technical" && current.trim() == "1")
+                }) {
+                    row[i] = number.to_string();
+                    changed += 1;
+                }
+            }
+        }
+        if one_file_per_source && !fractionated && !colliding {
+            if let Some(i) = tech_idx.filter(|&i| {
+                is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default())
+            }) {
+                row[i] = "1".into();
+                changed += 1;
+            }
+            if let Some(i) = frac_idx.filter(|&i| {
+                is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default())
+            }) {
+                row[i] = "1".into();
+                changed += 1;
+            }
+        }
+        if let Some(i) = frac_idx
+            .filter(|&i| is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default()))
+        {
+            if let Some(n) = fraction_token(&file) {
+                row[i] = n;
+                changed += 1;
+            }
+        }
+        if let Some(i) = bio_idx
+            .filter(|&i| is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default()))
+        {
+            let key = group_columns
+                .iter()
+                .map(|&j| {
+                    row.get(j)
+                        .map(String::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                })
+                .collect::<Vec<_>>()
+                .join("\u{1f}");
+            if let Some(sources) = group_sources.get(&key).filter(|_| !colliding) {
+                if let Some(n) = sources.iter().position(|s| s == &source) {
+                    row[i] = (n + 1).to_string();
+                    changed += 1;
+                }
+            }
+        }
+    }
+    if changed == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "info".into(),
+        code: "sdrf_structural_defaults".into(),
+        row: 0,
+        column: "comment[technical replicate]".into(),
+        message: format!("applied SDRF spec structural defaults to {changed} cell(s)"),
+    }]
+}
+
+fn fraction_token(value: &str) -> Option<String> {
+    let re = Regex::new(r"(?i)(?:^|[_\-. ])(?:f|fr|frac|fraction)[_\-]?0*(\d{1,3})(?:[_\-. ]|$)")
+        .ok()?;
+    re.captures(&data_file_basename(value))
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
+}
+
+fn usable_sample_source(source: &str, file: &str) -> bool {
+    !source.is_empty()
+        && !is_missing_cell_value(source)
+        && !Regex::new(r"^run_\d+$")
+            .expect("source placeholder regex")
+            .is_match(source)
+        && source != sample_stem(file)
+}
+
+fn sample_stem(file: &str) -> String {
+    let mut stem = file
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(file)
+        .to_ascii_lowercase();
+    for ext in [".raw", ".baf", ".mzml", ".d", ".egg"] {
+        if let Some(stripped) = stem.strip_suffix(ext) {
+            stem = stripped.to_string();
+            break;
+        }
+    }
+    let stem = Regex::new(r"(?i)(?:[_-](?:r|rep|tr|br)\d+)(?:[_-]\d{8}[_-]\d+)?$")
+        .expect("sample replicate suffix regex")
+        .replace(&stem, "")
+        .to_string();
+    let lettered = Regex::new(r"(?i)([_-]\d+)[a-z]$").expect("lettered replicate suffix regex");
+    if lettered.is_match(&stem) {
+        return lettered.replace(&stem, "$1").to_string();
+    }
+    Regex::new(r"(?i)(?:[_-](?:r|rep|tr|br)?\d+|[_-](?:[a-z]))$")
+        .expect("sample replicate suffix regex")
+        .replace(&stem, "")
+        .to_string()
+}
+
+fn colliding_replicate_type(text: &str, group_size: usize) -> Option<(String, usize)> {
+    if group_size < 2 {
+        return None;
+    }
+    let patterns = [
+        (
+            "biological",
+            r"(?i)(\d+)\s+biological\s+(?:replicates?|duplicates?)",
+        ),
+        (
+            "biological",
+            r"(?i)biological\s+(?:triplicates?|duplicates?)",
+        ),
+        (
+            "technical",
+            r"(?i)(\d+)\s+technical\s+(?:replicates?|duplicates?)",
+        ),
+        ("technical", r"(?i)technical\s+(?:triplicates?|duplicates?)"),
+        (
+            "technical",
+            r"(?i)injected\s+(?:twice|in duplicate|in triplicate)",
+        ),
+        (
+            "technical",
+            r"(?i)analyzed\s+in\s+(?:duplicate|triplicate)s?",
+        ),
+        ("technical", r"(?i)analyzed\s+in\s+(?:twice|three times)"),
+    ];
+    for (kind, pattern) in patterns {
+        if let Some(caps) = Regex::new(pattern)
+            .expect("replicate wording regex")
+            .captures(text)
+        {
+            let count = caps
+                .get(1)
+                .and_then(|m| m.as_str().parse().ok())
+                .or_else(|| {
+                    let matched = caps.get(0)?.as_str().to_ascii_lowercase();
+                    if matched.contains("twice") || matched.contains("duplicate") {
+                        Some(2)
+                    } else if matched.contains("triplicate") {
+                        Some(3)
+                    } else {
+                        None
+                    }
+                })?;
+            if count == group_size {
+                return Some((kind.into(), count));
+            }
+        }
+    }
+    None
+}
+
+fn colliding_suffix_number(file: &str, files: Option<&BTreeSet<String>>) -> Option<usize> {
+    let file = data_file_basename(file).to_ascii_lowercase();
+    let files = files?;
+    let mut ordered = files.iter().cloned().collect::<Vec<_>>();
+    ordered.sort();
+    ordered.iter().position(|f| f == &file).map(|i| i + 1)
 }
 
 fn apply_late_cleavage(
