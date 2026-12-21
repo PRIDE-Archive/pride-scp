@@ -13522,9 +13522,8 @@ fn unambiguous_experiment_type_dia(evidence: &DatasetEvidence) -> Option<&'stati
         .evidence
         .iter()
         .filter(|item| {
-            item.source_label
-                .to_ascii_lowercase()
-                .ends_with(".name")
+            let label = item.source_label.trim().to_ascii_lowercase();
+            label.contains("experimenttypes") && label.ends_with(".name")
         })
         .map(|item| item.text.trim().to_ascii_lowercase())
         .filter(|text| !text.is_empty())
