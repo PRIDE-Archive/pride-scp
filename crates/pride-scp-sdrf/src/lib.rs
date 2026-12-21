@@ -11212,6 +11212,8 @@ fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: 
                     "Trypsin/Lys-C"
                 } else if r.contains("chymotrypsin") {
                     "Chymotrypsin"
+                } else if r.contains("trypsin/p") || r.contains("trypsin-p") {
+                    "Trypsin/P"
                 } else if r.contains("trypsin") {
                     "Trypsin"
                 } else if r.contains("lys-c") || r == "lysc" {
@@ -11878,6 +11880,51 @@ fn apply_late_cleavage(
             message: "left cleavage unresolved because separate enzyme digests lack row mapping"
                 .into(),
         }];
+    }
+    let staged_enzyme_values = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|claim| claim.field == "cleavage_agent_details")
+        .map(|claim| claim.value.trim())
+        .filter(|value| !value.is_empty() && !is_missing_cell_value(value))
+        .collect::<BTreeSet<_>>();
+    if staged_enzyme_values.len() == 1 {
+        let value = match staged_enzyme_values.iter().next().copied() {
+            Some(value) if value.eq_ignore_ascii_case("trypsin/p") => "Trypsin/P",
+            Some(value) if value.eq_ignore_ascii_case("trypsin") => "Trypsin",
+            _ => "",
+        };
+        if !value.is_empty() {
+            let mut applied = 0usize;
+            for row in rows.iter_mut() {
+                for &column in &cleavage_columns {
+                    if is_missing_cell_value(&row[column]) {
+                        row[column] = value.into();
+                        applied += 1;
+                    }
+                }
+            }
+            if applied > 0 {
+                let sources = evidence
+                    .metadata_scaffold
+                    .row_values
+                    .iter()
+                    .filter(|claim| claim.field == "cleavage_agent_details")
+                    .map(|claim| claim.source.as_str())
+                    .collect::<BTreeSet<_>>();
+                return vec![ValidationIssue {
+                    level: "warning".into(),
+                    code: "late_cleavage_uniform_staged_enzyme_applied".into(),
+                    row: 0,
+                    column: headers[index].clone(),
+                    message: format!(
+                        "applied uniform staged deposited-search-param enzyme '{value}' to {applied} cell(s); provenance={}",
+                        sources.into_iter().collect::<Vec<_>>().join(" | ")
+                    ),
+                }];
+            }
+        }
     }
     if let Some((method_value, _)) = infer_source_cleavage(&evidence.evidence) {
             let method_values = primary_cleavage_first(serialized_cleavage_agent_values_with_evidence(&method_value, evidence));
@@ -13239,6 +13286,22 @@ fn apply_late_acquisition_method(
             row[j] = normalized;
         }
     }
+    if let Some(value) = unambiguous_experiment_type_dia(evidence) {
+        let mut applied = 0usize;
+        for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[j])) {
+            row[j] = value.into();
+            applied += 1;
+        }
+        if applied > 0 {
+            return vec![ValidationIssue {
+                level: "warning".into(),
+                code: "late_experiment_type_dia_applied".into(),
+                row: 0,
+                column: headers[j].clone(),
+                message: format!("applied unambiguous project experimentTypes DIA evidence to {applied} row(s); provenance=project experimentTypes"),
+            }];
+        }
+    }
     let project_text = study_acquisition_text(&evidence.evidence);
     if project_text.contains("udmse")
         && !project_text.contains("data-dependent")
@@ -13444,6 +13507,27 @@ fn apply_late_acquisition_method(
         ),
     });
     issues
+}
+
+fn unambiguous_experiment_type_dia(evidence: &DatasetEvidence) -> Option<&'static str> {
+    let terms = evidence
+        .evidence
+        .iter()
+        .filter(|item| item.source_label.to_ascii_lowercase().contains("experimenttypes"))
+        .map(|item| item.text.trim().to_ascii_lowercase())
+        .filter(|text| !text.is_empty())
+        .collect::<BTreeSet<_>>();
+    if terms.len() != 1 {
+        return None;
+    }
+    let term = terms.iter().next()?;
+    let dia = term.contains("diapasef")
+        || term.contains("swath")
+        || term.contains("data-independent acquisition");
+    let dda = term.contains("data-dependent")
+        || term.contains("data dependent")
+        || term.contains("dda");
+    (dia && !dda).then_some("NT=data-independent acquisition;AC=PRIDE:0000450")
 }
 
 fn study_acquisition_text(evidence: &[EvidenceItem]) -> String {
@@ -26429,10 +26513,59 @@ mod v18_generalization_tests {
 
         let issues = apply_late_cleavage(&mut headers, &mut rows, &evidence);
 
-        assert_eq!(rows[0][1], "NT=Trypsin;AC=MS:1001251");
+        assert_eq!(rows[0][1], "Trypsin");
         assert!(issues
             .iter()
-            .any(|issue| issue.code == "late_cleavage_scoped_applied"));
+            .any(|issue| issue.code == "late_cleavage_uniform_staged_enzyme_applied"));
+    }
+
+    #[test]
+    fn late_cleavage_uniform_staged_trypsin_p_uses_validator_label() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![
+            DepositorRowValue {
+                data_file: "a.raw".into(),
+                field: "cleavage_agent_details".into(),
+                value: "Trypsin/P".into(),
+                source: "PXD010164.depositedsearch.search_params.row_metadata.tsv:2".into(),
+            },
+            DepositorRowValue {
+                data_file: "b.raw".into(),
+                field: "cleavage_agent_details".into(),
+                value: "Trypsin/P".into(),
+                source: "PXD010164.depositedsearch.search_params.row_metadata.tsv:3".into(),
+            },
+        ];
+        let evidence = evidence_with(scaffold);
+        let mut headers = vec!["comment[data file]".into(), "comment[cleavage agent details]".into()];
+        let mut rows = vec![
+            vec!["a.raw".into(), "not available".into()],
+            vec!["b.raw".into(), "not available".into()],
+        ];
+
+        let issues = apply_late_cleavage(&mut headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][1], "Trypsin/P");
+        assert_eq!(rows[1][1], "Trypsin/P");
+        assert!(issues.iter().any(|issue| issue.message.contains("provenance=")));
+    }
+
+    #[test]
+    fn single_experiment_type_diapasef_fills_unresolved_acquisition_rows() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.evidence = vec![EvidenceItem {
+            id: "E-DIA".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:experimentTypes[0].name".into(),
+            text: "diaPASEF".into(),
+        }];
+        let headers = vec!["comment[proteomics data acquisition method]".into()];
+        let mut rows = vec![vec!["not available".into()], vec![String::new()]];
+
+        let issues = apply_late_acquisition_method(&headers, &mut rows, &evidence);
+
+        assert!(rows.iter().all(|row| row[0] == "NT=data-independent acquisition;AC=PRIDE:0000450"));
+        assert!(issues.iter().any(|issue| issue.code == "late_experiment_type_dia_applied"));
     }
 
     #[test]
@@ -26508,10 +26641,10 @@ mod v18_generalization_tests {
         let first = apply_late_cleavage(&mut headers, &mut rows, &evidence);
         let second = apply_late_cleavage(&mut headers, &mut rows, &evidence);
 
-        assert_eq!(rows[0][1], "NT=Trypsin;AC=MS:1001251");
+        assert_eq!(rows[0][1], "Trypsin");
         assert!(first
             .iter()
-            .any(|issue| issue.code == "late_cleavage_scoped_applied"));
+            .any(|issue| issue.code == "late_cleavage_uniform_staged_enzyme_applied"));
         assert!(second.is_empty());
     }
 
