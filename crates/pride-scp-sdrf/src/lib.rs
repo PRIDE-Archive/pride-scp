@@ -14472,6 +14472,13 @@ fn declared_taxon_match(taxon: &str, declared: &BTreeMap<String, String>) -> Opt
     if declared.contains_key(&key) {
         return Some(taxon.trim().to_string());
     }
+    let normalized = organism_match_key(taxon);
+    if let Some((_, name)) = declared
+        .iter()
+        .find(|(k, _)| organism_match_key(k) == normalized)
+    {
+        return Some(name.clone());
+    }
     let prefix = format!("{key} ");
     let hits = declared
         .iter()
