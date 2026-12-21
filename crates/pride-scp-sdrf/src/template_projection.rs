@@ -264,7 +264,12 @@ pub(crate) fn canonical_organism_label(fact: &str) -> String {
     }
     let accession_label = accession
         .strip_prefix("ncbitaxon:")
-        .and_then(validator_cache_label);
+        .and_then(|_| explicit_taxon_accession_label(&accession))
+        .or_else(|| {
+            accession
+                .strip_prefix("ncbitaxon:")
+                .and_then(validator_cache_label)
+        });
     let explicit_label = explicit_taxon_label(&name);
     let mut name = accession_label
         .or(explicit_label)
@@ -303,6 +308,20 @@ pub(crate) fn canonical_organism_label(fact: &str) -> String {
     } else {
         name
     }
+}
+
+fn explicit_taxon_accession_label(accession: &str) -> Option<String> {
+    let taxid = accession
+        .strip_prefix("ncbitaxon:")
+        .or_else(|| accession.strip_prefix("NCBITaxon:"))?;
+    let text = include_str!("../../../ncbi_taxdump/organism_taxa.tsv");
+    text.lines().skip(1).find_map(|line| {
+        let mut fields = line.split('\t');
+        let _input = fields.next()?;
+        let fallback = fields.next()?.trim();
+        let mapped_taxid = fields.next()?.trim();
+        (mapped_taxid == taxid).then(|| fallback.to_string())
+    })
 }
 
 fn explicit_taxon_label(name: &str) -> Option<String> {
@@ -4914,8 +4933,8 @@ mod tests {
             "Rhizorhabdus wittichii"
         );
         assert_eq!(
-            explicit_taxon_label("Mycoplasma hyopneumoniae").as_deref(),
-            Some("Mesomycoplasma hyopneumoniae")
+            canonical_organism_label("Mycoplasma hyopneumoniae|NEWT:2099"),
+            "Mesomycoplasma hyopneumoniae"
         );
 
         assert_eq!(
