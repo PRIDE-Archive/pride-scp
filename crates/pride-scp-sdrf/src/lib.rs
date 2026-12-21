@@ -12756,6 +12756,10 @@ fn apply_late_acquisition_method(
     let Some(j) = header_first_index(headers, "comment[proteomics data acquisition method]") else {
         return Vec::new();
     };
+    for row in rows.iter_mut() {
+        let normalized = serialized_acquisition_value(&row[j]);
+        if normalized != row[j] { row[j] = normalized; }
+    }
     let project_text = study_acquisition_text(&evidence.evidence);
     if project_text.contains("udmse") && !project_text.contains("data-dependent") && !project_text.contains("data dependent") && !project_text.contains(" dda ") {
         let mut applied = 0;
@@ -12764,16 +12768,14 @@ fn apply_late_acquisition_method(
     }
     let mut scoped = BTreeMap::<String, BTreeSet<String>>::new();
     for claim in evidence.metadata_scaffold.row_values.iter().filter(|c| c.field == "proteomics_data_acquisition_method") {
-        scoped.entry(data_file_basename(&claim.data_file).to_ascii_lowercase()).or_default().insert(serialized_acquisition_value(&claim.value));
+        for alias in normalized_data_file_aliases(&claim.data_file) { scoped.entry(alias).or_default().insert(serialized_acquisition_value(&claim.value)); }
     }
     let mut scoped_applied = 0;
     if !scoped.is_empty() {
         let file_idx = header_first_index(headers, "comment[data file]");
         if let Some(file_idx) = file_idx {
             for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[j])) {
-                if let Some(values) = scoped.get(&data_file_basename(&row[file_idx]).to_ascii_lowercase()) {
-                    if values.len() == 1 { row[j] = values.iter().next().unwrap().clone(); scoped_applied += 1; }
-                }
+                let mut matched = BTreeSet::new(); for alias in normalized_data_file_aliases(&row[file_idx]) { if let Some(v) = scoped.get(&alias) { matched.extend(v.iter().cloned()); } } if matched.len() == 1 { row[j] = matched.into_iter().next().unwrap(); scoped_applied += 1; }
             }
         }
     }
