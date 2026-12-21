@@ -6061,25 +6061,20 @@ fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String,
 
 fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
     let mut terms = BTreeSet::new();
-    let sentences = hay
-        .split(|c| matches!(c, '.' | '!' | '?' | ';' | '\n'))
-        .map(str::trim)
-        .filter(|sentence| !sentence.is_empty())
-        .collect::<Vec<_>>();
-    if sentences.iter().any(|sentence| {
-        let lower = sentence.to_ascii_lowercase();
-        (lower.contains("digest") || lower.contains("cleav") || lower.contains("proteol"))
-            && (lower.contains("fpxiii")
-                || lower.contains("fpx iii")
-                || lower.contains("protease type xiii")
-                || lower.contains("aspergillopepsin")
-                || lower.contains("nepenthesin")
-                || lower.contains("rhizopuspepsin"))
-    }) {
+    let digestion = hay.contains("digest") || hay.contains("cleav") || hay.contains("proteol");
+    if [
+        "fpxiii",
+        "fpx iii",
+        "protease type xiii",
+        "aspergillopepsin",
+        "nepenthesin",
+        "rhizopuspepsin",
+    ]
+    .iter()
+    .any(|term| hay.contains(term) && digestion)
+    {
         return terms;
     }
-    // An unresolved second protease must not be reduced to a partial PepsinA
-    // claim, and trypsin used for cell detachment is not sample digestion.
     let patterns = [
         ("lys-c", "Lys-C"),
         ("lys c", "Lys-C"),
@@ -6100,25 +6095,13 @@ fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
         ("pepsin", "pepsin"),
         ("thermolysin", "Thermolysin"),
     ];
-    for sentence in sentences {
-        let lower = sentence.to_ascii_lowercase();
-        if lower.contains("assay")
-            || lower.contains("inhibitor")
-            || lower.contains("antichymotrypsin")
-            || lower.contains("chymotrypsinogen")
-        {
+    let protein_name = hay.contains("antichymotrypsin") || hay.contains("chymotrypsinogen");
+    for (needle, term) in patterns {
+        if protein_name && term == "Chymotrypsin" {
             continue;
         }
-        let digestion = lower.contains("digest")
-            || lower.contains("cleav")
-            || lower.contains("proteol")
-            || Regex::new(r"\bwith\s+(?:the\s+)?[a-z]")
-                .unwrap()
-                .is_match(&lower);
-        for (needle, term) in patterns {
-            if lower.contains(needle) && (term != "trypsin" || digestion) {
-                terms.insert(term);
-            }
+        if hay.contains(needle) && (term != "trypsin" || digestion) {
+            terms.insert(term);
         }
     }
     terms
