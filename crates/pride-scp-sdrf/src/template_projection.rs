@@ -265,15 +265,9 @@ pub(crate) fn canonical_organism_label(fact: &str) -> String {
     let accession_label = accession
         .strip_prefix("ncbitaxon:")
         .and_then(validator_cache_label);
-    let had_structured_ontology = raw.split(';').any(|part| part.starts_with("NT="))
-        && raw.split(';').any(|part| part.starts_with("AC="));
-    if had_structured_ontology
-        && accession_label
-            .as_deref()
-            .is_some_and(|label| label.eq_ignore_ascii_case(name.trim()))
-    {
-        return raw_fact.to_string();
-    }
+    // Even when the incoming NT/AC pair already names the cache primary label,
+    // emit the plain primary label. The validator matches labels, not PRIDE's
+    // structured `NT=...;AC=...` serialization.
     let mut name = accession_label
         .or_else(|| taxdump_label(&name))
         .unwrap_or_else(|| name.as_str().to_string())
@@ -5037,6 +5031,14 @@ mod tests {
             canonical_organism_label("Mycoplasma hyopneumoniae|NEWT:2099"),
             "Mycoplasma"
         );
+    }
+
+    #[test]
+    fn canonical_organism_drops_structured_nt_ac_serialization() {
+        let value = canonical_organism_label("NT=Homo sapiens;AC=NCBITaxon:9606");
+        assert!(!value.contains("NT="));
+        assert!(!value.contains("AC="));
+        assert_eq!(value, "Homo sapiens");
     }
 
     #[test]

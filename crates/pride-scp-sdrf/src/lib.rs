@@ -12830,14 +12830,40 @@ fn apply_late_organism_canonical(
         return Vec::new();
     };
     let declared = indexed_project_organisms(evidence);
+    let declared_map = declared
+        .iter()
+        .map(|(_, name, (accession, _))| (organism_match_key(name), name.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let file_idx = header_first_index(headers, "comment[data file]");
     let mut changed = 0usize;
     let mut sources = BTreeSet::new();
     let mut conflicts = 0usize;
     for row in rows {
+        let file = file_idx
+            .and_then(|idx| row.get(idx))
+            .map(String::as_str)
+            .unwrap_or("");
         let Some(value) = row.get_mut(column) else {
             continue;
         };
         if is_missing_cell_value(value) {
+            if let Some(assigned) = row_values_organism(
+                "",
+                file,
+                &evidence.metadata_scaffold.row_values,
+                &declared_map,
+            ) {
+                *value = assigned;
+                changed += 1;
+                sources.extend(
+                    evidence
+                        .metadata_scaffold
+                        .row_values
+                        .iter()
+                        .filter(|v| v.field.eq_ignore_ascii_case("organism") && v.data_file == file)
+                        .map(|v| v.source.clone()),
+                );
+            }
             continue;
         }
         let matches = declared
