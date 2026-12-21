@@ -10810,6 +10810,10 @@ fn organism_match_key(value: &str) -> String {
         .collect()
 }
 
+fn organism_parent_name(value: &str) -> &str {
+    value.split_once(" = ").map(|(p, _)| p).unwrap_or(value)
+}
+
 fn organism_values_match(row_value: &str, declared_name: &str) -> bool {
     let row_name = row_value
         .trim()
@@ -10820,9 +10824,11 @@ fn organism_values_match(row_value: &str, declared_name: &str) -> bool {
         .next()
         .unwrap_or(row_value)
         .trim();
-    organism_match_key(row_name) == organism_match_key(declared_name)
-        || crate::template_projection::canonical_organism_label(row_name).eq_ignore_ascii_case(
-            &crate::template_projection::canonical_organism_label(declared_name),
+    let row_parent = organism_parent_name(row_name);
+    let declared_parent = organism_parent_name(declared_name);
+    organism_match_key(row_parent) == organism_match_key(declared_parent)
+        || crate::template_projection::canonical_organism_label(row_parent).eq_ignore_ascii_case(
+            &crate::template_projection::canonical_organism_label(declared_parent),
         )
 }
 
