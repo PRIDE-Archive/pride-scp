@@ -4284,6 +4284,14 @@ fn apply_depositor_row_values(
         return issues;
     };
     let mut applied = 0usize;
+    let raw_header_complete = rows.iter().all(|row| {
+        let file = row.get(data_idx).map(String::as_str).unwrap_or("");
+        row_values.iter().any(|v| v.field.eq_ignore_ascii_case("instrument") && v.source.to_ascii_lowercase().contains("rawheader") && normalized_data_file_aliases(&v.data_file).iter().any(|a| normalized_data_file_aliases(file).contains(a)) )
+    });
+    let raw_header_acq_complete = rows.iter().all(|row| {
+        let file = row.get(data_idx).map(String::as_str).unwrap_or("");
+        row_values.iter().any(|v| v.field.eq_ignore_ascii_case("proteomics_data_acquisition_method") && v.source.to_ascii_lowercase().contains("rawheader") && normalized_data_file_aliases(&v.data_file).iter().any(|a| normalized_data_file_aliases(file).contains(a)) )
+    });
     let mut sources = BTreeSet::new();
     // Columns whose cells are one value on every row. A depositor table that
     // gives two or more organism parts or sexes is more specific than such a
@@ -4352,6 +4360,8 @@ fn apply_depositor_row_values(
                     continue;
                 }
                 let current = row[j].trim().to_string();
+                if item.field.eq_ignore_ascii_case("instrument") && item.source.to_ascii_lowercase().contains("rawheader") && !raw_header_complete && !is_missing_cell_value(&current) { continue; }
+                if item.field.eq_ignore_ascii_case("proteomics_data_acquisition_method") && item.source.to_ascii_lowercase().contains("rawheader") && !raw_header_acq_complete && !is_missing_cell_value(&current) { continue; }
                 let project_level = evidence
                     .metadata_scaffold
                     .values
@@ -11088,8 +11098,8 @@ fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: 
                 if get(di).is_empty() { project_enzymes.insert(v.to_string()); }
                 v
             } else if field == "proteomics_data_acquisition_method" {
-                if raw.contains("8") || raw.to_ascii_lowercase().contains("dd-ms2") || raw.to_ascii_lowercase().contains("top n") { "NT=data-dependent acquisition;AC=PRIDE:0000627" }
-                else if raw.contains("9") || raw.to_ascii_lowercase().contains("data independent") || raw.to_ascii_lowercase().contains("dia") { "NT=data-independent acquisition;AC=PRIDE:0000450" }
+                if matches!(raw.trim(), "8" | "MsMsType=8" | "msms_type=8") || raw.to_ascii_lowercase().contains("dd-ms2") || raw.to_ascii_lowercase().contains("top n") { "NT=data-dependent acquisition;AC=PRIDE:0000627" }
+                else if matches!(raw.trim(), "9" | "MsMsType=9" | "msms_type=9") || raw.to_ascii_lowercase().contains("data independent") || raw.to_ascii_lowercase().contains("dia") { "NT=data-independent acquisition;AC=PRIDE:0000450" }
                 else { raw }
             } else { raw };
             evidence.metadata_scaffold.row_values.push(DepositorRowValue { data_file: get(di).into(), field: field.into(), value: value.into(), source: path.display().to_string() });
@@ -11214,6 +11224,12 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
     ));
+    if let Some(index) = header_first_index(headers, "comment[proteomics data acquisition method]") {
+        for row in rows.iter_mut() {
+            let normalized = serialized_acquisition_value(&row[index]);
+            if normalized != row[index] { row[index] = normalized; }
+        }
+    }
     issues
 }
 
@@ -12593,10 +12609,7 @@ fn apply_late_project_vendor_instruments(
     let mut scoped = BTreeMap::<String, BTreeSet<String>>::new();
     for claim in &evidence.metadata_scaffold.row_values {
         if claim.field.eq_ignore_ascii_case("instrument") {
-            scoped
-                .entry(data_file_basename(&claim.data_file).to_ascii_lowercase())
-                .or_default()
-                .insert(claim.value.clone());
+            for alias in normalized_data_file_aliases(&claim.data_file) { scoped.entry(alias).or_default().insert(claim.value.clone()); }
         }
     }
     let derived_key = |name: &str| {
@@ -12608,7 +12621,16 @@ fn apply_late_project_vendor_instruments(
         (f.ends_with(".raw") && !is_missing_cell_value(&r[instrument_idx]))
             .then(|| (derived_key(&f), r[instrument_idx].clone()))
     }).collect::<BTreeMap<_, _>>();
+    let complete_staged = rows.iter().all(|row| normalized_data_file_aliases(&row[file_idx]).iter().any(|a| scoped.contains_key(a)));
+    let mut conflicts = 0usize;
     for row in rows.iter_mut() {
+        let aliases = normalized_data_file_aliases(&row[file_idx]);
+        let mut staged = BTreeSet::new(); for alias in &aliases { if let Some(v) = scoped.get(alias) { staged.extend(v.iter().cloned()); } }
+        if staged.len() == 1 && !is_missing_cell_value(&row[instrument_idx]) {
+            if complete_staged { row[instrument_idx] = staged.into_iter().next().unwrap(); applied += 1; }
+            else { conflicts += 1; }
+            continue;
+        }
         if !is_missing_cell_value(&row[instrument_idx]) {
             continue;
         }
@@ -12619,12 +12641,10 @@ fn apply_late_project_vendor_instruments(
                 row[instrument_idx] = value.clone(); applied += 1; continue;
             }
         }
-        if let Some(values) = scoped.get(&data_file_basename(&file).to_ascii_lowercase()) {
-            if values.len() == 1 {
-                row[instrument_idx] = values.iter().next().unwrap().clone();
+        if staged.len() == 1 {
+                row[instrument_idx] = staged.into_iter().next().unwrap();
                 applied += 1;
                 continue;
-            }
         }
         let Some(value) = crate::template_projection::vendor_instrument(&declared, &file)
             .or_else(|| crate::template_projection::filename_instrument(&declared, &file)) else {
@@ -12633,7 +12653,7 @@ fn apply_late_project_vendor_instruments(
         row[instrument_idx] = value;
         applied += 1;
     }
-    if applied == 0 {
+    if applied == 0 && conflicts == 0 {
         return Vec::new();
     }
     vec![ValidationIssue {
@@ -12641,7 +12661,7 @@ fn apply_late_project_vendor_instruments(
         code: "late_project_vendor_instrument_applied".into(),
         row: 0,
         column: "comment[instrument]".into(),
-        message: format!("assigned {applied} instrument value(s) from project vendor matching"),
+        message: format!("assigned {applied} instrument value(s); staged conflicts={conflicts}; complete coverage={complete_staged}"),
     }]
 }
 
@@ -12908,10 +12928,10 @@ fn apply_counted_library_fraction_acquisition(headers: &[String], rows: &mut [Ve
     let (Some(acq), Some(file)) = (header_first_index(headers, "comment[proteomics data acquisition method]"), header_first_index(headers, "comment[data file]")) else { return Vec::new(); };
     let text = evidence.evidence.iter().map(|e| e.text.to_ascii_lowercase()).collect::<Vec<_>>().join(" ");
     if !(text.contains("fractions, dda") || text.contains("fraction, dda")) { return Vec::new(); }
-    let fraction_rows = rows.iter_mut().filter(|r| is_missing_cell_value(&r[acq]) && { let n=r[file].to_ascii_lowercase(); n.contains("frac") || n.contains("deeprf") || n.contains("deepph") || n.contains("hph") }).collect::<Vec<_>>();
+    let fraction_rows = rows.iter_mut().filter(|r| { let n=r[file].to_ascii_lowercase(); n.contains("frac") || n.contains("deeprf") || n.contains("deepph") || n.contains("hph") }).collect::<Vec<_>>();
     let Some(count) = Regex::new(r"(\d+)\s+fractions").ok().and_then(|r| r.captures(&text)).and_then(|c| c[1].parse::<usize>().ok()) else { return Vec::new(); };
-    if count != fraction_rows.len() { return Vec::new(); }
-    for row in fraction_rows { row[acq] = "NT=data-dependent acquisition;AC=PRIDE:0000627".into(); }
+    if count != fraction_rows.len() || fraction_rows.iter().any(|r| !is_missing_cell_value(&r[acq]) && !r[acq].to_ascii_lowercase().contains("data-dependent")) { return Vec::new(); }
+    for row in fraction_rows { if is_missing_cell_value(&row[acq]) { row[acq] = "NT=data-dependent acquisition;AC=PRIDE:0000627".into(); } }
     vec![ValidationIssue { level: "warning".into(), code: "counted_library_fraction_dda_applied".into(), row: 0, column: headers[acq].clone(), message: format!("assigned DDA to {count} counted library fraction row(s)") }]
 }
 
