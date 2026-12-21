@@ -287,7 +287,11 @@ pub(crate) fn canonical_organism_label(fact: &str) -> String {
         }
         break;
     }
-    if name.eq_ignore_ascii_case("Pisum sativum") {
+    if name.eq_ignore_ascii_case("Mycobacterium smegmatis") {
+        "mycolicibacterium smegmatis mc2 155".into()
+    } else if name.eq_ignore_ascii_case("Sphingomonas wittichii") {
+        "rhizorhabdus wittichii".into()
+    } else if name.eq_ignore_ascii_case("Pisum sativum") {
         // NCBI taxdump synonym fallback when the external validator cache is
         // unavailable during local replay.
         "Lathyrus oleraceus".into()

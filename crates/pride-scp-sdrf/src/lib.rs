@@ -12537,7 +12537,7 @@ fn filename_declared_taxon(
             found.insert(name.clone());
         }
     }
-    if found.is_empty() && lower.contains("brain") && methods.contains("mouse organ proteome") {
+    if found.is_empty() && lower.contains("brain") && methods.contains("mouse organ") {
         found.extend(
             declared
                 .values()
