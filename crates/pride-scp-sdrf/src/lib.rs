@@ -10700,11 +10700,128 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
     issues.extend(apply_late_organism_canonical(headers, rows, evidence));
     issues.extend(apply_explicit_technical_replicates(headers, rows, evidence));
+    issues.extend(apply_sdrf_structural_defaults(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
     ));
     issues
+}
+
+/// SDRF-Proteomics structural defaults: a sample with one deposited data file
+/// has technical replicate `1`, and a non-fractionated sample has fraction
+/// identifier `1`. These are spec defaults, not guesses, so they are applied
+/// only when every source has exactly one file and the protocol/file set does
+/// not describe fractionation. Biological replicate numbers follow the spec's
+/// distinct-source rule and are assigned only when source identities are
+/// concrete and distinct. Explicit fraction tokens remain authoritative.
+fn apply_sdrf_structural_defaults(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(file_idx) = header_first_index(headers, "comment[data file]") else {
+        return Vec::new();
+    };
+    let source_idx = header_first_index(headers, "source name");
+    let tech_idx = header_first_index(headers, "comment[technical replicate]");
+    let frac_idx = header_first_index(headers, "comment[fraction identifier]");
+    let bio_idx = header_first_index(headers, "characteristics[biological replicate]");
+    let text = evidence
+        .evidence
+        .iter()
+        .map(|e| e.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let fractionated = text.contains("fractionation")
+        || text.contains("fractionated")
+        || text.contains("scx")
+        || text.contains("high-pH")
+        || text.contains("high ph")
+        || rows
+            .iter()
+            .any(|r| r.get(file_idx).is_some_and(|v| fraction_token(v).is_some()));
+
+    let mut files_by_source = BTreeMap::<String, BTreeSet<String>>::new();
+    for row in rows.iter() {
+        let source = source_idx
+            .and_then(|i| row.get(i))
+            .map(|v| v.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let file = row
+            .get(file_idx)
+            .map(|v| data_file_basename(v).to_ascii_lowercase())
+            .unwrap_or_default();
+        if !source.is_empty() && !is_missing_cell_value(&source) && !file.is_empty() {
+            files_by_source.entry(source).or_default().insert(file);
+        }
+    }
+    let one_file_per_source =
+        !files_by_source.is_empty() && files_by_source.values().all(|files| files.len() == 1);
+    let mut changed = 0usize;
+    for row in rows.iter_mut() {
+        let source = source_idx
+            .and_then(|i| row.get(i))
+            .map(|v| v.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let file = row
+            .get(file_idx)
+            .map(|v| data_file_basename(v))
+            .unwrap_or_default();
+        if one_file_per_source && !fractionated {
+            if let Some(i) = tech_idx.filter(|&i| {
+                is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default())
+            }) {
+                row[i] = "1".into();
+                changed += 1;
+            }
+            if let Some(i) = frac_idx.filter(|&i| {
+                is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default())
+            }) {
+                row[i] = "1".into();
+                changed += 1;
+            }
+        }
+        if let Some(i) = frac_idx
+            .filter(|&i| is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default()))
+        {
+            if let Some(n) = fraction_token(&file) {
+                row[i] = n;
+                changed += 1;
+            }
+        }
+        if let Some(i) = bio_idx
+            .filter(|&i| is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default()))
+        {
+            if !source.is_empty() && !is_missing_cell_value(&source) {
+                let mut sources = files_by_source.keys().cloned().collect::<Vec<_>>();
+                sources.sort();
+                if let Some(n) = sources.iter().position(|s| s == &source) {
+                    row[i] = (n + 1).to_string();
+                    changed += 1;
+                }
+            }
+        }
+    }
+    if changed == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "info".into(),
+        code: "sdrf_structural_defaults".into(),
+        row: 0,
+        column: "comment[technical replicate]".into(),
+        message: format!("applied SDRF spec structural defaults to {changed} cell(s)"),
+    }]
+}
+
+fn fraction_token(value: &str) -> Option<String> {
+    let re =
+        Regex::new(r"(?i)(?:^|[_\\-. ])(?:f|fr|frac|fraction)[_\\-]?0*(\\d{1,3})(?:[_\\-. ]|$)")
+            .ok()?;
+    re.captures(&data_file_basename(value))
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
 }
 
 fn apply_late_cleavage(
