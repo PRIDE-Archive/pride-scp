@@ -6107,6 +6107,14 @@ fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<Strin
     if terms.is_empty() {
         return None;
     }
+    if terms.contains("Lys-C") && terms.contains("trypsin") {
+        refs.sort();
+        refs.dedup();
+        return Some((
+            "Lys-C;trypsin".into(),
+            refs,
+        ));
+    }
     // Keep only the source-supported enzyme set. Conflicting protocols are
     // deliberately left unresolved instead of broadcasting one enzyme.
     let ordered = [
