@@ -374,7 +374,10 @@ fn validator_cache_label(accession: &str) -> Option<String> {
             })
             .unwrap_or_default()
     });
-    cache.get(&accession).cloned()
+    cache
+        .get(&accession)
+        .or_else(|| cache.get(&format!("ncbitaxon:{accession}")))
+        .cloned()
 }
 
 fn generated_taxid_label(accession: &str) -> Option<String> {
