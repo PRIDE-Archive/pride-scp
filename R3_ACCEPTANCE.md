@@ -102,3 +102,31 @@ per-channel labels, mixed DDA+DIA, technical-replicate designs with explicit-but
 replicate wording) plus genuinely evidence-absent cells. Filling any of these would require
 fabrication, so they remain fail-closed. PXD003797 stays validator-ontology-blocked (Thermolysin
 MS:1003979 absent from the validator psi-ms cache).
+
+---
+
+## R3.2 Tier-1 deep-mine follow-up — FINAL: 824/1000
+
+Two gpt-5.6-luna workers deep-mined already-fetched evidence (no new downloads):
+- **organism per-file FASTA (blossom, db7eddb):** 0 gain. The 38 multi-organism fails are
+  genuine mixtures searched against COMBINED multi-species databases (xenograft/host-pathogen);
+  no per-file species exists, so fail-closed is correct. Branch NOT merged (zero effect).
+- **cleavage text/search-enzyme (hibiscus, 85a9120):** +1. Of 17 candidates whose evidence
+  text names an enzyme, 15 stayed fail-closed (ambiguous/parallel digests). Two had explicit
+  search_cleavage_agent claims (NT=Trypsin;AC=MS:1001251): PXD010093 (single-field -> PASS) and
+  PXD009164 (multi-field, still fails organism). Merged into r3/integration4.
+
+Authoritative Codon full-1000 (lane r3_integration4_full, SLURM 60390707):
+- **PASS = 824 / 1000**, net +1 vs integration3 (823), ZERO regressions. 662 Rust tests pass.
+
+### Where the remaining 176 stand (how to fix, honestly)
+Tier-1 (mine already-staged evidence) is now EXHAUSTED. The remaining failures need either:
+- NEW external data from PRIDE: raw-file headers (instrument model + DDA/DIA scan type for the
+  ~19 instrument / ~18 acquisition fails) and author sample/channel tables or mzTab
+  (per-channel TMT/iTRAQ labels, per-row organism in mixtures, per-row technical replicate).
+- Or they are genuinely unrecoverable without fabrication (mixtures with no per-file species,
+  "technical triplicate" prose with no row mapping, fraction designs) and must stay fail-closed.
+- PXD003797 remains validator-ontology-blocked (Thermolysin MS:1003979 absent from the cache).
+
+824/1000 is the evidence-backed ceiling for the currently-staged data. Going higher requires a
+Tier-2 raw-header/sample-table fetch from PRIDE.
