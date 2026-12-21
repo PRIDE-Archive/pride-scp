@@ -6061,12 +6061,25 @@ fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String,
 
 fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
     let mut terms = BTreeSet::new();
-    let digestion = hay.contains("digest") || hay.contains("cleav") || hay.contains("proteol");
-    // An unresolved second protease must not be reduced to a partial PepsinA
-    // claim, and trypsin used for cell detachment is not sample digestion.
-    if hay.contains("fpxiii") || hay.contains("fpx iii") || hay.contains("aspergillopepsin") {
+    let sentences = hay
+        .split(|c| matches!(c, '.' | '!' | '?' | ';' | '\n'))
+        .map(str::trim)
+        .filter(|sentence| !sentence.is_empty())
+        .collect::<Vec<_>>();
+    if sentences.iter().any(|sentence| {
+        let lower = sentence.to_ascii_lowercase();
+        (lower.contains("digest") || lower.contains("cleav") || lower.contains("proteol"))
+            && (lower.contains("fpxiii")
+                || lower.contains("fpx iii")
+                || lower.contains("protease type xiii")
+                || lower.contains("aspergillopepsin")
+                || lower.contains("nepenthesin")
+                || lower.contains("rhizopuspepsin"))
+    }) {
         return terms;
     }
+    // An unresolved second protease must not be reduced to a partial PepsinA
+    // claim, and trypsin used for cell detachment is not sample digestion.
     let patterns = [
         ("lys-c", "Lys-C"),
         ("lys c", "Lys-C"),
@@ -6087,15 +6100,43 @@ fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
         ("pepsin", "pepsin"),
         ("thermolysin", "Thermolysin"),
     ];
-    for (needle, term) in patterns {
-        if hay.contains(needle) && (term != "trypsin" || digestion) {
-            terms.insert(term);
+    for sentence in sentences {
+        let lower = sentence.to_ascii_lowercase();
+        if lower.contains("assay")
+            || lower.contains("inhibitor")
+            || lower.contains("antichymotrypsin")
+            || lower.contains("chymotrypsinogen")
+        {
+            continue;
+        }
+        let digestion = lower.contains("digest")
+            || lower.contains("cleav")
+            || lower.contains("proteol")
+            || Regex::new(r"\bwith\s+(?:the\s+)?[a-z]")
+                .unwrap()
+                .is_match(&lower);
+        for (needle, term) in patterns {
+            if lower.contains(needle) && (term != "trypsin" || digestion) {
+                terms.insert(term);
+            }
         }
     }
-    if digestion && hay.contains("trypsin") {
-        terms.insert("trypsin");
-    }
     terms
+}
+
+fn evidence_has_unknown_mixed_protease(evidence: &[EvidenceItem]) -> bool {
+    evidence.iter().any(|item| {
+        let lower = evidence_hay(item);
+        let digestion =
+            lower.contains("digest") || lower.contains("cleav") || lower.contains("proteol");
+        let unknown = lower.contains("fpxiii")
+            || lower.contains("fpx iii")
+            || lower.contains("protease type xiii")
+            || lower.contains("aspergillopepsin")
+            || lower.contains("nepenthesin")
+            || lower.contains("rhizopuspepsin");
+        digestion && unknown
+    })
 }
 
 fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
@@ -10803,6 +10844,24 @@ fn apply_late_cleavage(
         .enumerate()
         .filter_map(|(i, h)| (h == "comment[cleavage agent details]").then_some(i))
         .collect::<Vec<_>>();
+    if evidence_has_unknown_mixed_protease(&evidence.evidence) {
+        for row in rows.iter_mut() {
+            for &column in &cleavage_columns {
+                if let Some(cell) = row.get_mut(column) {
+                    *cell = "not available".into();
+                }
+            }
+        }
+        return vec![ValidationIssue {
+            level: "warning".into(),
+            code: "late_cleavage_unknown_mixed_protease".into(),
+            row: 0,
+            column: "comment[cleavage agent details]".into(),
+            message:
+                "left cleavage unresolved because digestion names an unrecognized mixed protease"
+                    .into(),
+        }];
+    }
     let mut applied = 0usize;
     let mut conflicted = 0usize;
     for row in rows.iter_mut() {

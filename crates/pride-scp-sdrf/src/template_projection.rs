@@ -3305,7 +3305,12 @@ fn protocol_enzyme(
             "the protocol describes a sequential or mixed Lys-C and trypsin digestion".to_string(),
         ));
     }
-    let enzymes = named_enzymes(&own);
+    let contextual_own = digestion_context(&own);
+    let enzymes = if contextual_own.is_empty() {
+        named_enzymes(&own)
+    } else {
+        named_enzymes(&contextual_own)
+    };
     if !enzymes.is_empty() {
         if enzymes.len() == 1 {
             if let Some(term) = enzymes.first().filter(|t| !t.is_empty()) {
@@ -3474,6 +3479,30 @@ fn named_enzymes(text: &str) -> Vec<&'static str> {
         .filter(|(re, _)| Regex::new(re).unwrap().is_match(&text))
         .map(|(_, term)| *term)
         .collect()
+}
+
+fn digestion_context(text: &str) -> String {
+    let with_enzyme = Regex::new(r"\bwith\s+(?:the\s+)?[a-z]").unwrap();
+    text.split(|c| matches!(c, '.' | '!' | '?' | ';' | '\n'))
+        .filter(|sentence| {
+            let lower = sentence.to_ascii_lowercase();
+            let unrelated = lower.contains("assay")
+                || lower.contains("inhibitor")
+                || lower.contains("antichymotrypsin")
+                || lower.contains("chymotrypsinogen")
+                || lower.contains("coupled")
+                || lower.contains("ppiase")
+                || lower.contains("pias e");
+            if unrelated {
+                return false;
+            }
+            lower.contains("digest")
+                || lower.contains("cleav")
+                || lower.contains("proteol")
+                || with_enzyme.is_match(&lower)
+        })
+        .collect::<Vec<_>>()
+        .join(". ")
 }
 
 /// The term when `text` names exactly one enzyme with a term.
