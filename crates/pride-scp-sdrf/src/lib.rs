@@ -12509,6 +12509,24 @@ fn search_parameter_row_taxon(
     (candidates.len() == 1).then(|| candidates.into_iter().next().unwrap())
 }
 
+fn row_values_organism(
+    source: &str,
+    file: &str,
+    values: &[DepositorRowValue],
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    let mut found = BTreeSet::new();
+    for item in values.iter().filter(|v| {
+        v.field.eq_ignore_ascii_case("organism")
+            && (row_metadata_file_exact_match(&v.data_file, file)
+                || v.data_file.eq_ignore_ascii_case(source))
+    }) {
+        if let Some(name) = declared_taxon_match(&item.value, declared) {
+            found.insert(name);
+        }
+    }
+    (found.len() == 1).then(|| found.into_iter().next().unwrap())
+}
 fn name_tokens_for_matching(value: &str) -> BTreeSet<String> {
     value
         .split(|ch: char| !ch.is_ascii_alphanumeric())
@@ -12665,9 +12683,17 @@ fn apply_declared_taxon_row_identity(
         let from_row = if declared_map.len() >= 2 && mixed_name.is_match(&file) {
             Some("not applicable".to_string())
         } else {
-            search_parameter_row_taxon(&source, &file, &evidence.evidence, &declared_map)
-                .or_else(|| row_scoped_declared_organism(&source, &file, &evidence.evidence))
-                .or_else(|| blastomere_row_taxon(&file, &evidence_text))
+            row_values_organism(
+                &source,
+                &file,
+                &evidence.metadata_scaffold.row_values,
+                &declared_map,
+            )
+            .or_else(|| {
+                search_parameter_row_taxon(&source, &file, &evidence.evidence, &declared_map)
+            })
+            .or_else(|| row_scoped_declared_organism(&source, &file, &evidence.evidence))
+            .or_else(|| blastomere_row_taxon(&file, &evidence_text))
         };
         let taxon = match from_row.as_deref() {
             // Mixed proteomes and blanks are not a single taxon; the
