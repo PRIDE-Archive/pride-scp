@@ -11291,11 +11291,72 @@ pub fn rerun_sdrf_late_passes(sdrf: &Path, evidence: &Path, output: &Path) -> Re
         &headers, &mut rows, &evidence,
     ));
     issues.extend(apply_late_replicate_fraction_recovery(&headers, &mut rows));
+    issues.extend(apply_staged_organism_rows(&headers, &mut rows, &evidence));
     write_sdrf(output, &headers, &rows)?;
     Ok(issues
         .into_iter()
         .map(|i| format!("{}\t{}\t{}", i.level, i.code, i.message))
         .collect())
+}
+
+/// Fill `characteristics[organism]` cells that are missing, from staged
+/// depositor organism claims (`*.search_params.row_metadata.tsv`, field
+/// `organism`). Scoped to staged-file sources and to empty/`not available`
+/// cells, and the value must canonicalise against a project-declared organism;
+/// baseline datasets carry no staged file, so their late-pass output is
+/// unchanged (fail closed).
+fn apply_staged_organism_rows(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
+    let Some(org_idx) = header_first_index(headers, "characteristics[organism]") else {
+        return issues;
+    };
+    let Some(data_idx) = header_first_index(headers, "comment[data file]") else {
+        return issues;
+    };
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        let current = row
+            .get(org_idx)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if !current.is_empty() && !is_missing_cell_value(&current) {
+            continue;
+        }
+        let data_file = row
+            .get(data_idx)
+            .map(|v| data_file_basename(v).to_ascii_lowercase())
+            .unwrap_or_default();
+        if data_file.is_empty() {
+            continue;
+        }
+        let claim = evidence.metadata_scaffold.row_values.iter().find(|item| {
+            item.field.eq_ignore_ascii_case("organism")
+                && item.source.contains("search_parameters")
+                && row_metadata_file_exact_match(&item.data_file, &data_file)
+        });
+        let Some(claim) = claim else { continue };
+        let Some(canonical) = canonical_depositor_organism(&claim.value, evidence) else {
+            continue;
+        };
+        if let Some(cell) = row.get_mut(org_idx) {
+            *cell = canonical;
+            applied += 1;
+        }
+    }
+    if applied > 0 {
+        issues.push(ValidationIssue {
+            level: "INFO".into(),
+            code: "late_staged_organism_applied".into(),
+            row: 0,
+            column: "characteristics[organism]".into(),
+            message: format!("filled {applied} organism cell(s) from staged depositor claims"),
+        });
+    }
+    issues
 }
 
 fn apply_late_replicate_fraction_recovery(
@@ -11554,6 +11615,10 @@ fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: 
                     "proteomics_data_acquisition_method"
                 }
                 "enzyme" | "cleavage_agent" | "cleavage agent" => "cleavage_agent_details",
+                // Staged depositor organism claim (evidence-backed species per
+                // data file). Applied only from staged files to NA cells; see
+                // apply_staged_organism_rows.
+                "organism" => "organism",
                 _ => continue,
             };
             // Deposited search-parameter enzymes are project-scoped. Their
