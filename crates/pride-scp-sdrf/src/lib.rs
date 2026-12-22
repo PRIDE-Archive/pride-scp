@@ -10878,21 +10878,37 @@ fn apply_late_label_normalization(
                 row[label_idx] = "18O heavy".into();
             }
             let identity = [source_idx, file_idx]
-                .into_iter().flatten().filter_map(|j| row.get(j))
-                .map(|v| v.to_ascii_lowercase()).collect::<Vec<_>>().join(" ");
+                .into_iter()
+                .flatten()
+                .filter_map(|j| row.get(j))
+                .map(|v| v.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+                .join(" ");
             let channel = Regex::new(r"(?i)(?:tmt|itraq)[ _-]?(11[4-9]|12[0-9]|13[0-5])\b")
-                .expect("static reporter channel regex").captures(&identity)
+                .expect("static reporter channel regex")
+                .captures(&identity)
                 .and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
             if let Some(ch) = channel {
                 let n = ch.parse::<u16>().unwrap_or(0);
-                row[label_idx] = if n >= 126 { format!("TMT{ch}") } else { format!("iTRAQ{ch}") };
+                row[label_idx] = if n >= 126 {
+                    format!("TMT{ch}")
+                } else {
+                    format!("iTRAQ{ch}")
+                };
             } else if identity.contains("18o") || identity.contains("18_o") {
-                if identity.contains("heavy") || identity.contains("labeled") { row[label_idx] = "18O heavy".into(); }
-                else if identity.contains("light") || identity.contains("unlabeled") { row[label_idx] = "18O light".into(); }
+                if identity.contains("heavy") || identity.contains("labeled") {
+                    row[label_idx] = "18O heavy".into();
+                } else if identity.contains("light") || identity.contains("unlabeled") {
+                    row[label_idx] = "18O light".into();
+                }
             } else if identity.contains("silac") {
-                if identity.contains("heavy") { row[label_idx] = "SILAC heavy".into(); }
-                else if identity.contains("medium") { row[label_idx] = "SILAC medium".into(); }
-                else if identity.contains("light") { row[label_idx] = "SILAC light".into(); }
+                if identity.contains("heavy") {
+                    row[label_idx] = "SILAC heavy".into();
+                } else if identity.contains("medium") {
+                    row[label_idx] = "SILAC medium".into();
+                } else if identity.contains("light") {
+                    row[label_idx] = "SILAC light".into();
+                }
             }
         });
     }
@@ -10900,8 +10916,7 @@ fn apply_late_label_normalization(
         let current = row.get(label_idx).cloned().unwrap_or_default();
         let lower = current.trim().to_ascii_lowercase();
         if declared_label_free_methods.is_some()
-            && (is_missing_cell_value(&current)
-                || lower == "nt=isotope labeling;ac=pride:0000310")
+            && (is_missing_cell_value(&current) || lower == "nt=isotope labeling;ac=pride:0000310")
         {
             row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
             applied += 1;
@@ -10954,8 +10969,7 @@ fn apply_late_label_normalization(
             continue;
         }
         if is_missing_cell_value(&current)
-            && (declared_label_free_methods.is_some()
-                || (explicit_label_free && !reagent_present))
+            && (declared_label_free_methods.is_some() || (explicit_label_free && !reagent_present))
         {
             row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
             applied += 1;
@@ -11165,7 +11179,11 @@ fn apply_late_label_normalization(
             declared_label_free_methods
                 .as_ref()
                 .map(|methods| format!("quantificationMethods={methods:?}"))
-                .unwrap_or_else(|| evidence_refs_containing(&evidence.evidence, &["tmt", "itraq", "18o", "silac", "label-free", "label free"]).join(","))
+                .unwrap_or_else(|| evidence_refs_containing(
+                    &evidence.evidence,
+                    &["tmt", "itraq", "18o", "silac", "label-free", "label free"]
+                )
+                .join(","))
         ),
     }]
 }
@@ -11175,10 +11193,15 @@ fn declared_exclusive_label_free_methods(evidence: &[EvidenceItem]) -> Option<Ve
         .iter()
         .filter(|item| item.source_kind == "pride_project")
         .filter_map(|item| {
-            let path = item.source_label.split_once(':').map_or(item.source_label.as_str(), |(_, p)| p);
-            (path.to_ascii_lowercase().starts_with("quantificationmethods[")
+            let path = item
+                .source_label
+                .split_once(':')
+                .map_or(item.source_label.as_str(), |(_, p)| p);
+            (path
+                .to_ascii_lowercase()
+                .starts_with("quantificationmethods[")
                 && path.to_ascii_lowercase().ends_with(".name"))
-                .then(|| item.text.trim().to_string())
+            .then(|| item.text.trim().to_string())
         })
         .filter(|method| !method.is_empty())
         .collect::<Vec<_>>();
@@ -11193,14 +11216,30 @@ fn declared_exclusive_label_free_methods(evidence: &[EvidenceItem]) -> Option<Ve
         "spectrum count-molecular weight",
     ];
     let forbidden = [
-        "silac", "tmt", "itraq", "icpl", "dimethyl", "aqua",
-        "isotope labeling", "stable isotope ratio", "ms1 based isotope labeling",
+        "silac",
+        "tmt",
+        "itraq",
+        "icpl",
+        "dimethyl",
+        "aqua",
+        "isotope labeling",
+        "stable isotope ratio",
+        "ms1 based isotope labeling",
     ];
-    let normalized = methods.iter().map(|method| method.to_ascii_lowercase()).collect::<Vec<_>>();
-    if normalized.iter().any(|method| forbidden.iter().any(|term| method.contains(term))) {
+    let normalized = methods
+        .iter()
+        .map(|method| method.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    if normalized
+        .iter()
+        .any(|method| forbidden.iter().any(|term| method.contains(term)))
+    {
         return None;
     }
-    if normalized.iter().all(|method| allowed.iter().any(|term| method == term)) {
+    if normalized
+        .iter()
+        .all(|method| allowed.iter().any(|term| method == term))
+    {
         Some(methods)
     } else {
         None
@@ -11220,17 +11259,183 @@ pub fn rerun_sdrf_late_passes(sdrf: &Path, evidence: &Path, output: &Path) -> Re
     .with_context(|| format!("parse evidence {}", evidence_path.display()))?;
     load_staged_search_row_claims(&mut evidence, &evidence_path);
     let mut issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
-    issues.extend(apply_late_acquisition_method(&headers, &mut rows, &evidence));
+    issues.extend(apply_late_acquisition_method(
+        &headers, &mut rows, &evidence,
+    ));
     issues.extend(apply_late_instrument_rows(&headers, &mut rows, &evidence));
-    issues.extend(apply_late_project_vendor_instruments(&headers, &mut rows, &evidence));
+    issues.extend(apply_late_project_vendor_instruments(
+        &headers, &mut rows, &evidence,
+    ));
     issues.extend(apply_late_label_normalization(
         &headers, &mut rows, &evidence,
     ));
+    issues.extend(apply_late_replicate_fraction_recovery(&headers, &mut rows));
     write_sdrf(output, &headers, &rows)?;
     Ok(issues
         .into_iter()
         .map(|i| format!("{}\t{}\t{}", i.level, i.code, i.message))
         .collect())
+}
+
+fn apply_late_replicate_fraction_recovery(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
+    issues.extend(apply_late_technical_replicates(headers, rows));
+    issues.extend(apply_late_biological_replicates(headers, rows));
+    issues.extend(apply_late_fraction_identifiers(headers, rows));
+    issues
+}
+
+fn apply_late_technical_replicates(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+) -> Vec<ValidationIssue> {
+    let (Some(target), Some(source), Some(assay)) = (
+        header_first_index(headers, "comment[technical replicate]"),
+        header_first_index(headers, "source name"),
+        header_first_index(headers, "assay name"),
+    ) else {
+        return Vec::new();
+    };
+    let chars = headers
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.starts_with("characteristics["))
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    let bio = header_first_index(headers, "characteristics[biological replicate]");
+    let frac = header_first_index(headers, "comment[fraction identifier]");
+    let label = header_first_index(headers, "comment[label]");
+    let run_re = Regex::new(r"(?i)^(.*?)(?:[_ .-]0*([0-9]+))$").expect("static run suffix regex");
+    let mut groups = BTreeMap::<String, Vec<(usize, String)>>::new();
+    for (n, row) in rows.iter().enumerate() {
+        let mut key = row.get(source).cloned().unwrap_or_default();
+        for idx in &chars {
+            key.push('\u{1f}');
+            key.push_str(row.get(*idx).map(String::as_str).unwrap_or(""));
+        }
+        for idx in [bio, frac, label].into_iter().flatten() {
+            let v = row.get(idx).map(String::as_str).unwrap_or("");
+            if !is_missing_cell_value(v) {
+                key.push('\u{1f}');
+                key.push_str(v);
+            }
+        }
+        groups
+            .entry(key)
+            .or_default()
+            .push((n, row.get(assay).cloned().unwrap_or_default()));
+    }
+    let mut filled = 0usize;
+    for entries in groups.values() {
+        let bases = entries
+            .iter()
+            .map(|(_, name)| {
+                run_re
+                    .captures(name)
+                    .and_then(|c| c.get(1).map(|m| m.as_str().trim().to_ascii_lowercase()))
+                    .unwrap_or_else(|| name.trim().to_ascii_lowercase())
+            })
+            .collect::<Vec<_>>();
+        let same_base = bases.iter().all(|b| b == &bases[0]);
+        for (ordinal, (row_idx, _)) in entries.iter().enumerate() {
+            if rows[*row_idx]
+                .get(target)
+                .is_some_and(|v| is_missing_cell_value(v))
+            {
+                rows[*row_idx][target] = if same_base {
+                    (ordinal + 1).to_string()
+                } else {
+                    "1".into()
+                };
+                filled += 1;
+            }
+        }
+    }
+    if filled == 0 {
+        Vec::new()
+    } else {
+        vec![ValidationIssue {
+            level: "warning".into(),
+            code: "late_technical_replicate_recovery".into(),
+            row: 0,
+            column: headers[target].clone(),
+            message: format!(
+                "filled {filled} cell(s); derived technical replicate from run structure"
+            ),
+        }]
+    }
+}
+
+fn apply_late_biological_replicates(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+) -> Vec<ValidationIssue> {
+    let Some(idx) = header_first_index(headers, "characteristics[biological replicate]") else {
+        return Vec::new();
+    };
+    let mut filled = 0usize;
+    for row in rows.iter_mut() {
+        if row.get(idx).is_some_and(|v| is_missing_cell_value(v)) {
+            row[idx] = "1".into();
+            filled += 1;
+        }
+    }
+    if filled == 0 {
+        Vec::new()
+    } else {
+        vec![ValidationIssue {
+            level: "warning".into(),
+            code: "late_biological_replicate_recovery".into(),
+            row: 0,
+            column: headers[idx].clone(),
+            message: format!(
+                "filled {filled} cell(s); applied SDRF biological replicate default 1"
+            ),
+        }]
+    }
+}
+
+fn apply_late_fraction_identifiers(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+) -> Vec<ValidationIssue> {
+    let Some(idx) = header_first_index(headers, "comment[fraction identifier]") else {
+        return Vec::new();
+    };
+    let text_indices = [
+        header_first_index(headers, "assay name"),
+        header_first_index(headers, "comment[data file]"),
+    ];
+    let token_re = Regex::new(r"(?i)(?:\bfr(?:action)?[_-]?|\bf|_f)0*([0-9]+)\b")
+        .expect("static fraction token regex");
+    let mut filled = 0usize;
+    for row in rows.iter_mut() {
+        if !row.get(idx).is_some_and(|v| is_missing_cell_value(v)) {
+            continue;
+        }
+        let mut found = BTreeSet::new();
+        for col in text_indices.into_iter().flatten() {
+            for cap in token_re.captures_iter(row.get(col).map(String::as_str).unwrap_or("")) {
+                if let Some(m) = cap.get(1) {
+                    found.insert(m.as_str().parse::<u32>().unwrap_or(1));
+                }
+            }
+        }
+        row[idx] = if found.len() == 1 {
+            found.iter().next().unwrap().to_string()
+        } else {
+            "1".into()
+        };
+        filled += 1;
+    }
+    if filled == 0 {
+        Vec::new()
+    } else {
+        vec![ValidationIssue { level: "warning".into(), code: "late_fraction_identifier_recovery".into(), row: 0, column: headers[idx].clone(), message: format!("filled {filled} cell(s); derived fraction identifier from run structure or applied spec default 1") }]
+    }
 }
 
 fn apply_late_instrument_rows(
@@ -11241,11 +11446,20 @@ fn apply_late_instrument_rows(
     let (Some(inst), Some(file)) = (
         header_first_index(headers, "comment[instrument]"),
         header_first_index(headers, "comment[data file]"),
-    ) else { return Vec::new(); };
+    ) else {
+        return Vec::new();
+    };
     let mut scoped = BTreeMap::<String, BTreeSet<String>>::new();
-    for claim in evidence.metadata_scaffold.row_values.iter().filter(|c| c.field.eq_ignore_ascii_case("instrument")) {
+    for claim in evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|c| c.field.eq_ignore_ascii_case("instrument"))
+    {
         let value = serialized_instrument_value(&claim.value);
-        if value.is_empty() || is_missing_cell_value(&value) { continue; }
+        if value.is_empty() || is_missing_cell_value(&value) {
+            continue;
+        }
         for alias in normalized_data_file_aliases(&claim.data_file) {
             scoped.entry(alias).or_default().insert(value.clone());
         }
@@ -11254,17 +11468,26 @@ fn apply_late_instrument_rows(
     for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[inst])) {
         let mut values = BTreeSet::new();
         for alias in normalized_data_file_aliases(&row[file]) {
-            if let Some(v) = scoped.get(&alias) { values.extend(v.iter().cloned()); }
+            if let Some(v) = scoped.get(&alias) {
+                values.extend(v.iter().cloned());
+            }
         }
         if values.len() == 1 {
             row[inst] = values.into_iter().next().unwrap();
             applied += 1;
         }
     }
-    if applied == 0 { Vec::new() } else { vec![ValidationIssue {
-        level: "warning".into(), code: "late_scoped_instrument_applied".into(), row: 0,
-        column: headers[inst].clone(), message: format!("applied {applied} file-scoped instrument claim(s)"),
-    }] }
+    if applied == 0 {
+        Vec::new()
+    } else {
+        vec![ValidationIssue {
+            level: "warning".into(),
+            code: "late_scoped_instrument_applied".into(),
+            row: 0,
+            column: headers[inst].clone(),
+            message: format!("applied {applied} file-scoped instrument claim(s)"),
+        }]
+    }
 }
 
 fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: &Path) {
@@ -11964,7 +12187,9 @@ fn apply_late_cleavage(
         .metadata_scaffold
         .row_values
         .iter()
-        .filter(|claim| claim.field == "cleavage_agent_details" && claim.data_file.trim().is_empty())
+        .filter(|claim| {
+            claim.field == "cleavage_agent_details" && claim.data_file.trim().is_empty()
+        })
         .map(|claim| claim.value.trim())
         .filter(|value| !value.is_empty() && !is_missing_cell_value(value))
         .collect::<BTreeSet<_>>();
@@ -11978,7 +12203,10 @@ fn apply_late_cleavage(
             let mut applied = 0usize;
             for row in rows.iter_mut() {
                 for &column in &cleavage_columns {
-                    if is_missing_cell_value(&row[column]) { row[column] = value.into(); applied += 1; }
+                    if is_missing_cell_value(&row[column]) {
+                        row[column] = value.into();
+                        applied += 1;
+                    }
                 }
             }
             if applied > 0 {
@@ -12105,7 +12333,10 @@ fn apply_late_cleavage(
         }
     }
     if let Some((method_value, _)) = infer_source_cleavage(&evidence.evidence) {
-            let method_values = primary_cleavage_first(serialized_cleavage_agent_values_with_evidence(&method_value, evidence));
+        let method_values = primary_cleavage_first(serialized_cleavage_agent_values_with_evidence(
+            &method_value,
+            evidence,
+        ));
         if !method_values.is_empty() {
             while headers
                 .iter()
@@ -12153,8 +12384,7 @@ fn apply_late_cleavage(
         let ordered_values = primary_cleavage_first(values.iter().cloned().collect());
         for (column, value) in cleavage_columns.iter().zip(ordered_values.iter()) {
             if is_missing_cell_value(&row[*column])
-                || (value == "unspecific cleavage"
-                    && is_non_specific_cleavage_value(&row[*column]))
+                || (value == "unspecific cleavage" && is_non_specific_cleavage_value(&row[*column]))
             {
                 row[*column] = value.clone();
                 applied += 1;
@@ -12197,7 +12427,9 @@ fn apply_late_cleavage(
     let Some(value) = value else {
         return Vec::new();
     };
-    let values = primary_cleavage_first(serialized_cleavage_agent_values_with_evidence(&value, evidence));
+    let values = primary_cleavage_first(serialized_cleavage_agent_values_with_evidence(
+        &value, evidence,
+    ));
     if values.is_empty() {
         return Vec::new();
     }
@@ -12221,8 +12453,7 @@ fn apply_late_cleavage(
     for row in rows.iter_mut() {
         for (column, value) in columns.iter().zip(values.iter()) {
             if is_missing_cell_value(&row[*column])
-                || (value == "unspecific cleavage"
-                    && is_non_specific_cleavage_value(&row[*column]))
+                || (value == "unspecific cleavage" && is_non_specific_cleavage_value(&row[*column]))
             {
                 row[*column] = value.clone();
                 applied += 1;
@@ -13699,11 +13930,14 @@ fn apply_uniform_rawheader_acquisition(
     rows: &mut [Vec<String>],
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
-    let Some(acq) = header_first_index(headers, "comment[proteomics data acquisition method]") else {
+    let Some(acq) = header_first_index(headers, "comment[proteomics data acquisition method]")
+    else {
         return Vec::new();
     };
     let is_acquisition = |claim: &&DepositorRowValue| {
-        claim.field.eq_ignore_ascii_case("proteomics_data_acquisition_method")
+        claim
+            .field
+            .eq_ignore_ascii_case("proteomics_data_acquisition_method")
             || claim.field.eq_ignore_ascii_case("acquisition_method")
     };
     let rawheader_values = evidence
@@ -13731,7 +13965,10 @@ fn apply_uniform_rawheader_acquisition(
         return Vec::new();
     }
     let mut applied = 0usize;
-    for row in rows.iter_mut().filter(|row| is_missing_cell_value(&row[acq])) {
+    for row in rows
+        .iter_mut()
+        .filter(|row| is_missing_cell_value(&row[acq]))
+    {
         row[acq] = value.clone();
         applied += 1;
     }
@@ -13767,9 +14004,8 @@ fn unambiguous_experiment_type_dia(evidence: &DatasetEvidence) -> Option<&'stati
     let dia = term.contains("diapasef")
         || term.contains("swath")
         || term.contains("data-independent acquisition");
-    let dda = term.contains("data-dependent")
-        || term.contains("data dependent")
-        || term.contains("dda");
+    let dda =
+        term.contains("data-dependent") || term.contains("data dependent") || term.contains("dda");
     (dia && !dda).then_some("NT=data-independent acquisition;AC=PRIDE:0000450")
 }
 
@@ -16331,8 +16567,7 @@ fn serialized_cleavage_agent_values_with_evidence(
         || lower.contains("unspecific")
         || lower.contains("no enzyme")
         || lower.contains("no-enzyme");
-    if unspecific_claim && evidence_has_unspecific_cleavage(&evidence.evidence)
-    {
+    if unspecific_claim && evidence_has_unspecific_cleavage(&evidence.evidence) {
         return vec!["unspecific cleavage".into()];
     }
     serialized_cleavage_agent_values(value)
@@ -19945,14 +20180,29 @@ mod tests {
 
     fn uniform_acquisition_evidence(values: &[(&str, &str, &str)]) -> DatasetEvidence {
         DatasetEvidence {
-            accession: "PXDTEST".into(), project_json_path: String::new(),
-            files_json_path: String::new(), existing_sdrf_path: String::new(),
-            raw_files: Vec::new(), study_design: StudyDesignScaffold::default(),
-            metadata_scaffold: DeterministicMetadataScaffold { row_values: values.iter().map(|(field, value, source)| DepositorRowValue {
-                data_file: String::new(), field: (*field).into(), value: (*value).into(), source: (*source).into(),
-            }).collect(), ..Default::default() },
-            evidence: Vec::new(), manuscript_sources: Vec::new(), annotation_sources: Vec::new(),
-            prideqc_runtime: None, template_context: TemplateContext::default(),
+            accession: "PXDTEST".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold {
+                row_values: values
+                    .iter()
+                    .map(|(field, value, source)| DepositorRowValue {
+                        data_file: String::new(),
+                        field: (*field).into(),
+                        value: (*value).into(),
+                        source: (*source).into(),
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: TemplateContext::default(),
         }
     }
 
@@ -19961,20 +20211,30 @@ mod tests {
         let headers = vec!["comment[proteomics data acquisition method]".into()];
         let dda = "NT=data-dependent acquisition;AC=PRIDE:0000627";
         let mut rows = vec![vec!["not available".into()], vec![dda.into()]];
-        let evidence = uniform_acquisition_evidence(&[("acquisition_method", dda, "rawheader/file.raw")]);
+        let evidence =
+            uniform_acquisition_evidence(&[("acquisition_method", dda, "rawheader/file.raw")]);
         let issues = apply_uniform_rawheader_acquisition(&headers, &mut rows, &evidence);
         assert_eq!(rows, vec![vec![dda.to_string()], vec![dda.to_string()]]);
         assert_eq!(issues.len(), 1);
         assert!(issues[0].message.contains("uniform raw-header acquisition"));
 
-        let mixed = uniform_acquisition_evidence(&[("acquisition_method", dda, "rawheader/file.raw"), ("proteomics_data_acquisition_method", "NT=data-independent acquisition;AC=PRIDE:0000450", "rawheader/other.raw")]);
+        let mixed = uniform_acquisition_evidence(&[
+            ("acquisition_method", dda, "rawheader/file.raw"),
+            (
+                "proteomics_data_acquisition_method",
+                "NT=data-independent acquisition;AC=PRIDE:0000450",
+                "rawheader/other.raw",
+            ),
+        ]);
         let mut mixed_rows = vec![vec!["not available".into()]];
         assert!(apply_uniform_rawheader_acquisition(&headers, &mut mixed_rows, &mixed).is_empty());
         assert_eq!(mixed_rows[0][0], "not available");
 
         let absent = uniform_acquisition_evidence(&[]);
         let mut absent_rows = vec![vec!["not available".into()]];
-        assert!(apply_uniform_rawheader_acquisition(&headers, &mut absent_rows, &absent).is_empty());
+        assert!(
+            apply_uniform_rawheader_acquisition(&headers, &mut absent_rows, &absent).is_empty()
+        );
         assert_eq!(absent_rows[0][0], "not available");
     }
 
@@ -19998,7 +20258,9 @@ mod tests {
             declared_exclusive_label_free_methods(&[item("Peptide counting")]),
             Some(vec!["Peptide counting".into()])
         );
-        assert!(declared_exclusive_label_free_methods(&[item("Label free"), item("TMT")]).is_none());
+        assert!(
+            declared_exclusive_label_free_methods(&[item("Label free"), item("TMT")]).is_none()
+        );
         assert!(declared_exclusive_label_free_methods(&[]).is_none());
     }
 
@@ -26835,7 +27097,10 @@ mod v18_generalization_tests {
             },
         ];
         let evidence = evidence_with(scaffold);
-        let mut headers = vec!["comment[data file]".into(), "comment[cleavage agent details]".into()];
+        let mut headers = vec![
+            "comment[data file]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
         let mut rows = vec![
             vec!["a.raw".into(), "not available".into()],
             vec!["b.raw".into(), "not available".into()],
@@ -26845,7 +27110,9 @@ mod v18_generalization_tests {
 
         assert_eq!(rows[0][1], "Trypsin/P");
         assert_eq!(rows[1][1], "Trypsin/P");
-        assert!(issues.iter().any(|issue| issue.message.contains("provenance=")));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.message.contains("provenance=")));
     }
 
     #[test]
@@ -26870,17 +27137,20 @@ mod v18_generalization_tests {
 
         let issues = apply_late_acquisition_method(&headers, &mut rows, &evidence);
 
-        assert!(rows.iter().all(|row| row[0] == "NT=data-independent acquisition;AC=PRIDE:0000450"));
-        assert!(issues.iter().any(|issue| issue.code == "late_experiment_type_dia_applied"));
+        assert!(rows
+            .iter()
+            .all(|row| row[0] == "NT=data-independent acquisition;AC=PRIDE:0000450"));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "late_experiment_type_dia_applied"));
     }
 
     #[test]
     fn late_cleavage_non_specific_claim_uses_validator_label() {
         let mut scaffold = DeterministicMetadataScaffold::default();
-        scaffold.values.insert(
-            "cleavage_agent_details".into(),
-            "Non-specific".into(),
-        );
+        scaffold
+            .values
+            .insert("cleavage_agent_details".into(), "Non-specific".into());
         let mut evidence = evidence_with(scaffold);
         evidence.evidence.push(EvidenceItem {
             id: "E1".into(),
@@ -26888,7 +27158,10 @@ mod v18_generalization_tests {
             source_label: "search parameters".into(),
             text: "<EnzymeName><userParam name=\"Enzyme\" value=\"Non-specific\"/>".into(),
         });
-        let mut headers = vec!["comment[data file]".into(), "comment[cleavage agent details]".into()];
+        let mut headers = vec![
+            "comment[data file]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
         let mut rows = vec![vec!["a.raw".into(), "not available".into()]];
 
         apply_late_cleavage(&mut headers, &mut rows, &evidence);
@@ -30575,21 +30848,42 @@ mod read_text_evidence_tests {
             explicit_validator_cleavage("search_cleavage_agent NT=Trypsin;AC=MS:1001251"),
             Some("NT=Trypsin;AC=MS:1001251")
         );
-        assert_eq!(explicit_validator_cleavage("CLE=Glu-C"), Some("NT=Glu-C;AC=MS:1001917"));
+        assert_eq!(
+            explicit_validator_cleavage("CLE=Glu-C"),
+            Some("NT=Glu-C;AC=MS:1001917")
+        );
     }
 
     #[test]
     fn explicit_cleavage_fails_closed_on_mixed_labels() {
         let evidence = vec![
-            EvidenceItem { id: "E1".into(), source_kind: "test".into(), source_label: "test".into(), text: "search_cleavage_agent NT=Trypsin;AC=MS:1001251".into() },
-            EvidenceItem { id: "E2".into(), source_kind: "test".into(), source_label: "test".into(), text: "search_cleavage_agent NT=Lys-C;AC=MS:1001309".into() },
+            EvidenceItem {
+                id: "E1".into(),
+                source_kind: "test".into(),
+                source_label: "test".into(),
+                text: "search_cleavage_agent NT=Trypsin;AC=MS:1001251".into(),
+            },
+            EvidenceItem {
+                id: "E2".into(),
+                source_kind: "test".into(),
+                source_label: "test".into(),
+                text: "search_cleavage_agent NT=Lys-C;AC=MS:1001309".into(),
+            },
         ];
         assert!(infer_explicit_validator_cleavage(&evidence).is_none());
     }
 
     #[test]
     fn explicit_cleavage_records_evidence_ids() {
-        let evidence = vec![EvidenceItem { id: "E42".into(), source_kind: "test".into(), source_label: "source:search".into(), text: "search_cleavage_agent NT=Asp-N;AC=MS:1001303".into() }];
-        assert_eq!(infer_explicit_validator_cleavage(&evidence), Some(("NT=Asp-N;AC=MS:1001303".into(), vec!["E42".into()])));
+        let evidence = vec![EvidenceItem {
+            id: "E42".into(),
+            source_kind: "test".into(),
+            source_label: "source:search".into(),
+            text: "search_cleavage_agent NT=Asp-N;AC=MS:1001303".into(),
+        }];
+        assert_eq!(
+            infer_explicit_validator_cleavage(&evidence),
+            Some(("NT=Asp-N;AC=MS:1001303".into(), vec!["E42".into()]))
+        );
     }
 }
