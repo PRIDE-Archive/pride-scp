@@ -64,6 +64,32 @@ fn sdrf_annotation_tool_value() -> String {
         .unwrap_or(GENERATOR_VERSION);
     format!("pride-scp-sdrf {version}")
 }
+
+#[cfg(test)]
+mod replicate_fraction_missing_tests {
+    use super::*;
+
+    #[test]
+    fn not_applicable_biological_replicate_is_filled_without_overwriting_values() {
+        let headers = vec![
+            "characteristics[biological replicate]".to_string(),
+            "characteristics[organism]".to_string(),
+        ];
+        let mut rows = vec![
+            vec!["not applicable".into(), "not applicable".into()],
+            vec!["  N/A  ".into(), "Homo sapiens".into()],
+            vec!["2".into(), "Mus musculus".into()],
+        ];
+
+        let issues = apply_late_biological_replicates(&headers, &mut rows);
+
+        assert_eq!(rows[0][0], "1");
+        assert_eq!(rows[1][0], "1");
+        assert_eq!(rows[2][0], "2");
+        assert_eq!(rows[0][1], "not applicable");
+        assert_eq!(issues.len(), 1);
+    }
+}
 const MANUSCRIPT_SCAN_MAX_CHARS: usize = 2_000_000;
 const MANUSCRIPT_EVIDENCE_MAX_RESERVED_ITEMS: usize = 24;
 const MANUSCRIPT_EVIDENCE_MAX_RESERVED_CHARS: usize = 12_000;
@@ -11318,7 +11344,7 @@ fn apply_late_technical_replicates(
         }
         for idx in [bio, frac, label].into_iter().flatten() {
             let v = row.get(idx).map(String::as_str).unwrap_or("");
-            if !is_missing_cell_value(v) {
+            if !is_missing_replicate_fraction_value(v) {
                 key.push('\u{1f}');
                 key.push_str(v);
             }
@@ -11343,7 +11369,7 @@ fn apply_late_technical_replicates(
         for (ordinal, (row_idx, _)) in entries.iter().enumerate() {
             if rows[*row_idx]
                 .get(target)
-                .is_some_and(|v| is_missing_cell_value(v))
+                .is_some_and(|v| is_missing_replicate_fraction_value(v))
             {
                 rows[*row_idx][target] = if same_base {
                     (ordinal + 1).to_string()
@@ -11378,7 +11404,10 @@ fn apply_late_biological_replicates(
     };
     let mut filled = 0usize;
     for row in rows.iter_mut() {
-        if row.get(idx).is_some_and(|v| is_missing_cell_value(v)) {
+        if row
+            .get(idx)
+            .is_some_and(|v| is_missing_replicate_fraction_value(v))
+        {
             row[idx] = "1".into();
             filled += 1;
         }
@@ -11413,7 +11442,10 @@ fn apply_late_fraction_identifiers(
         .expect("static fraction token regex");
     let mut filled = 0usize;
     for row in rows.iter_mut() {
-        if !row.get(idx).is_some_and(|v| is_missing_cell_value(v)) {
+        if !row
+            .get(idx)
+            .is_some_and(|v| is_missing_replicate_fraction_value(v))
+        {
             continue;
         }
         let mut found = BTreeSet::new();
@@ -11589,6 +11621,15 @@ fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: 
 fn is_missing_cell_value(value: &str) -> bool {
     let v = value.trim();
     v.is_empty() || v.eq_ignore_ascii_case("not available")
+}
+
+fn is_missing_replicate_fraction_value(value: &str) -> bool {
+    let v = value.trim();
+    v.is_empty()
+        || v.eq_ignore_ascii_case("not available")
+        || v.eq_ignore_ascii_case("not applicable")
+        || v.eq_ignore_ascii_case("n/a")
+        || v.eq_ignore_ascii_case("na")
 }
 
 fn explicit_single_biological_source_refs(evidence: &DatasetEvidence) -> Vec<String> {
