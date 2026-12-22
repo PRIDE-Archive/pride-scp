@@ -10948,11 +10948,6 @@ fn apply_late_label_normalization(
             applied += 1;
             continue;
         }
-        if lower == "nt=isotope labeling;ac=pride:0000310" {
-            row[label_idx] = "not available".into();
-            applied += 1;
-            continue;
-        }
         if lower == "label-free quantification (lfq)" || lower == "label free quantification (lfq)"
         {
             row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
@@ -27457,6 +27452,32 @@ mod v18_generalization_tests {
         assert!(issues
             .iter()
             .any(|issue| issue.code == "late_cleavage_agent_details_scaffold_applied"));
+    }
+
+    #[test]
+    fn late_label_normalization_retains_generic_isotope_term_unless_label_free() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.evidence = vec![item(
+            "E1",
+            "pride_project",
+            "project:experimentTypes[0].name",
+            "Shotgun proteomics",
+        )];
+        let headers = vec!["comment[label]".into()];
+        let mut rows = vec![vec!["NT=isotope labeling;AC=PRIDE:0000310".into()]];
+
+        apply_late_label_normalization(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][0], "NT=isotope labeling;AC=PRIDE:0000310");
+
+        evidence.evidence.push(item(
+            "E2",
+            "pride_project",
+            "project:quantificationMethods[0].name",
+            "label free",
+        ));
+        let mut label_free_rows = vec![vec!["NT=isotope labeling;AC=PRIDE:0000310".into()]];
+        apply_late_label_normalization(&headers, &mut label_free_rows, &evidence);
+        assert_eq!(label_free_rows[0][0], "NT=label free sample;AC=MS:1002038");
     }
 
     #[test]
