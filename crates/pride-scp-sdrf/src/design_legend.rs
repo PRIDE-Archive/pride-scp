@@ -2725,8 +2725,10 @@ mod tests {
     #[allow(non_snake_case)]
     #[test]
     fn cr_7IGpNy_accepts_exact_label_free_aliases() {
-        assert!(acquisition_label_supported("label free"));
-        assert!(acquisition_label_supported("label-free"));
+        let aliases = ["label free", "label-free"];
+        for alias in aliases {
+            assert!(acquisition_label_supported(alias));
+        }
         assert!(!acquisition_label_supported("Control"));
         assert!(acquisition_label_supported("TMT126"));
     }
