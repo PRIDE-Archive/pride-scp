@@ -676,7 +676,7 @@ mod tests {
     #[test]
     fn cr_7IGpOU_publication_pool_conflict_abstains() {
         let path = std::env::temp_dir().join(format!("pool-conflict-{}", std::process::id()));
-        std::fs::write(&path, "Table 2\n1 A 126 POOL1 tissue\n2 B 127 POOL1 tissue\n3 C 128 POOL1 tissue\n4 D 129 POOL1 tissue\n5 E 130 POOL1 tissue\n6 F 131 POOL1 tissue\n").unwrap();
+        std::fs::write(&path, "Table 2\nSample table of two TMT-sixplex pools.\n1 A 126 POOL1 tissue\n2 B 127 POOL1 tissue\n3 C 128 POOL1 tissue\n4 D 129 POOL1 tissue\n5 E 130 POOL1 tissue\n6 F 131 POOL1 tissue\n").unwrap();
         let facts = ProjectFacts {
             sample_protocol: "TMT 6-plex, 126: X, 127: Y, 128: Z, 129: Q, 130: R, 131: S".into(),
             ..Default::default()
