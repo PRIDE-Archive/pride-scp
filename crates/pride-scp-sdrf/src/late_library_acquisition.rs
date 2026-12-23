@@ -380,18 +380,27 @@ mod tests {
             vec!["not available".into(), "000_Full_PRMT5_C18.raw".into()],
             vec!["not available".into(), "000_Full_PRMrr_C18.raw".into()],
         ];
-        let evidence = vec![EvidenceItem {
-            id: "P".into(),
-            source_kind: "pride_project".into(),
-            source_label: "sampleProcessingProtocol".into(),
-            text:
-                "Peptides were specifically monitored using LC-MS and parallel-reaction monitoring."
+        let evidence = vec![
+            EvidenceItem {
+                id: "PRM-EVIDENCE".into(),
+                source_kind: "pride_project".into(),
+                source_label: "sampleProcessingProtocol".into(),
+                text: "Peptides were specifically monitored using parallel-reaction monitoring."
                     .into(),
-        }];
+            },
+            EvidenceItem {
+                id: "PRMT5-EVIDENCE".into(),
+                source_kind: "pride_project".into(),
+                source_label: "dataProcessingProtocol".into(),
+                text: "PRMT5 kinase abundance was measured in the processed data.".into(),
+            },
+        ];
         let issues = apply_file_named_acquisition_rows(&headers, &mut rows, &evidence);
         assert_eq!(issues.len(), 1);
         assert!(rows[0][0].contains("Parallel reaction monitoring"));
         assert_eq!(rows[1][0], "not available");
         assert!(rows[2][0].contains("Parallel reaction monitoring"));
+        assert!(issues[0].message.contains("PRM-EVIDENCE"));
+        assert!(!issues[0].message.contains("PRMT5-EVIDENCE"));
     }
 }

@@ -506,7 +506,7 @@ mod tests {
         assert_eq!(detection_file_strings(&files), vec!["a.raw"]);
     }
     #[test]
-    fn cr_7GWkBn_detection_cleanup_keeps_single_cell() {
+    fn cr_7GWln_detection_cleanup_keeps_single_cell() {
         let project = json!({
             "organisms": [
                 {"name": "Homo sapiens (human)"},

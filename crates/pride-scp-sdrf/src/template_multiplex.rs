@@ -550,38 +550,67 @@ mod tests {
             "comment[data file]".into(),
             "comment[label]".into(),
         ];
-        let rows = vec![
+        let path = std::env::temp_dir().join(format!("pool-boundary-{}", std::process::id()));
+        let text = "Table 2\nSample table of two TMT-sixplex pools.\n1 A 126 POOL1 tissue\n2 B 127 POOL1 tissue\n3 C 128 POOL1 tissue\n4 D 129 POOL1 tissue\n5 E 130 POOL1 tissue\n6 F 131 POOL1 tissue\n";
+        std::fs::write(&path, text).unwrap();
+        let mapped_rows = vec![
             vec![
                 "old".into(),
                 "assay".into(),
-                "run_POOL1.raw".into(),
+                "run_POOL1_F1.raw".into(),
                 "na".into(),
             ],
             vec![
                 "old".into(),
                 "assay".into(),
-                "run-POOL1.raw".into(),
+                "run-POOL1-F1.raw".into(),
                 "na".into(),
             ],
             vec![
                 "old".into(),
                 "assay".into(),
-                "run.POOL1.raw".into(),
-                "na".into(),
-            ],
-            vec![
-                "old".into(),
-                "assay".into(),
-                "run_POOL1A.raw".into(),
+                "run.POOL1.F1.raw".into(),
                 "na".into(),
             ],
         ];
-        let (out, _) = expand_multiplex_rows(&headers, &rows, &facts, &[]).unwrap();
-        assert_eq!(out.len(), 24);
-        assert!(out.iter().all(|row| row[0].starts_with("old TMT")));
+        let (out, issues) = expand_multiplex_rows(
+            &headers,
+            &mapped_rows,
+            &facts,
+            &[path.display().to_string()],
+        )
+        .unwrap();
+        assert_eq!(out.len(), 18);
         assert!(out
             .iter()
-            .any(|row| row[2] == "run_POOL1A.raw" && row[0] == "old TMT126"));
+            .any(|row| row[0] == "A tissue" && row[3] == "TMT126"));
+        assert!(out
+            .iter()
+            .any(|row| row[0] == "F tissue" && row[3] == "TMT131"));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "template_multiplex_sample_map_applied"));
+        assert!(!issues
+            .iter()
+            .any(|issue| issue.code == "template_multiplex_sample_map_unresolved"));
+
+        let embedded = vec![vec![
+            "old".into(),
+            "assay".into(),
+            "run_POOL1A_F1.raw".into(),
+            "na".into(),
+        ]];
+        let (out, issues) =
+            expand_multiplex_rows(&headers, &embedded, &facts, &[path.display().to_string()])
+                .unwrap();
+        assert_eq!(out[0][0], "old TMT126");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "template_multiplex_rows_expanded"));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "template_multiplex_sample_map_unresolved"));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[allow(non_snake_case)]

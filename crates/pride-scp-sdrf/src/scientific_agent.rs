@@ -17112,6 +17112,7 @@ mod tests {
             .any(|issue| issue.code == "scientific_agent_branch_scope_masks_project_value"));
     }
 
+    #[allow(non_snake_case)]
     #[test]
     fn cr_7GWkBf_overlay_masks_mismatching_baseline_but_allows_agreement() {
         let evidence = evidence_with(
