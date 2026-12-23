@@ -7,8 +7,8 @@ acquisition method in UTF-16 text (for example ``LTQ Orbitrap MS`` or
 reads only the first ``--header-kb`` kilobytes of each RAW file in PRIDE
 (HTTP range read, no full download).
 
-It runs only for projects that declare two or more instruments in PRIDE: for
-a project with one instrument, the PRIDE value applies to all files. The
+It also runs for projects whose PRIDE record lists zero or one instrument, so
+a stale or missing model list can still be corroborated from the headers. The
 header lists the instruments of the method as entries such as
 ``Q Exactive HF - Orbitrap MS``. A file gets an instrument when exactly one
 entry names a model of the PSI-MS vocabulary (vendored in
@@ -136,8 +136,6 @@ def instruments_for(accession: str, snapshot: Path, root: Path, header_bytes: in
     project = json.loads((snapshot / "projects" / f"{accession}.json").read_text())
     instruments = sorted({str(i.get("name", "")).strip() for i in project.get("instruments") or []} - {""})
     out_path = root / accession / f"{accession}.raw_header.row_metadata.tsv"
-    if len(instruments) < 2:
-        return {"accession": accession, "instruments": len(instruments), "skipped": "one instrument"}
     files = raw_files(json.loads((snapshot / "files" / f"{accession}.json").read_text()))
 
     def one(item: tuple[str, str]) -> tuple[str, str | None, str]:
@@ -164,10 +162,21 @@ def instruments_for(accession: str, snapshot: Path, root: Path, header_bytes: in
     for i, (_, _, status) in enumerate(results):
         if status.startswith("error"):
             results[i] = one(files[i])
-    unlisted_files: dict[str, set[str]] = {}
+    # Corroboration counts distinct RAW files whose header names the model in
+    # either recognized format (`Q Exactive HF MS` is `ok`, a bare
+    # `Q Exactive HF` line is `unlisted`).
+    model_files: dict[str, set[str]] = {}
     for name, value, status in results:
-        if status == "unlisted" and value:
-            unlisted_files.setdefault(value, set()).add(name.casefold())
+        if value and status in ("ok", "unlisted"):
+            model_files.setdefault(value, set()).add(name.casefold())
+    declared_keys = {model_key(n) for n in instruments}
+
+    def declared_model(value: str) -> bool:
+        # Fast path: the header names the model PRIDE lists. When PRIDE lists
+        # fewer than two instruments, any other model needs two RAW headers.
+        name = re.match(r"NT=([^;]+);", value)
+        return bool(name) and model_key(name.group(1)) in declared_keys
+
     rows = [
         {
             "accession": accession, "data_file": name, "field": "instrument", "value": value,
@@ -175,7 +184,10 @@ def instruments_for(accession: str, snapshot: Path, root: Path, header_bytes: in
             "range_end": "", "archive_file": "",
         }
         for name, value, status in sorted(results)
-        if value and (status == "ok" or len(unlisted_files.get(value, set())) >= 2)
+        if value and (
+            (status == "ok" and (len(instruments) >= 2 or declared_model(value)))
+            or len(model_files.get(value, set())) >= 2
+        )
     ]
     if rows:
         out_path.parent.mkdir(parents=True, exist_ok=True)
