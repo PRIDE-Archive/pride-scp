@@ -108,6 +108,22 @@ class RawHeaderInstrumentTest(unittest.TestCase):
         )
         self.assertIsNone(RAW_HEADER.header_instrument(text, ["Q Exactive HF"], RAW_HEADER.MODEL_TERMS))
 
+    def test_instrument_serial_is_not_a_model(self):
+        # Waters MassLynx _HEADER.TXT (PXD001484) records the instrument
+        # serial, not the model. A serial must never select a model, even when
+        # the project lists one Waters model.
+        text = "$$ Acquired Date: 06-May-2012\n$$ Instrument: HAA114\n$$ MS Method: 60min_enhanced-20cps.EXP\n"
+        for project in (["Q-Tof Premier"], ["Q-Tof Ultima"], []):
+            self.assertIsNone(
+                RAW_HEADER.header_instrument(
+                    text, project, RAW_HEADER.MODEL_TERMS, allow_unlisted_exact_model=True
+                )
+            )
+        self.assertEqual(
+            RAW_HEADER.raw_files([{"fileName": "JowitaL__050412_49.raw.zip", "publicFileLocations": [{"value": "ftp://x/y.raw.zip"}]}]),
+            [],
+        )
+
     def test_exact_unlisted_model_can_be_read_as_consensus_candidate(self):
         text = RAW_HEADER.header_text(self.header("Thermo Orbitrap Fusion", "Orbitrap Fusion"))
         self.assertIsNone(
