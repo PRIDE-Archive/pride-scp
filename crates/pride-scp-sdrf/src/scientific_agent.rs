@@ -9388,6 +9388,12 @@ fn branch_claims_require_project_mask(
     })
 }
 
+fn organism_baseline_agrees(current: &str, values: &BTreeSet<String>) -> bool {
+    current.trim().is_empty()
+        || current.eq_ignore_ascii_case("not available")
+        || values.contains(&current.trim().to_ascii_lowercase())
+}
+
 fn uniform_organism_branches_can_support_project(
     evidence: &DatasetEvidence,
     state: &ScientificWorkspaceState,
@@ -9416,10 +9422,7 @@ fn uniform_organism_branches_can_support_project(
         };
         values.insert(value.trim().to_ascii_lowercase());
     }
-    values.len() == 1
-        && (current.trim().is_empty()
-            || current.eq_ignore_ascii_case("not available")
-            || values.contains(&current.trim().to_ascii_lowercase()))
+    values.len() == 1 && organism_baseline_agrees(current, &values)
 }
 
 fn branch_claims_are_heterogeneous(
@@ -21208,5 +21211,12 @@ mod tests {
             ),
             None
         );
+    }
+    #[test]
+    fn uniform_organism_mask_keeps_mismatching_baseline_and_allows_agreement() {
+        let mut values = BTreeSet::new();
+        values.insert("homo sapiens".into());
+        assert!(!organism_baseline_agrees("Mus musculus", &values));
+        assert!(organism_baseline_agrees("Homo sapiens", &values));
     }
 }
