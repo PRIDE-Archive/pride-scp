@@ -168,6 +168,7 @@ class PublicationEnzymes(unittest.TestCase):
         self.assertIn(TRYPSIN, values)
         self.assertNotIn(LYSC, values)
         self.assertEqual(SEARCH.publication_enzyme_values("Unlike samples digested with trypsin, these samples were not digested."), set())
+        self.assertEqual(SEARCH.publication_enzyme_values("The samples were digested with trypsin."), {TRYPSIN})
 
 
 class FastaReportOrganism(unittest.TestCase):
