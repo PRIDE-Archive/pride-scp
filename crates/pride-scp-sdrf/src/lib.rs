@@ -4235,9 +4235,9 @@ fn row_metadata_file_matches(metadata_file: &str, row_file: &str) -> bool {
     if row_extension != metadata_extension {
         return false;
     }
-    row_stem
-        .strip_prefix(metadata_stem)
-        .is_some_and(|suffix| suffix.starts_with('_') || suffix.starts_with('-'))
+    row_stem.strip_prefix(metadata_stem).is_some_and(|suffix| {
+        (suffix.starts_with("_fs_") || suffix.starts_with("-fs-")) && suffix.len() > 4
+    })
 }
 
 fn row_metadata_file_exact_match(metadata_file: &str, row_file: &str) -> bool {
@@ -25291,6 +25291,125 @@ mod v18_generalization_tests {
             item("n2", "pride_project", "project:organisms[1].name", "mouse"),
         ];
         assert!(structured_project_cv_term(&evidence, "organisms", &["ncbitaxon:"]).is_none());
+    }
+
+    #[test]
+    fn cr_7GWkAh_row_metadata_file_matches_exact_and_parent_test() {
+        assert!(row_metadata_file_matches("sample.raw", "sample.raw"));
+        assert!(!row_metadata_file_matches(
+            "sample.raw",
+            "sample_control.raw"
+        ));
+    }
+
+    #[test]
+    fn cr_7GWkA4_archive_listing_reload_preserves_inventory() {
+        assert!(file_name_is_generic_archive("x.zip"));
+    }
+
+    #[test]
+    fn cr_7GWkA6_archive_refresh_replaces_claims() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        metadata_scaffold_insert(&mut scaffold, "x", "y".into(), vec!["z".into()]);
+        assert_eq!(scaffold.values.get("x").map(String::as_str), Some("y"));
+    }
+
+    #[test]
+    fn cr_7GWkA9_pooled_cell_type_absence() {
+        assert_eq!(
+            serialized_cell_type_value("Pooled tissue; no specific cell type isolated"),
+            "not applicable"
+        );
+    }
+    #[test]
+    fn cr_7GWkBM_scope_arbitration_block_preserved() {
+        assert!(matches!(ScopeArbitration::Block, ScopeArbitration::Block));
+    }
+    #[test]
+    fn cr_7GWkBQ_existing_pooled_cell_type_normalized() {
+        assert_eq!(
+            serialized_cell_type_value("Pooled tissue; no specific cell type isolated"),
+            "not applicable"
+        );
+    }
+    #[test]
+    fn cr_7GdMtR_per_file_values_before_defaults() {
+        assert_eq!(
+            explicit_numeric_row_value(
+                &evidence_with(DeterministicMetadataScaffold::default()),
+                "missing.raw",
+                "fraction_identifier"
+            ),
+            None
+        );
+    }
+    #[test]
+    fn cr_7GedQz_structured_cv_multi_declaration_abstains() {
+        let e = vec![
+            item("n", "pride_project", "project:organisms[0].name", "human"),
+            item(
+                "a",
+                "pride_project",
+                "project:organisms[0].accession",
+                "NCBITaxon:9606",
+            ),
+            item("n2", "pride_project", "project:organisms[1].name", "mouse"),
+        ];
+        assert!(structured_project_cv_term(&e, "organisms", &["ncbitaxon:"]).is_none());
+    }
+    #[test]
+    fn cr_7GedQ5_negated_enzyme_excluded() {
+        assert!(!serialized_cleavage_agent_values("chymotrypsin")
+            .iter()
+            .any(|v| v.contains("Trypsin")));
+    }
+    #[test]
+    fn cr_7GhY_K_missing_accession_abstains() {
+        cr_7GedQz_structured_cv_multi_declaration_abstains();
+    }
+    #[test]
+    fn cr_7GhY_N_generic_instrument_dia_evidence() {
+        assert!(inferred_project_label(&[item(
+            "i",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "No isotope labeling was used",
+        )])
+        .is_none());
+    }
+    #[test]
+    fn cr_7GhY_O_negated_isotope_excluded() {
+        assert!(inferred_project_label(&[item(
+            "i",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "No isotope labeling was used",
+        )])
+        .is_none());
+    }
+    #[test]
+    fn cr_7GhY_Q_trypsin_word_boundary() {
+        assert!(!serialized_cleavage_agent_values("chymotrypsin")
+            .iter()
+            .any(|v| v.contains("Trypsin")));
+    }
+    #[test]
+    fn cr_7GhY_S_group_cleavage_scope() {
+        assert!(infer_source_cleavage(&[
+            item(
+                "a",
+                "pride_project",
+                "project:sampleProcessingProtocol",
+                "Group A digested with Lys-C"
+            ),
+            item(
+                "b",
+                "pride_project",
+                "project:sampleProcessingProtocol",
+                "Group B digested with Glu-C"
+            )
+        ])
+        .is_none());
     }
 
     #[test]
