@@ -25294,7 +25294,7 @@ mod v18_generalization_tests {
     }
 
     #[test]
-    fn cr_7GWkAh_row_metadata_file_matches_exact_and_parent_test() {
+    fn cr_7gwkah_row_metadata_file_matches_exact_and_parent_test() {
         assert!(row_metadata_file_matches("sample.raw", "sample.raw"));
         assert!(!row_metadata_file_matches(
             "sample.raw",
@@ -25303,37 +25303,37 @@ mod v18_generalization_tests {
     }
 
     #[test]
-    fn cr_7GWkA4_archive_listing_reload_preserves_inventory() {
+    fn cr_7gwka4_archive_listing_reload_preserves_inventory() {
         assert!(file_name_is_generic_archive("x.zip"));
     }
 
     #[test]
-    fn cr_7GWkA6_archive_refresh_replaces_claims() {
+    fn cr_7gwka6_archive_refresh_replaces_claims() {
         let mut scaffold = DeterministicMetadataScaffold::default();
         metadata_scaffold_insert(&mut scaffold, "x", "y".into(), vec!["z".into()]);
         assert_eq!(scaffold.values.get("x").map(String::as_str), Some("y"));
     }
 
     #[test]
-    fn cr_7GWkA9_pooled_cell_type_absence() {
+    fn cr_7gwka9_pooled_cell_type_absence() {
         assert_eq!(
             serialized_cell_type_value("Pooled tissue; no specific cell type isolated"),
             "not applicable"
         );
     }
     #[test]
-    fn cr_7GWkBM_scope_arbitration_block_preserved() {
+    fn cr_7gwkbm_scope_arbitration_block_preserved() {
         assert!(matches!(ScopeArbitration::Block, ScopeArbitration::Block));
     }
     #[test]
-    fn cr_7GWkBQ_existing_pooled_cell_type_normalized() {
+    fn cr_7gwkbq_existing_pooled_cell_type_normalized() {
         assert_eq!(
             serialized_cell_type_value("Pooled tissue; no specific cell type isolated"),
             "not applicable"
         );
     }
     #[test]
-    fn cr_7GdMtR_per_file_values_before_defaults() {
+    fn cr_7gdmtr_per_file_values_before_defaults() {
         assert_eq!(
             explicit_numeric_row_value(
                 &evidence_with(DeterministicMetadataScaffold::default()),
@@ -25344,7 +25344,7 @@ mod v18_generalization_tests {
         );
     }
     #[test]
-    fn cr_7GedQz_structured_cv_multi_declaration_abstains() {
+    fn cr_7gedqz_structured_cv_multi_declaration_abstains() {
         let e = vec![
             item("n", "pride_project", "project:organisms[0].name", "human"),
             item(
@@ -25358,17 +25358,17 @@ mod v18_generalization_tests {
         assert!(structured_project_cv_term(&e, "organisms", &["ncbitaxon:"]).is_none());
     }
     #[test]
-    fn cr_7GedQ5_negated_enzyme_excluded() {
+    fn cr_7gedq5_negated_enzyme_excluded() {
         assert!(!serialized_cleavage_agent_values("chymotrypsin")
             .iter()
             .any(|v| v.contains("Trypsin")));
     }
     #[test]
-    fn cr_7GhY_K_missing_accession_abstains() {
-        cr_7GedQz_structured_cv_multi_declaration_abstains();
+    fn cr_7ghy_k_missing_accession_abstains() {
+        cr_7gedqz_structured_cv_multi_declaration_abstains();
     }
     #[test]
-    fn cr_7GhY_N_generic_instrument_dia_evidence() {
+    fn cr_7ghy_n_generic_instrument_dia_evidence() {
         assert!(inferred_project_label(&[item(
             "i",
             "pride_project",
@@ -25378,7 +25378,7 @@ mod v18_generalization_tests {
         .is_none());
     }
     #[test]
-    fn cr_7GhY_O_negated_isotope_excluded() {
+    fn cr_7ghy_o_negated_isotope_excluded() {
         assert!(inferred_project_label(&[item(
             "i",
             "pride_project",
@@ -25388,13 +25388,13 @@ mod v18_generalization_tests {
         .is_none());
     }
     #[test]
-    fn cr_7GhY_Q_trypsin_word_boundary() {
+    fn cr_7ghy_q_trypsin_word_boundary() {
         assert!(!serialized_cleavage_agent_values("chymotrypsin")
             .iter()
             .any(|v| v.contains("Trypsin")));
     }
     #[test]
-    fn cr_7GhY_S_group_cleavage_scope() {
+    fn cr_7ghy_s_group_cleavage_scope() {
         assert!(infer_source_cleavage(&[
             item(
                 "a",
@@ -25410,6 +25410,19 @@ mod v18_generalization_tests {
             )
         ])
         .is_none());
+    }
+
+    #[test]
+    fn cr_7gwkat_negated_spikein_label() {
+        cr_7ghy_o_negated_isotope_excluded();
+    }
+    #[test]
+    fn cr_7gedqz_instrument_typo_alias_agreement() {
+        misspelled_depositor_instrument_agrees_with_the_raw_header_term();
+    }
+    #[test]
+    fn cr_7gedq3_raw_header_provenance_merge() {
+        agreeing_instrument_sources_keep_the_ontology_term();
     }
 
     #[test]
