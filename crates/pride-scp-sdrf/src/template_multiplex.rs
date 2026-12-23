@@ -431,7 +431,19 @@ pub(crate) fn expand_multiplex_rows(
         });
         pool_row_assignments.push(pool_assignments.cloned());
     }
+    let protocol_agrees = mapped.as_ref().map_or(true, |map| {
+        let mut expected = map.clone();
+        expected.sort();
+        pool_row_assignments.iter().all(|assignments| {
+            assignments.as_ref().is_some_and(|pool| {
+                let mut actual = pool.clone();
+                actual.sort();
+                actual == expected
+            })
+        })
+    });
     let pool_mapped = pool_maps.is_some()
+        && protocol_agrees
         && source.starts_with("TMT")
         && labels.len() == 6
         && labels
@@ -487,7 +499,7 @@ pub(crate) fn expand_multiplex_rows(
             out.push(expanded);
         }
     }
-    let issues = if pool_mapped || mapped.is_some() {
+    let issues = if pool_mapped || (mapped.is_some() && (pool_maps.is_none() || protocol_agrees)) {
         vec![ValidationIssue {
             level: "warning".into(),
             code: "template_multiplex_sample_map_applied".into(),
@@ -833,6 +845,37 @@ mod tests {
                 .len(),
             6
         );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn cr_7IGpOU_publication_pool_conflict_abstains() {
+        let path = std::env::temp_dir().join(format!("pool-conflict-{}", std::process::id()));
+        std::fs::write(&path, "Table 2\nSample table of two TMT-sixplex pools.\n1 A 126 POOL1 tissue\n2 B 127 POOL1 tissue\n3 C 128 POOL1 tissue\n4 D 129 POOL1 tissue\n5 E 130 POOL1 tissue\n6 F 131 POOL1 tissue\n").unwrap();
+        let facts = ProjectFacts {
+            sample_protocol: "TMT 6-plex, 126: X, 127: Y, 128: Z, 129: Q, 130: R, 131: S".into(),
+            ..Default::default()
+        };
+        let headers = [
+            "source name",
+            "assay name",
+            "comment[data file]",
+            "comment[label]",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+        let rows = vec![vec![
+            "pool".into(),
+            "assay".into(),
+            "POOL1.raw".into(),
+            "".into(),
+        ]];
+        let (_, issues) =
+            expand_multiplex_rows(&headers, &rows, &facts, &[path.display().to_string()]).unwrap();
+        assert!(issues
+            .iter()
+            .any(|i| i.code == "template_multiplex_sample_map_unresolved"));
         std::fs::remove_file(path).unwrap();
     }
 }

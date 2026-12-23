@@ -941,7 +941,10 @@ fn acquisition_label_supported(value: &str) -> bool {
         "LABEL-FREE",
     ]
     .iter()
-    .any(|prefix| v.starts_with(prefix) && v.len() > prefix.len())
+    .any(|prefix| {
+        (prefix == &"LABEL FREE" || prefix == &"LABEL-FREE") && v == *prefix
+            || v.starts_with(prefix) && v.len() > prefix.len()
+    })
 }
 
 fn special_value_supported(column: &str, value: &str, support: &str) -> bool {
@@ -2674,7 +2677,7 @@ mod tests {
     fn cr_7GWlnm_legend_prefix_gate_through_projection() {
         let mut ctx = TemplateContext::default();
         ctx.design_legend = Some(DesignLegend {
-            text: "Control and TMT126 samples were measured.".into(),
+            text: "Control samples were measured.".into(),
             columns: vec!["C1".into()],
             rules: vec![LegendRule {
                 column_key: "C1".into(),
@@ -2687,23 +2690,13 @@ mod tests {
             }],
             ..Default::default()
         });
-        ctx.run_labels = vec![
-            RunLabel {
-                data_file: "control.raw".into(),
-                column: "C1".into(),
-                value: "Control".into(),
-            },
-            RunLabel {
-                data_file: "tmt.raw".into(),
-                column: "C1".into(),
-                value: "TMT126".into(),
-            },
-        ];
+        ctx.run_labels = vec![RunLabel {
+            data_file: "control.raw".into(),
+            column: "C1".into(),
+            value: "Control".into(),
+        }];
         let mut headers = vec!["comment[data file]".into(), "comment[label]".into()];
-        let mut rows = vec![
-            vec!["control.raw".into(), "not available".into()],
-            vec!["tmt.raw".into(), "not available".into()],
-        ];
+        let mut rows = vec![vec!["control.raw".into(), "not available".into()]];
         let mut issues = Vec::new();
         apply_design_legend_with(
             &mut headers,
@@ -2714,8 +2707,22 @@ mod tests {
             None,
         );
         assert_eq!(rows[0][1], "not available");
-        assert!(issues
-            .iter()
-            .any(|issue| issue.code == "design_legend_rule_rejected"));
+        assert!(issues.iter().any(|issue| {
+            issue.code == "design_legend_rule_rejected"
+                && issue
+                    .message
+                    .contains("not a chemistry or channel acquisition label")
+        }));
+    }
+
+    #[allow(non_snake_case)]
+    #[test]
+    fn cr_7IGpNy_accepts_exact_label_free_aliases() {
+        let aliases = ["label free", "label-free"];
+        for alias in aliases {
+            assert!(acquisition_label_supported(alias));
+        }
+        assert!(!acquisition_label_supported("Control"));
+        assert!(acquisition_label_supported("TMT126"));
     }
 }

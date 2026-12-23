@@ -709,6 +709,10 @@ fn explicit_run_label_values(
             .map(|(_, header)| header)
             .unwrap_or(label.column.as_str())
             .to_ascii_lowercase();
+        let value = label.value.trim();
+        if value.is_empty() || is_missing(value) {
+            continue;
+        }
         let field = if column == "replicate"
             || column.contains("biological replicate")
             || column.contains("biological_replicate")
@@ -719,16 +723,12 @@ fn explicit_run_label_values(
         } else if column == "label"
             || column.contains("sample label")
             || column.contains("sample_label")
-            || column == "condition"
+            || (column == "condition" && is_acquisition_label_value(value))
         {
             "comment[label]"
         } else {
             continue;
         };
-        let value = label.value.trim();
-        if value.is_empty() || is_missing(value) {
-            continue;
-        }
         if matches!(
             field,
             "characteristics[biological replicate]" | "comment[technical replicate]"
@@ -1752,7 +1752,12 @@ fn normalized_label(value: &str) -> Option<&'static str> {
     .then_some("NT=label free sample;AC=MS:1002038")
 }
 
-/// Acquisition method named in the protocol text: data-dependent or
+fn is_acquisition_label_value(value: &str) -> bool {
+    Regex::new(r"(?i)^(?:tmt(?:pro)?\d+|itraq\d+|label[- ]free(?: sample| quantification)?|lfq)$")
+        .unwrap()
+        .is_match(value.trim())
+}
+
 /// data-independent, only when the text names one and not the other.
 fn acquisition_from_text(facts: &ProjectFacts) -> Option<(&'static str, String)> {
     let t = format!("{} {}", facts.sample_protocol, facts.data_protocol).to_ascii_lowercase();
@@ -1937,11 +1942,17 @@ pub(crate) fn branch_instrument_from_protocol(
         .split(['.', ';', '!'])
         .filter(|clause| clause.contains("tandem-mass-tag") || clause.contains("tmt"))
         .flat_map(|clause| {
-            facts
+            let candidates = facts
                 .instruments
                 .iter()
                 .filter(|fact| clause.contains(&name_of(fact).to_ascii_lowercase()))
-                .filter_map(|fact| instrument_term(fact))
+                .filter(|fact| {
+                    !facts.instruments.iter().any(|longer| {
+                        name_of(longer).len() > name_of(fact).len()
+                            && clause.contains(&name_of(longer).to_ascii_lowercase())
+                    })
+                });
+            candidates.filter_map(|fact| instrument_term(fact))
         })
         .collect::<BTreeSet<_>>();
     if tmt_instruments.len() > 1 {
@@ -3250,6 +3261,7 @@ fn generic_run_label(facts: &ProjectFacts, files: &[String]) -> Option<(&'static
         files.join(" ").replace('_', " "),
     )
     .to_ascii_lowercase();
+    let text = apply_non_ms_label_exclusions(&text);
     let turbo_tmt = Regex::new(r"\bturbo\s*-?\s*tmt\b").unwrap();
     let text = turbo_tmt.replace_all(&text, " ");
     if explicit_isotope_label(&text)
@@ -3349,7 +3361,27 @@ fn explicit_isotope_label(text: &str) -> bool {
     fifteen_n || heavy_lysine || heavy_reference_peptides
 }
 
-/// True when no labeling reagent word occurs in the project record or the
+fn apply_non_ms_label_exclusions(text: &str) -> String {
+    let crosslinker = Regex::new(r"(?i)(?:isotop\w*[\s-]+(?:label\w*|coded|tag\w*)|deuterat\w*|heavy[\s-]+isotope\w*)[\s-]+\(?[\w-]*(?:suberate|succ\w*imid\w*|cross-?link\w*|dss|bs3|bs\(3\)|dsso|dsbu|dsg|bs2g)|\b(?:dss|bs3|bs2g|dsg)[\s-]*d\d+\b").unwrap();
+    let nmr_sentence = Regex::new(r"(?i)[^.;]*\bnmr\b[^.;]*").unwrap();
+    let label_reagent = Regex::new(
+        r"(?i)\btmt\b|itraq|silac|dimethyl|icat|icpl|neucode|isobaric|reporter ion|tandem mass tag",
+    )
+    .unwrap();
+    let labeled_standard = Regex::new(r"(?i)[^.;!?]*(?:synthetic peptide|internal(?:\s+\w+){0,2}\s+standard|spiked|spike[d]?|heavy synthetic)[^.;!?]*[.;!?]?").unwrap();
+    let cleaned = crosslinker.replace_all(text, " ");
+    let cleaned = labeled_standard.replace_all(&cleaned, " ");
+    nmr_sentence
+        .replace_all(&cleaned, |caps: &regex::Captures| {
+            if label_reagent.is_match(&caps[0]) {
+                caps[0].to_string()
+            } else {
+                " ".to_string()
+            }
+        })
+        .into_owned()
+}
+
 /// data file names. On the manually curated SDRFs of sdrf-annotated-datasets,
 /// the curated label is then label free in 0.994 of the projects (4576/4602,
 /// even accessions) and 0.996 (4656/4676, odd). Most other projects have
@@ -3367,28 +3399,7 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     const REAGENTS: &str = r"tmt|itraq|silac|\bdimethyl|\bh2\s*18o|\bicat\b|\bicpl\b|neucode|\blys-?[468]\b|\barg-?(?:6|10)\b|heavy[\s-]+(?:lysine|arginine|amino|isotope|label)|\blabel(?:l)?ed with|isobaric|reporter ion|tandem mass tag|isotop\w*[\s-]+(?:label|coded|tag)|metabolic(?:ally)? label|\bdeuterat";
     let re = Regex::new(&format!("(?i){ISOTOPES}|{REAGENTS}")).unwrap();
     let file_re = Regex::new(&format!("(?i){REAGENTS}")).unwrap();
-    // Isotope words attached to a crosslinker name ("isotope labelled
-    // di-succinimidyl suberate", "deuterated crosslinker", "DSS-d12") do
-    // not label the samples. Other words between them ("isotope labeled
-    // lysine and crosslinked") keep the label evidence.
-    let crosslinker = Regex::new(
-        r"(?i)(?:isotop\w*[\s-]+(?:label\w*|coded|tag\w*)|deuterat\w*|heavy[\s-]+isotope\w*)[\s-]+\(?[\w-]*(?:suberate|succ\w*imid\w*|cross-?link\w*|dss|bs3|bs\(3\)|dsso|dsbu|dsg|bs2g)|\b(?:dss|bs3|bs2g|dsg)[\s-]*d\d+\b",
-    )
-    .unwrap();
-    // Isotope labels of NMR experiments ("NMR spectroscopy of isotopically
-    // labeled Pγ") label a protein for NMR, not the MS samples. The
-    // Orbitrap TurboTMT option names an instrument setting ("TurboTMT was
-    // set as off"), not a reagent.
-    let nmr_sentence = Regex::new(r"(?i)[^.;]*\bnmr\b[^.;]*").unwrap();
     let dimethyl_solvent = Regex::new(r"(?i)\bdimethyl\s*(?:sulfoxide|formamide)\b").unwrap();
-    let labeled_standard = Regex::new(
-        r"(?i)[^.;!?]*(?:synthetic peptide|internal(?:\s+\w+){0,2}\s+standard|spiked|spike[d]?|heavy synthetic)[^.;!?]*[.;!?]?",
-    )
-    .unwrap();
-    let label_reagent = Regex::new(
-        r"(?i)\btmt\b|itraq|silac|dimethyl|icat|icpl|neucode|isobaric|reporter ion|tandem mass tag",
-    )
-    .unwrap();
     let mask_non_proteomic_biotin = |text: &str| {
         text.split_inclusive(|c: char| matches!(c, '.' | ';' | '!' | '?'))
             .map(|segment| {
@@ -3415,18 +3426,8 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     .into_iter()
     .map(|field| {
         let field = mask_non_proteomic_biotin(field);
-        let field = crosslinker.replace_all(&field, " ");
         let field = dimethyl_solvent.replace_all(&field, " ");
-        let field = labeled_standard.replace_all(&field, " ");
-        nmr_sentence
-            .replace_all(&field, |caps: &regex::Captures| {
-                if label_reagent.is_match(&caps[0]) {
-                    caps[0].to_string()
-                } else {
-                    " ".to_string()
-                }
-            })
-            .into_owned()
+        apply_non_ms_label_exclusions(&field)
     })
     .collect::<Vec<_>>()
     .join(" ");
@@ -8557,5 +8558,92 @@ mod tests {
             .position(|h| h == "comment[label]")
             .expect("label column");
         out_rows.iter().map(|r| r[col].clone()).collect()
+    }
+
+    #[test]
+    fn cr_7IGpOb_condition_column_does_not_become_acquisition_label() {
+        let labels = [
+            crate::design_legend::RunLabel {
+                data_file: "a.raw".into(),
+                column: "design.tsv||Condition".into(),
+                value: "control".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "b.raw".into(),
+                column: "design.tsv||Condition".into(),
+                value: "drug".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "c.raw".into(),
+                column: "design.tsv||Condition".into(),
+                value: "control".into(),
+            },
+        ];
+        let files = ["a.raw".into(), "b.raw".into(), "c.raw".into()];
+        assert!(explicit_run_label_values(&labels, &files).is_empty());
+        let facts = ProjectFacts {
+            quantification_methods: vec!["TMT".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            generic_run_label(&facts, &files).map(|v| v.0),
+            Some("NT=TMT;AC=PRIDE:0000314")
+        );
+        let valid = vec![crate::design_legend::RunLabel {
+            data_file: "run.raw".into(),
+            column: "design.tsv||Label".into(),
+            value: "TMT126".into(),
+        }];
+        assert_eq!(
+            explicit_run_label_values(&valid, &["run.raw".into()]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn cr_7IGpOg_longest_instrument_model_wins() {
+        let facts = ProjectFacts {
+            sample_protocol: "Tandem-mass-tag acquisitions used Orbitrap Fusion Lumos".into(),
+            instruments: vec![
+                "Orbitrap Fusion|MS:1002416".into(),
+                "Orbitrap Fusion Lumos|MS:1002732".into(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            branch_instrument_from_protocol(&facts, "sample_TMT.raw").map(|v| v.0),
+            Some("NT=Orbitrap Fusion Lumos;AC=MS:1002732".into())
+        );
+        let fusion = ProjectFacts {
+            sample_protocol: "Tandem-mass-tag acquisitions used Orbitrap Fusion".into(),
+            instruments: vec!["Orbitrap Fusion|MS:1002416".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            branch_instrument_from_protocol(&fusion, "sample_TMT.raw").map(|v| v.0),
+            Some("NT=Orbitrap Fusion;AC=MS:1002416".into())
+        );
+    }
+
+    #[test]
+    fn cr_7IGpOk_nmr_exclusion_precedes_generic_label() {
+        let nmr = ProjectFacts {
+            description: "NMR spectroscopy of 15N labeled protein preceded LC-MS".into(),
+            ..Default::default()
+        };
+        assert_eq!(generic_run_label(&nmr, &[]), None);
+        let crosslinker = ProjectFacts {
+            description: "Isotope labelled DSS crosslinker was used before LC-MS".into(),
+            ..Default::default()
+        };
+        assert_eq!(generic_run_label(&crosslinker, &[]), None);
+        let genuine = ProjectFacts {
+            description: "The analyzed protein was labeled with 15N".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            generic_run_label(&genuine, &[]).map(|v| v.0),
+            Some("NT=isotope labeling;AC=PRIDE:0000310")
+        );
     }
 }
