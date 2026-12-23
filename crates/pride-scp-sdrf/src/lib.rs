@@ -2968,31 +2968,40 @@ fn load_depositor_row_values(
     // Two sources that name one instrument (a depositor table's `LTQ Orbitrap
     // Elite` and the RAW header's `NT=Orbitrap Elite;AC=MS:1001910`) agree;
     // the PSI-MS term is kept. Different instruments still conflict.
-    let instrument_key = |value: &str| {
+    let raw_instrument_key = |value: &str| {
         let name = value
             .strip_prefix("NT=")
             .and_then(|v| v.split(';').next())
             .unwrap_or(value);
-        let key = Regex::new(r"(?i)\b(?:ltq|thermo(?: scientific)?)\b|[^a-z0-9]")
+        Regex::new(r"(?i)\b(?:ltq|thermo(?: scientific)?)\b|[^a-z0-9]")
             .expect("static instrument key regex")
             .replace_all(&name.to_ascii_lowercase(), "")
-            .to_string();
-        match key.as_str() {
-            "eclipse" | "orbitrapeclipse" => "eclipse".into(),
-            "lumos" | "fusionlumos" | "orbitrapfusionlumos" => "lumos".into(),
-            "exploris" | "orbitrapexploris" | "orbitrapexploris480" => "exploris".into(),
-            _ => key,
+            .to_string()
+    };
+    let alias_instrument_key = |key: &str| match key {
+        "eclipse" | "orbitrapeclipse" => "eclipse".to_string(),
+        "lumos" | "fusionlumos" | "orbitrapfusionlumos" | "orbitrapfusionlumo" => {
+            "lumos".to_string()
         }
+        "exploris" | "orbitrapexploris" | "orbitrapexploris480" | "orbitrapexploris48" => {
+            "exploris".to_string()
+        }
+        other => other.to_string(),
     };
     Ok(by_key
         .into_iter()
         .filter_map(|((data_file, field), values)| {
-            let keys = values
+            let alias_keys = values
                 .keys()
-                .map(|v| (instrument_key(v), v.contains(";AC=MS:")))
+                .map(|value| alias_instrument_key(&raw_instrument_key(value)))
+                .collect::<BTreeSet<_>>();
+            let raw_keys = values
+                .keys()
+                .map(|value| (raw_instrument_key(value), value.contains(";AC=MS:")))
                 .collect::<BTreeMap<_, _>>();
             let agree = values.len() == 1
-                || (field == "instrument" && (keys.len() == 1 || instrument_typo_pair(&keys)));
+                || (field == "instrument"
+                    && (alias_keys.len() == 1 || instrument_typo_pair(&raw_keys)));
             if !agree {
                 return None;
             }
