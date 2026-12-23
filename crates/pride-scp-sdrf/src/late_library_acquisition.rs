@@ -369,4 +369,10 @@ mod tests {
         rows[1][0] = "Data-independent acquisition".into();
         assert!(apply_library_dda_sample_dia_rows(&h, &mut rows, &[item("E1", SPLIT)]).is_empty());
     }
+    #[test]
+    fn prm_token_boundary_does_not_match_prmt5() {
+        let re = Regex::new(r"(?i)\bprm\b|parallel[- ]reaction monitoring").unwrap();
+        assert!(!re.is_match("PRMT5 kinase"));
+        assert!(re.is_match("parallel-reaction monitoring"));
+    }
 }

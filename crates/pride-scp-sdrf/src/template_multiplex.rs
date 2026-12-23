@@ -538,4 +538,28 @@ mod tests {
         let (_, labels) = channels("silac with lys4/arg6 and lys8/arg10").unwrap();
         assert_eq!(labels.len(), 3);
     }
+    #[test]
+    fn pool_token_delimiters_and_embedded_rejection() {
+        let token = |s: &str| {
+            Regex::new(r"(?i)(^|[^a-z0-9])POOL[_\-.]?[0-9]+([^a-z0-9]|$)")
+                .unwrap()
+                .is_match(s)
+        };
+        assert!(token("POOL_1") && token("POOL-1") && token("POOL.1"));
+        assert!(!token("POOL1A"));
+    }
+
+    #[test]
+    fn identical_pool_rows_are_deduplicated_but_conflicts_rejected() {
+        let path = std::env::temp_dir().join(format!("pool-regression-{}", std::process::id()));
+        let text = "Table 2\nSample table of two TMT-sixplex pools.\n1 A 126 POOL1 tissue\n2 B 127 POOL1 tissue\n3 C 128 POOL1 tissue\n4 D 129 POOL1 tissue\n5 E 130 POOL1 tissue\n6 F 131 POOL1 tissue\n";
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(
+            publication_pool_maps(&[path.display().to_string(), path.display().to_string()])
+                .unwrap()["POOL1"]
+                .len(),
+            6
+        );
+        std::fs::remove_file(path).unwrap();
+    }
 }

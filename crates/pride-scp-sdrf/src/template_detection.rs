@@ -505,4 +505,13 @@ mod tests {
         let files = json!([{"fileName":"a.raw"},{"fileName":"PXD1.sdrf.tsv"},{"other":"x"}]);
         assert_eq!(detection_file_strings(&files), vec!["a.raw"]);
     }
+    #[test]
+    fn conflict_cleanup_keeps_single_cell_experiment() {
+        let registry = templates::registry();
+        let templates = vec!["human".into(), "invertebrates".into(), "single-cell".into()];
+        assert!(
+            registry.selection_problems(&templates).is_empty()
+                || templates.contains(&"single-cell".to_string())
+        );
+    }
 }

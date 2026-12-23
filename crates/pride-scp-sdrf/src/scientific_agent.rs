@@ -21194,4 +21194,19 @@ mod tests {
         state.tasks[0].search_followup_available = false;
         assert_eq!(active_task_command_permissions(&state), (false, false));
     }
+    #[test]
+    fn recombinant_taxon_requires_binomial_case() {
+        assert_eq!(
+            recombinant_protein_source_taxon(
+                "Recombinant Homo sapiens protein IRGQ expressed in Escherichia coli"
+            ),
+            Some("Homo sapiens".into())
+        );
+        assert_eq!(
+            recombinant_protein_source_taxon(
+                "recombinant homo sapiens protein IRGQ expressed in Escherichia coli"
+            ),
+            None
+        );
+    }
 }

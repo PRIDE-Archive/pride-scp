@@ -2669,4 +2669,9 @@ mod tests {
         assert!(numbers_supported("12 hours", "IFN_12hr_1", "a few hours"));
         assert!(!numbers_supported("24 hours", "IFN_12hr_1", "a few hours"));
     }
+    #[test]
+    fn acquisition_label_prefix_gate_rejects_cohorts() {
+        assert!(!acquisition_label_supported("Control"));
+        assert!(acquisition_label_supported("TMT126"));
+    }
 }
