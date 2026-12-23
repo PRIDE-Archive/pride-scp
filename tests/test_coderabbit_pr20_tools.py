@@ -168,6 +168,7 @@ class PublicationEnzymes(unittest.TestCase):
         self.assertEqual(SEARCH.publication_enzyme_values("Samples were digested with trypsin compared with Lys-C."), {TRYPSIN})
         self.assertEqual(SEARCH.publication_enzyme_values("Unlike samples digested with trypsin, these samples were not digested."), set())
         self.assertEqual(SEARCH.publication_enzyme_values("The samples were digested with trypsin."), {TRYPSIN})
+        self.assertEqual(SEARCH.publication_enzyme_values("Compared with samples digested with trypsin, these samples were not digested."), set())
 
 
 class FastaReportOrganism(unittest.TestCase):
