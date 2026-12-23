@@ -506,12 +506,19 @@ mod tests {
         assert_eq!(detection_file_strings(&files), vec!["a.raw"]);
     }
     #[test]
-    fn conflict_cleanup_keeps_single_cell_experiment() {
-        let registry = templates::registry();
-        let templates = vec!["human".into(), "invertebrates".into(), "single-cell".into()];
-        assert!(
-            registry.selection_problems(&templates).is_empty()
-                || templates.contains(&"single-cell".to_string())
-        );
+    fn cr_7GWkBn_detection_cleanup_keeps_single_cell() {
+        let project = json!({
+            "organisms": [
+                {"name": "Homo sapiens (human)"},
+                {"name": "Caenorhabditis elegans"}
+            ],
+            "sampleProcessingProtocol": "Single cells were sorted into wells."
+        });
+        let detection = detect_templates(&TemplateDetectionInput {
+            project: &project,
+            file_names: &[],
+        });
+        assert!(detection.templates.contains(&"single-cell".to_string()));
+        assert!(detection.uncertain.contains(&"experiment".to_string()));
     }
 }

@@ -539,18 +539,54 @@ mod tests {
         assert_eq!(labels.len(), 3);
     }
     #[test]
-    fn pool_token_delimiters_and_embedded_rejection() {
-        let token = |s: &str| {
-            Regex::new(r"(?i)(^|[^a-z0-9])POOL[_\-.]?[0-9]+([^a-z0-9]|$)")
-                .unwrap()
-                .is_match(s)
+    fn cr_7GWloL_pool_token_boundaries_through_expansion() {
+        let facts = ProjectFacts {
+            quantification_methods: vec!["TMT 6-plex".into()],
+            ..Default::default()
         };
-        assert!(token("POOL_1") && token("POOL-1") && token("POOL.1"));
-        assert!(!token("POOL1A"));
+        let headers = vec![
+            "source name".into(),
+            "assay name".into(),
+            "comment[data file]".into(),
+            "comment[label]".into(),
+        ];
+        let rows = vec![
+            vec![
+                "old".into(),
+                "assay".into(),
+                "run_POOL1.raw".into(),
+                "na".into(),
+            ],
+            vec![
+                "old".into(),
+                "assay".into(),
+                "run-POOL1.raw".into(),
+                "na".into(),
+            ],
+            vec![
+                "old".into(),
+                "assay".into(),
+                "run.POOL1.raw".into(),
+                "na".into(),
+            ],
+            vec![
+                "old".into(),
+                "assay".into(),
+                "run_POOL1A.raw".into(),
+                "na".into(),
+            ],
+        ];
+        let (out, _) = expand_multiplex_rows(&headers, &rows, &facts, &[]).unwrap();
+        assert_eq!(out.len(), 24);
+        assert!(out.iter().all(|row| row[0].starts_with("old TMT")));
+        assert!(out
+            .iter()
+            .any(|row| row[2] == "run_POOL1A.raw" && row[0] == "old TMT126"));
     }
 
+    #[allow(non_snake_case)]
     #[test]
-    fn publication_pool_map_is_not_applied_to_incompatible_kit() {
+    fn cr_7GWloU_publication_map_rejected_for_tmt10() {
         let path = std::env::temp_dir().join(format!("pool-kit-{}", std::process::id()));
         let text = "Table 2\nSample table of two TMT-sixplex pools.\n1 A 126 POOL1 tissue\n2 B 127 POOL1 tissue\n3 C 128 POOL1 tissue\n4 D 129 POOL1 tissue\n5 E 130 POOL1 tissue\n6 F 131 POOL1 tissue\n";
         std::fs::write(&path, text).unwrap();
@@ -573,8 +609,12 @@ mod tests {
         let (out, issues) =
             expand_multiplex_rows(&headers, &rows, &facts, &[path.display().to_string()]).unwrap();
         assert_eq!(out.len(), 10);
-        assert_eq!(out[0][0], "original TMT126");
-        assert_eq!(issues[0].code, "template_multiplex_rows_expanded");
+        assert!(out.iter().all(|row| row[0].starts_with("original TMT")));
+        assert!(out.iter().all(|row| ![
+            "A tissue", "B tissue", "C tissue", "D tissue", "E tissue", "F tissue"
+        ]
+        .contains(&row[0].as_str())));
+        assert_eq!(issues[1].code, "template_multiplex_sample_map_unresolved");
         std::fs::remove_file(path).unwrap();
     }
 

@@ -2669,9 +2669,53 @@ mod tests {
         assert!(numbers_supported("12 hours", "IFN_12hr_1", "a few hours"));
         assert!(!numbers_supported("24 hours", "IFN_12hr_1", "a few hours"));
     }
+    #[allow(non_snake_case)]
     #[test]
-    fn acquisition_label_prefix_gate_rejects_cohorts() {
-        assert!(!acquisition_label_supported("Control"));
-        assert!(acquisition_label_supported("TMT126"));
+    fn cr_7GWlnm_legend_prefix_gate_through_projection() {
+        let mut ctx = TemplateContext::default();
+        ctx.design_legend = Some(DesignLegend {
+            text: "Control and TMT126 samples were measured.".into(),
+            columns: vec!["C1".into()],
+            rules: vec![LegendRule {
+                column_key: "C1".into(),
+                match_kind: "exact".into(),
+                label: "Control".into(),
+                sdrf_column: "comment[label]".into(),
+                value: "Control".into(),
+                quote: "Control samples were measured.".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        ctx.run_labels = vec![
+            RunLabel {
+                data_file: "control.raw".into(),
+                column: "C1".into(),
+                value: "Control".into(),
+            },
+            RunLabel {
+                data_file: "tmt.raw".into(),
+                column: "C1".into(),
+                value: "TMT126".into(),
+            },
+        ];
+        let mut headers = vec!["comment[data file]".into(), "comment[label]".into()];
+        let mut rows = vec![
+            vec!["control.raw".into(), "not available".into()],
+            vec!["tmt.raw".into(), "not available".into()],
+        ];
+        let mut issues = Vec::new();
+        apply_design_legend_with(
+            &mut headers,
+            &mut rows,
+            &BTreeSet::new(),
+            &ctx,
+            &mut issues,
+            None,
+        );
+        assert_eq!(rows[0][1], "not available");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "design_legend_rule_rejected"));
     }
 }

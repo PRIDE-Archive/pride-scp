@@ -148,9 +148,8 @@ pub(crate) fn apply_file_named_acquisition_rows(
         } else if swath && swath_file.is_match(&name) {
             ("Data-independent acquisition", refs(&["swath", "srm"]))
         } else if prm
-            && archive_name_tokens(&name).iter().any(|token| {
-                token == "prm" || (token.starts_with("prm") && token[3..].chars().all(|c| c == 'r'))
-            })
+            && Regex::new(r"(?i)(^|[^a-z0-9])prm(?:r+)?([^a-z0-9]|$)")
+                .is_ok_and(|re| re.is_match(&name))
         {
             (
                 "NT=Parallel reaction monitoring;AC=PRIDE:0000629",
@@ -369,10 +368,30 @@ mod tests {
         rows[1][0] = "Data-independent acquisition".into();
         assert!(apply_library_dda_sample_dia_rows(&h, &mut rows, &[item("E1", SPLIT)]).is_empty());
     }
+    #[allow(non_snake_case)]
     #[test]
-    fn prm_token_boundary_does_not_match_prmt5() {
-        let re = Regex::new(r"(?i)\bprm\b|parallel[- ]reaction monitoring").unwrap();
-        assert!(!re.is_match("PRMT5 kinase"));
-        assert!(re.is_match("parallel-reaction monitoring"));
+    fn cr_7GWlnz_prm_filename_boundary() {
+        let headers = vec![
+            "comment[proteomics data acquisition method]".into(),
+            "comment[data file]".into(),
+        ];
+        let mut rows = vec![
+            vec!["not available".into(), "000_Full_PRM_C18.raw".into()],
+            vec!["not available".into(), "000_Full_PRMT5_C18.raw".into()],
+            vec!["not available".into(), "000_Full_PRMrr_C18.raw".into()],
+        ];
+        let evidence = vec![EvidenceItem {
+            id: "P".into(),
+            source_kind: "pride_project".into(),
+            source_label: "sampleProcessingProtocol".into(),
+            text:
+                "Peptides were specifically monitored using LC-MS and parallel-reaction monitoring."
+                    .into(),
+        }];
+        let issues = apply_file_named_acquisition_rows(&headers, &mut rows, &evidence);
+        assert_eq!(issues.len(), 1);
+        assert!(rows[0][0].contains("Parallel reaction monitoring"));
+        assert_eq!(rows[1][0], "not available");
+        assert!(rows[2][0].contains("Parallel reaction monitoring"));
     }
 }

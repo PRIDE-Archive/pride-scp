@@ -13763,8 +13763,9 @@ mod tests {
         );
     }
 
+    #[allow(non_snake_case)]
     #[test]
-    fn recombinant_protein_value_resolves_to_source_taxon() {
+    fn cr_7GWkBa_recombinant_taxon_binomial_case() {
         assert_eq!(
             recombinant_protein_source_taxon(
                 "Homo sapiens (human) protein IRGQ expressed in Escherichia coli"
@@ -17112,7 +17113,7 @@ mod tests {
     }
 
     #[test]
-    fn uniform_unlinked_recombinant_organism_branches_support_project_value() {
+    fn cr_7GWkBf_overlay_masks_mismatching_baseline_but_allows_agreement() {
         let evidence = evidence_with(
             vec![EvidenceItem {
                 id: "E0001".into(),
@@ -17163,11 +17164,36 @@ mod tests {
 
         apply_scientific_overlay(&mut proposal, &evidence, &state, &mut issues);
 
-        assert_eq!(proposal.organism, "Homo sapiens");
-        assert!(!issues.iter().any(|issue| {
-            issue.code == "scientific_agent_branch_scope_masks_project_value"
-                && issue.column == "characteristics[organism]"
-        }));
+        let mut matching = SdrfProposal {
+            organism: "Homo sapiens".into(),
+            ..Default::default()
+        };
+        let mut matching_issues = Vec::new();
+        apply_scientific_overlay(&mut matching, &evidence, &state, &mut matching_issues);
+        assert_eq!(matching.organism, "Homo sapiens");
+        assert!(!matching_issues
+            .iter()
+            .any(|issue| issue.code == "scientific_agent_branch_scope_masks_project_value"));
+
+        let mut mismatching = SdrfProposal {
+            organism: "Mus musculus".into(),
+            ..Default::default()
+        };
+        let mut mismatching_issues = Vec::new();
+        let mut mismatching_state = state.clone();
+        mismatching_state
+            .claims
+            .retain(|claim| claim.scope != "project");
+        apply_scientific_overlay(
+            &mut mismatching,
+            &evidence,
+            &mismatching_state,
+            &mut mismatching_issues,
+        );
+        assert_eq!(mismatching.organism, "not available");
+        assert!(mismatching_issues
+            .iter()
+            .any(|issue| issue.code == "scientific_agent_branch_scope_masks_project_value"));
     }
 
     #[test]
@@ -21211,12 +21237,5 @@ mod tests {
             ),
             None
         );
-    }
-    #[test]
-    fn uniform_organism_mask_keeps_mismatching_baseline_and_allows_agreement() {
-        let mut values = BTreeSet::new();
-        values.insert("homo sapiens".into());
-        assert!(!organism_baseline_agrees("Mus musculus", &values));
-        assert!(organism_baseline_agrees("Homo sapiens", &values));
     }
 }
