@@ -3900,7 +3900,7 @@ fn structured_project_cv_term(
         let Some(accession_item) = evidence.iter().find(|candidate| {
             candidate.source_kind == "pride_project" && candidate.source_label == accession_label
         }) else {
-            continue;
+            return None;
         };
         let accession = accession_item.text.trim();
         if !accession_prefixes.iter().any(|prefix| {
@@ -3908,7 +3908,7 @@ fn structured_project_cv_term(
                 .to_ascii_lowercase()
                 .starts_with(&prefix.to_ascii_lowercase())
         }) {
-            continue;
+            return None;
         }
         let name = if object == "organisms" {
             normalize_project_organism(name.to_string())
@@ -5885,6 +5885,10 @@ fn inferred_project_label(evidence: &[EvidenceItem]) -> Option<(String, Vec<Stri
             || hay.contains("18o labelling")
             || hay.contains("15n labeling")
             || hay.contains("15n labelling"))
+            && !hay.contains("no isotope labeling")
+            && !hay.contains("no isotope labelling")
+            && !hay.contains("without isotope labeling")
+            && !hay.contains("without isotope labelling")
             && !hay.contains("isotope-coded crosslink")
             && !hay.contains("isotope labelled dss")
             && !hay.contains("isotope-labeled dss")
@@ -6045,7 +6049,12 @@ fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
         ("thermolysin", "Thermolysin"),
     ];
     for (needle, term) in patterns {
-        if hay.contains(needle) {
+        if hay.match_indices(needle).any(|(at, _)| {
+            !hay[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+        }) {
             terms.insert(term);
         }
     }
@@ -6250,6 +6259,9 @@ fn infer_deterministic_metadata_scaffold(
                 || hay.contains("spiked")
                 || hay.contains("spike-in")
                 || hay.contains("spike in"))
+            && !hay.contains("not added")
+            && !hay.contains("were not added")
+            && !hay.contains("was not added")
     });
     if !heavy_reference_refs.is_empty() {
         metadata_scaffold_insert(
@@ -8746,6 +8758,7 @@ fn validator_compatible_cell_type(value: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let explicitly_no_cell_type = lower.contains("no specific cell type")
         || lower.contains("no cell type isolated")
+        || lower.contains("no cell type was isolated")
         || lower.contains("cell type was not isolated");
     let pooled_tissue = lower.contains("pooled")
         && (lower.contains("tissue") || lower.contains("sample") || lower.contains("bulb"));
@@ -13552,6 +13565,11 @@ fn serialized_sample_type_value(value: &str) -> String {
 
 fn serialized_cell_type_value(value: &str) -> String {
     let v = value.trim();
+    if v.to_ascii_lowercase().contains("pooled")
+        && v.to_ascii_lowercase().contains("no specific cell type")
+    {
+        return "not applicable".into();
+    }
     if Regex::new(r"(?i)^MV4(?:[-;:]?11)\s+cells?$")
         .expect("static MV4-11 cell-line regex")
         .is_match(v)
@@ -13609,7 +13627,12 @@ fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
     if lower.contains("lys-c") {
         values.push("NT=Lys-C;AC=MS:1001309".into());
     }
-    if lower.contains("trypsin") {
+    if lower.match_indices("trypsin").any(|(at, _)| {
+        !lower[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+    }) {
         values.push("NT=Trypsin;AC=MS:1001251".into());
     }
     if lower.contains("pepsin") {
