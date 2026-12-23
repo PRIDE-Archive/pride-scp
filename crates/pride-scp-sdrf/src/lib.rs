@@ -14363,6 +14363,25 @@ fn enrich_existing_sdrf_rows(
                 Some(proposal.technical_replicate.trim().to_string()),
             );
         }
+        if let Some(data_idx) = idx("comment[data file]") {
+            let data_file = data_file_basename(&row[data_idx]);
+            for claim in evidence
+                .metadata_scaffold
+                .row_values
+                .iter()
+                .filter(|claim| {
+                    data_file_basename(&claim.data_file).eq_ignore_ascii_case(&data_file)
+                })
+            {
+                let header = match claim.field.as_str() {
+                    "fraction_identifier" => "comment[fraction identifier]",
+                    "technical_replicate" => "comment[technical replicate]",
+                    _ => continue,
+                };
+                set_missing(row, idx(header), Some(claim.value.trim().to_string()));
+            }
+        }
+
         // Source identifiers (including plate/well coordinates) and row occurrences
         // are not biological-replicate evidence. Preserve imported unknowns here;
         // concrete replicates require source values or structured row mappings.
@@ -25461,31 +25480,64 @@ mod v18_generalization_tests {
     #[test]
     fn cr_7gdmtr_explicit_per_file_numbers_survive_defaults() {
         let mut scaffold = DeterministicMetadataScaffold::default();
-        scaffold.row_values.push(DepositorRowValue {
-            data_file: "sample.raw".into(),
-            field: "fraction_identifier".into(),
-            value: "3".into(),
-            source: "depositor.tsv".into(),
-        });
-        scaffold.row_values.push(DepositorRowValue {
-            data_file: "sample.raw".into(),
-            field: "technical_replicate".into(),
-            value: "2".into(),
-            source: "depositor.tsv".into(),
-        });
-        let evidence = evidence_with(scaffold);
-        assert_eq!(
-            explicit_numeric_row_value(&evidence, "sample.raw", "fraction_identifier"),
-            Some("3".into())
-        );
-        assert_eq!(
-            explicit_numeric_row_value(&evidence, "sample.raw", "technical_replicate"),
-            Some("2".into())
-        );
-        assert_eq!(
-            explicit_numeric_row_value(&evidence, "other.raw", "fraction_identifier"),
-            None
-        );
+        scaffold.row_values = vec![
+            DepositorRowValue {
+                data_file: "sample.raw".into(),
+                field: "fraction_identifier".into(),
+                value: "3".into(),
+                source: "depositor.tsv".into(),
+            },
+            DepositorRowValue {
+                data_file: "sample.raw".into(),
+                field: "technical_replicate".into(),
+                value: "2".into(),
+                source: "depositor.tsv".into(),
+            },
+        ];
+        let mut evidence = evidence_with(scaffold);
+        evidence.raw_files = vec![raw("sample.raw", "RAW")];
+        let proposal = SdrfProposal::default();
+        let headers = vec![
+            "comment[data file]".into(),
+            "comment[fraction identifier]".into(),
+            "comment[technical replicate]".into(),
+        ];
+        let rows = vec![vec![
+            "sample.raw".into(),
+            "not available".into(),
+            "not available".into(),
+        ]];
+        let (headers, rows, _) =
+            enrich_existing_sdrf_rows(&proposal, &evidence, headers, rows, false).unwrap();
+        let fraction = headers
+            .iter()
+            .position(|h| h == "comment[fraction identifier]")
+            .unwrap();
+        let technical = headers
+            .iter()
+            .position(|h| h == "comment[technical replicate]")
+            .unwrap();
+        assert_eq!(rows[0][fraction], "3");
+        assert_eq!(rows[0][technical], "2");
+        let empty = evidence_with(DeterministicMetadataScaffold::default());
+        let (_, rows, _) = enrich_existing_sdrf_rows(
+            &proposal,
+            &empty,
+            vec![
+                "comment[data file]".into(),
+                "comment[fraction identifier]".into(),
+                "comment[technical replicate]".into(),
+            ],
+            vec![vec![
+                "sample.raw".into(),
+                "not available".into(),
+                "not available".into(),
+            ]],
+            false,
+        )
+        .unwrap();
+        assert_eq!(rows[0][1], "1");
+        assert_eq!(rows[0][2], "1");
     }
 
     #[test]
