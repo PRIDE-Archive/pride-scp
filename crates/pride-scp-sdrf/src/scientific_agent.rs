@@ -17197,6 +17197,38 @@ mod tests {
             .any(|issue| issue.code == "scientific_agent_branch_scope_masks_project_value"));
     }
 
+    #[allow(non_snake_case)]
+    #[test]
+    fn cr_7IGpOQ_project_organism_cannot_bypass_uniform_branch_claims() {
+        let evidence = evidence_with(
+            vec![EvidenceItem {
+                id: "E0001".into(),
+                source_kind: "publication_field_claim".into(),
+                source_label: "organism".into(),
+                text: "Mus musculus branch samples; project claim Rat".into(),
+            }],
+            vec!["runA.raw", "runB.raw"],
+        );
+        let state = ScientificWorkspaceState {
+            claims: vec![
+                claim("organism", "Mus musculus", "branch", "branch_a"),
+                claim("organism", "Mus musculus", "branch", "branch_b"),
+                claim("organism", "Rat", "project", ""),
+            ],
+            ..Default::default()
+        };
+        let mut proposal = SdrfProposal {
+            organism: "not available".into(),
+            ..Default::default()
+        };
+        let mut issues = Vec::new();
+        apply_scientific_overlay(&mut proposal, &evidence, &state, &mut issues);
+        assert_eq!(proposal.organism, "not available");
+        assert!(issues
+            .iter()
+            .any(|issue| { issue.code == "scientific_agent_branch_scope_masks_project_value" }));
+    }
+
     #[test]
     fn uniform_manuscript_backed_cleavage_survives_branch_scope_mask() {
         let mut evidence = evidence_with(

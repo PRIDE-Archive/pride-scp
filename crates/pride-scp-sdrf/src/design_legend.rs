@@ -941,7 +941,10 @@ fn acquisition_label_supported(value: &str) -> bool {
         "LABEL-FREE",
     ]
     .iter()
-    .any(|prefix| v.starts_with(prefix) && v.len() > prefix.len())
+    .any(|prefix| {
+        (prefix == &"LABEL FREE" || prefix == &"LABEL-FREE") && v == *prefix
+            || v.starts_with(prefix) && v.len() > prefix.len()
+    })
 }
 
 fn special_value_supported(column: &str, value: &str, support: &str) -> bool {
@@ -2717,5 +2720,48 @@ mod tests {
         assert!(issues
             .iter()
             .any(|issue| issue.code == "design_legend_rule_rejected"));
+    }
+
+    #[allow(non_snake_case)]
+    #[test]
+    fn cr_7IGpNy_accepts_exact_label_free_aliases() {
+        assert!(acquisition_label_supported("label free"));
+        assert!(acquisition_label_supported("label-free"));
+        assert!(!acquisition_label_supported("Control"));
+        assert!(acquisition_label_supported("TMT126"));
+    }
+
+    #[allow(non_snake_case)]
+    #[test]
+    fn cr_7IGpN6_rejects_nonmatching_quote_at_label_guard() {
+        let legend = DesignLegend {
+            text: "Control samples were acquired by DIA.".into(),
+            columns: vec!["C1".into()],
+            rules: vec![LegendRule {
+                column_key: "C1".into(),
+                match_kind: "exact".into(),
+                label: "Control".into(),
+                sdrf_column: "comment[label]".into(),
+                value: "Control".into(),
+                quote: "Control samples were acquired by DIA.".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let labels = labels(&[("sample.raw", &"C1".to_string(), "Control")]);
+        let (_, rejected) = resolve_legend(
+            &legend,
+            &labels,
+            &["sample.raw".into()],
+            &ProjectFacts::default(),
+            None,
+        );
+        assert!(
+            rejected.iter().any(|reason| {
+                reason.contains("comment[label]=Control")
+                    && reason.contains("not a chemistry or channel acquisition label")
+            }),
+            "{rejected:?}"
+        );
     }
 }

@@ -97,7 +97,7 @@ pub(crate) fn apply_file_named_acquisition_rows(
         protocol
             .iter()
             .filter(|item| {
-                let hay = item.text.to_ascii_lowercase();
+                let hay = item.text.to_ascii_lowercase().replace('_', " ");
                 terms.iter().any(|term| hay.contains(term))
             })
             .map(|item| item.id.clone())
@@ -108,8 +108,9 @@ pub(crate) fn apply_file_named_acquisition_rows(
         protocol
             .iter()
             .filter(|item| {
+                let normalized = item.text.replace('_', " ");
                 Regex::new(r"(?i)\bprm\b|parallel[- ]reaction monitoring")
-                    .is_ok_and(|re| re.is_match(&item.text))
+                    .is_ok_and(|re| re.is_match(&normalized))
             })
             .map(|item| item.id.clone())
             .collect::<Vec<_>>()
@@ -402,5 +403,26 @@ mod tests {
         assert!(rows[2][0].contains("Parallel reaction monitoring"));
         assert!(issues[0].message.contains("PRM-EVIDENCE"));
         assert!(!issues[0].message.contains("PRMT5-EVIDENCE"));
+    }
+
+    #[allow(non_snake_case)]
+    #[test]
+    fn cr_7IGpOA_normalizes_underscores_for_each_prm_item() {
+        let headers = vec![
+            "comment[proteomics data acquisition method]".into(),
+            "comment[data file]".into(),
+        ];
+        let mut rows = vec![
+            vec!["not available".into(), "run_PRM_1.raw".into()],
+            vec!["not available".into(), "run_PRMT5_1.raw".into()],
+        ];
+        let evidence = vec![item("P", "Acquisition used LC_PRM_MS.")];
+        let issues = apply_file_named_acquisition_rows(&headers, &mut rows, &evidence);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(
+            rows[0][0],
+            "NT=Parallel reaction monitoring;AC=PRIDE:0000629"
+        );
+        assert_eq!(rows[1][0], "not available");
     }
 }
