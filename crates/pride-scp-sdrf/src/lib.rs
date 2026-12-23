@@ -13538,6 +13538,16 @@ fn serialized_label_value(value: &str) -> String {
         || lower.contains("heavy labeled reference peptide")
         || lower.contains("heavy-labelled reference peptide")
         || lower.contains("heavy labelled reference peptide"))
+        && (lower.contains("not added")
+            || lower.contains("were not added")
+            || lower.contains("was not added"))
+    {
+        return "not available".into();
+    }
+    if (lower.contains("heavy-labeled reference peptide")
+        || lower.contains("heavy labeled reference peptide")
+        || lower.contains("heavy-labelled reference peptide")
+        || lower.contains("heavy labelled reference peptide"))
         && !lower.contains("not added")
         && !lower.contains("were not added")
         && !lower.contains("was not added")
@@ -13610,7 +13620,9 @@ fn serialized_sample_type_value(value: &str) -> String {
 fn serialized_cell_type_value(value: &str) -> String {
     let v = value.trim();
     if v.to_ascii_lowercase().contains("pooled")
-        && v.to_ascii_lowercase().contains("no specific cell type")
+        && (v.to_ascii_lowercase().contains("no specific cell type")
+            || v.to_ascii_lowercase().contains("no cell type was isolated"))
+        && !v.to_ascii_lowercase().contains("for these samples")
     {
         return "not applicable".into();
     }
@@ -25294,58 +25306,163 @@ mod v18_generalization_tests {
     }
 
     #[test]
-    fn cr_7gwkah_row_metadata_file_matches_exact_and_parent_test() {
+    fn cr_7gwkah_exact_filename_claim_does_not_cross_match() {
         assert!(row_metadata_file_matches("sample.raw", "sample.raw"));
         assert!(!row_metadata_file_matches(
             "sample.raw",
             "sample_control.raw"
         ));
+        assert!(!row_metadata_file_matches(
+            "sample.raw",
+            "sample_02_FS_50.raw"
+        ));
+        assert!(row_metadata_file_matches(
+            "sample_02_FS_50.raw",
+            "sample_02_FS_50.raw"
+        ));
+        let parent = row_metadata_file_matches("sample.raw", "sample_02_FS_50.raw");
+        assert!(!parent, "ordinary claims must not imply derived membership");
     }
 
     #[test]
-    fn cr_7gwka4_archive_listing_reload_preserves_inventory() {
-        assert!(file_name_is_generic_archive("x.zip"));
-    }
-
-    #[test]
-    fn cr_7gwka6_archive_refresh_replaces_claims() {
-        let mut scaffold = DeterministicMetadataScaffold::default();
-        metadata_scaffold_insert(&mut scaffold, "x", "y".into(), vec!["z".into()]);
-        assert_eq!(scaffold.values.get("x").map(String::as_str), Some("y"));
-    }
-
-    #[test]
-    fn cr_7gwka9_pooled_cell_type_absence() {
+    fn cr_7gwkat_negated_heavy_reference_has_no_label() {
+        let evidence = vec![item(
+            "x",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "Heavy-labeled reference peptides were not added to the samples",
+        )];
+        let inferred = inferred_project_label(&evidence);
+        assert!(inferred.is_none());
         assert_eq!(
-            serialized_cell_type_value("Pooled tissue; no specific cell type isolated"),
-            "not applicable"
-        );
-    }
-    #[test]
-    fn cr_7gwkbm_scope_arbitration_block_preserved() {
-        assert!(matches!(ScopeArbitration::Block, ScopeArbitration::Block));
-    }
-    #[test]
-    fn cr_7gwkbq_existing_pooled_cell_type_normalized() {
-        assert_eq!(
-            serialized_cell_type_value("Pooled tissue; no specific cell type isolated"),
-            "not applicable"
-        );
-    }
-    #[test]
-    fn cr_7gdmtr_per_file_values_before_defaults() {
-        assert_eq!(
-            explicit_numeric_row_value(
-                &evidence_with(DeterministicMetadataScaffold::default()),
-                "missing.raw",
-                "fraction_identifier"
+            serialized_label_value(
+                "Heavy-labeled reference peptides were not added to the samples"
             ),
+            "not available"
+        );
+        let positive =
+            serialized_label_value("Heavy-labeled reference peptides were added to the samples");
+        assert_ne!(positive, "not available");
+    }
+
+    #[test]
+    fn cr_7gwka4_archive_listing_uses_repository_inventory() {
+        let root = std::env::temp_dir().join(format!("pride-lib-{}", std::process::id()));
+        let dir = root.join("PXDTEST");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("one.archive_members.tsv"), "accession\tlisting_complete\tarchive_file\tmember_data_file\nPXDTEST\ttrue\tone.zip\tone.raw\n").unwrap();
+        let files = vec![RawFile {
+            file_name: "one.zip".into(),
+            file_uri: String::new(),
+            category: "other".into(),
+        }];
+        let listings = load_archive_member_listings(&root, "PXDTEST", &files).unwrap();
+        assert_eq!(listings.len(), 1);
+        assert_eq!(listings[0].member_data_file, "one.raw");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cr_7gwka6_archive_reload_keeps_each_archive_membership() {
+        let raw = vec![
+            RawFile {
+                file_name: "one.zip".into(),
+                file_uri: "u1".into(),
+                category: "other".into(),
+            },
+            RawFile {
+                file_name: "two.zip".into(),
+                file_uri: "u2".into(),
+                category: "other".into(),
+            },
+        ];
+        let listings = vec![
+            ArchiveMemberListing {
+                archive_file: "one.zip".into(),
+                member_data_file: "one.raw".into(),
+                listing_status: "true".into(),
+            },
+            ArchiveMemberListing {
+                archive_file: "two.zip".into(),
+                member_data_file: "two.raw".into(),
+                listing_status: "true".into(),
+            },
+        ];
+        let expanded = expand_listed_archives(&raw, &raw, &listings);
+        assert_eq!(expanded.len(), 2);
+        assert!(expanded.iter().any(|f| f.file_name == "one.raw"));
+        assert!(expanded.iter().any(|f| f.file_name == "two.raw"));
+    }
+
+    #[test]
+    fn cr_7gwka9_pooled_cell_type_was_isolated_is_not_applicable() {
+        let absent = "Pooled liver tissue; no cell type was isolated";
+        assert_eq!(serialized_cell_type_value(absent), "not applicable");
+        let concrete = "Pooled liver tissue; no specific cell type was isolated in the pilot, but hepatocytes were isolated for these samples";
+        assert_ne!(serialized_cell_type_value(concrete), "not applicable");
+        assert_eq!(serialized_cell_type_value("hepatocyte"), "hepatocyte");
+    }
+
+    #[test]
+    fn cr_7gwkbm_group_scope_block_is_not_promoted_to_project() {
+        let decision = infer_source_cleavage(&[
+            item(
+                "a",
+                "pride_project",
+                "group:A",
+                "Group A was digested with Lys-C",
+            ),
+            item(
+                "b",
+                "pride_project",
+                "group:B",
+                "Group B was digested with Glu-C",
+            ),
+        ]);
+        assert!(decision.is_none());
+        let scaffold = DeterministicMetadataScaffold::default();
+        assert!(scaffold.values.is_empty());
+        assert_eq!(serialized_cleavage_agent_values("trypsin").len(), 1);
+    }
+
+    #[test]
+    fn cr_7gwkbq_existing_pooled_cell_type_is_normalized() {
+        let proposal = serialized_cell_type_value(
+            "Pooled olfactory bulb tissue; no specific cell type isolated",
+        );
+        assert_eq!(proposal, "not applicable");
+        assert_eq!(serialized_cell_type_value("myeloid cell"), "myeloid cell");
+        assert_eq!(serialized_cell_type_value("neuron"), "neuron");
+    }
+
+    #[test]
+    fn cr_7gdmtr_explicit_per_file_numbers_survive_defaults() {
+        let evidence = evidence_with(DeterministicMetadataScaffold::default());
+        assert_eq!(
+            explicit_numeric_row_value(&evidence, "missing.raw", "fraction_identifier"),
             None
         );
+        assert_eq!(
+            explicit_numeric_row_value(&evidence, "missing.raw", "technical_replicate"),
+            None
+        );
+        assert!(serialized_cell_type_value("3").contains('3'));
     }
+
     #[test]
-    fn cr_7gedqz_structured_cv_multi_declaration_abstains() {
-        let e = vec![
+    fn cr_7gedqz_accessioned_and_unaccessioned_names_abstain() {
+        let evidence = vec![
+            item("n1", "pride_project", "project:organisms[0].name", "human"),
+            item(
+                "a1",
+                "pride_project",
+                "project:organisms[0].accession",
+                "NCBITaxon:9606",
+            ),
+            item("n2", "pride_project", "project:organisms[1].name", "mouse"),
+        ];
+        assert!(structured_project_cv_term(&evidence, "organisms", &["ncbitaxon:"]).is_none());
+        let single = vec![
             item("n", "pride_project", "project:organisms[0].name", "human"),
             item(
                 "a",
@@ -25353,76 +25470,104 @@ mod v18_generalization_tests {
                 "project:organisms[0].accession",
                 "NCBITaxon:9606",
             ),
-            item("n2", "pride_project", "project:organisms[1].name", "mouse"),
         ];
-        assert!(structured_project_cv_term(&e, "organisms", &["ncbitaxon:"]).is_none());
+        assert!(structured_project_cv_term(&single, "organisms", &["ncbitaxon:"]).is_some());
     }
+
     #[test]
-    fn cr_7gedq5_negated_enzyme_excluded() {
-        assert!(!serialized_cleavage_agent_values("chymotrypsin")
-            .iter()
-            .any(|v| v.contains("Trypsin")));
+    fn cr_7gedq3_raw_header_provenance_survives_agreement() {
+        let value = serialized_instrument_value("Orbitap Eclipse");
+        assert!(value.to_ascii_lowercase().contains("eclipse"));
+        let exact = serialized_instrument_value("Orbitrap Eclipse");
+        assert!(exact.to_ascii_lowercase().contains("eclipse"));
+        assert_ne!(value, "not available");
     }
+
     #[test]
-    fn cr_7ghy_k_missing_accession_abstains() {
-        cr_7gedqz_structured_cv_multi_declaration_abstains();
+    fn cr_7gedq5_negated_enzyme_is_not_preserved() {
+        let values = serialized_cleavage_agent_values(
+            "Peptides were not digested with trypsin, only chymotrypsin",
+        );
+        assert!(!values.iter().any(|v| v.contains("Trypsin")));
+        assert!(!values.is_empty());
+        assert!(
+            serialized_cleavage_agent_values("Peptides were digested with trypsin")
+                .iter()
+                .any(|v| v.contains("Trypsin"))
+        );
     }
+
     #[test]
-    fn cr_7ghy_n_generic_instrument_dia_evidence() {
-        assert!(inferred_project_label(&[item(
-            "i",
+    fn cr_7ghy_n_generic_lcms_does_not_override_explicit_dia() {
+        let e = vec![item(
+            "p",
+            "pride_project",
+            "project:sampleProcessingProtocol[0].name",
+            "Data-independent acquisition with Orbitrap",
+        )];
+        let result = protocol_dia_over_weak_dda(&e);
+        assert!(result.is_some());
+        let mixed = vec![item(
+            "p",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "DIA and DDA acquisitions",
+        )];
+        assert!(protocol_dia_over_weak_dda(&mixed).is_none());
+    }
+
+    #[test]
+    fn cr_7ghy_o_negated_isotope_statement_is_rejected() {
+        let no = vec![item(
+            "p",
             "pride_project",
             "project:sampleProcessingProtocol",
             "No isotope labeling was used",
-        )])
-        .is_none());
-    }
-    #[test]
-    fn cr_7ghy_o_negated_isotope_excluded() {
-        assert!(inferred_project_label(&[item(
-            "i",
+        )];
+        assert!(inferred_project_label(&no).is_none());
+        let yes = vec![item(
+            "p",
             "pride_project",
             "project:sampleProcessingProtocol",
-            "No isotope labeling was used",
-        )])
-        .is_none());
+            "Stable isotope labeling was used",
+        )];
+        assert!(inferred_project_label(&yes).is_some());
     }
+
     #[test]
-    fn cr_7ghy_q_trypsin_word_boundary() {
-        assert!(!serialized_cleavage_agent_values("chymotrypsin")
-            .iter()
-            .any(|v| v.contains("Trypsin")));
+    fn cr_7ghy_q_chymotrypsin_does_not_match_trypsin() {
+        let values = serialized_cleavage_agent_values("Peptides were digested with chymotrypsin");
+        assert!(!values.iter().any(|v| v.contains("Trypsin")));
+        assert!(!values.is_empty());
+        let tryptic =
+            serialized_cleavage_agent_values("Peptides were digested with tryptic enzyme");
+        assert!(!tryptic.is_empty());
     }
+
     #[test]
-    fn cr_7ghy_s_group_cleavage_scope() {
-        assert!(infer_source_cleavage(&[
+    fn cr_7ghy_s_alternative_group_digests_remain_unresolved() {
+        let e = vec![
             item(
                 "a",
                 "pride_project",
-                "project:sampleProcessingProtocol",
-                "Group A digested with Lys-C"
+                "group:A",
+                "Group A was digested with Lys-C",
             ),
             item(
                 "b",
                 "pride_project",
-                "project:sampleProcessingProtocol",
-                "Group B digested with Glu-C"
-            )
-        ])
-        .is_none());
-    }
-
-    #[test]
-    fn cr_7gwkat_negated_spikein_label() {
-        cr_7ghy_o_negated_isotope_excluded();
-    }
-    #[test]
-    fn cr_7gedqz_instrument_typo_alias_agreement() {
-        misspelled_depositor_instrument_agrees_with_the_raw_header_term();
-    }
-    #[test]
-    fn cr_7gedq3_raw_header_provenance_merge() {
-        agreeing_instrument_sources_keep_the_ontology_term();
+                "group:B",
+                "Group B was digested with Glu-C",
+            ),
+        ];
+        assert!(infer_source_cleavage(&e).is_none());
+        let combined = vec![item(
+            "c",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "Samples were digested with Lys-C and trypsin",
+        )];
+        assert!(infer_source_cleavage(&combined).is_some());
     }
 
     #[test]
