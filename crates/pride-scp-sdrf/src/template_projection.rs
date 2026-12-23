@@ -1676,31 +1676,6 @@ fn instrument_term(fact: &str) -> Option<String> {
         .then(|| format!("NT={};AC={accession}", name_of(fact)))
 }
 
-fn protocol_instrument_term(clause: &str) -> Option<String> {
-    let models = [
-        ("q-exactive hf-x", "Q Exactive HF-X", "MS:1002877"),
-        ("q exactive hf-x", "Q Exactive HF-X", "MS:1002877"),
-        (
-            "orbitrap fusion lumos",
-            "Orbitrap Fusion Lumos",
-            "MS:1002732",
-        ),
-        ("orbitrap eclipse", "Orbitrap Eclipse", "MS:1003029"),
-        (
-            "orbitrap exploris 480",
-            "Orbitrap Exploris 480",
-            "MS:1003028",
-        ),
-        ("q exactive plus", "Q Exactive Plus", "MS:1002634"),
-        ("q exactive", "Q Exactive", "MS:1001911"),
-    ];
-    models.iter().find_map(|(needle, name, accession)| {
-        clause
-            .contains(needle)
-            .then(|| format!("NT={name};AC={accession}"))
-    })
-}
-
 /// Instrument named by an explicit protocol branch and an unambiguous file
 /// family.  This is deliberately narrower than project-wide instrument
 /// fallback: methods can name different instruments for DIA, TMT, and SILAC
@@ -1726,7 +1701,13 @@ pub(crate) fn branch_instrument_from_protocol(
     let tmt_instruments = protocol
         .split(['.', ';', '!'])
         .filter(|clause| clause.contains("tandem-mass-tag") || clause.contains("tmt"))
-        .filter_map(|clause| protocol_instrument_term(clause))
+        .flat_map(|clause| {
+            facts
+                .instruments
+                .iter()
+                .filter(|fact| clause.contains(&name_of(fact).to_ascii_lowercase()))
+                .filter_map(|fact| instrument_term(fact))
+        })
         .collect::<BTreeSet<_>>();
     if tmt_instruments.len() > 1 {
         return None;
@@ -1816,7 +1797,8 @@ fn add_proven_instrument_filename_families(
 ) {
     let token_re =
         Regex::new(r"(?:^|_)([A-Za-z]+[0-9]+)(?:_|\.)").expect("static filename token regex");
-    let mut families: HashMap<String, (String, String, usize)> = HashMap::new();
+    let mut families: BTreeMap<String, BTreeMap<String, (String, BTreeSet<String>)>> =
+        BTreeMap::new();
     for ((file, field), (value, source)) in table.iter() {
         if field != "instrument" {
             continue;
@@ -1825,38 +1807,57 @@ fn add_proven_instrument_filename_families(
             .captures_iter(file)
             .map(|capture| capture[1].to_ascii_lowercase())
         {
-            let entry = families
-                .entry(token)
-                .or_insert_with(|| (value.clone(), source.clone(), 0));
-            if entry.0 == *value {
-                entry.2 += 1;
-            } else {
-                entry.2 = 0;
-            }
+            let models = families.entry(token).or_default();
+            let entry = models
+                .entry(value.clone())
+                .or_insert_with(|| (source.clone(), BTreeSet::new()));
+            entry.1.insert(file.clone());
         }
     }
-    let proven: Vec<(String, String, String)> = families
+    let proven: BTreeMap<String, (String, String)> = families
         .into_iter()
-        .filter(|(_, (_, _, count))| *count >= 2)
-        .map(|(token, (value, source, _))| (token, value, source))
+        .filter_map(|(token, models)| {
+            let eligible = models
+                .into_iter()
+                .filter(|(_, (_, files))| files.len() >= 2)
+                .collect::<Vec<_>>();
+            (eligible.len() == 1).then(|| {
+                let (value, (source, _)) = eligible.into_iter().next().unwrap();
+                (token, (value, source))
+            })
+        })
         .collect();
     for file in files {
         let lower = file.to_ascii_lowercase();
         if table.contains_key(&(lower.clone(), "instrument".into())) {
             continue;
         }
-        let Some((token, value, source)) = proven.iter().find(|(token, _, _)| {
-            lower
-                .split('_')
-                .any(|part| part.eq_ignore_ascii_case(token))
-        }) else {
+        let models = proven
+            .iter()
+            .filter(|(token, _)| {
+                lower
+                    .split('_')
+                    .any(|part| part.eq_ignore_ascii_case(token))
+            })
+            .map(|(_, (value, _))| value.clone())
+            .collect::<BTreeSet<_>>();
+        if models.len() != 1 {
             continue;
-        };
+        }
+        let token = proven
+            .iter()
+            .find(|(token, (value, _))| {
+                lower
+                    .split('_')
+                    .any(|part| part.eq_ignore_ascii_case(token))
+                    && models.contains(value)
+            })
+            .unwrap();
         table.insert(
             (lower, "instrument".into()),
             (
-                value.clone(),
-                format!("{source}; repeated filename family {token}"),
+                token.1 .0.clone(),
+                format!("{}; repeated filename family {}", token.1 .1, token.0),
             ),
         );
     }
@@ -4613,7 +4614,6 @@ fn drop_partial_unresolved_optional_columns(
 ) -> Vec<String> {
     let dropped: Vec<String> = columns
         .iter()
-        .filter(|c| c.name != "comment[technical replicate]")
         .filter(|c| !c.is_required() && c.forbids_not_available())
         .filter(|c| {
             let positions: Vec<usize> = headers
@@ -7398,12 +7398,12 @@ mod tests {
 
     #[test]
     fn cr_GWkBk_tmt_instrument_branch_is_explicit() {
-        let hf_x = ProjectFacts { sample_protocol: "Label-free runs used Orbitrap Fusion Lumos. Tandem-mass-tag acquisitions used Q Exactive HF-X.".into(), ..Default::default() };
+        let hf_x = ProjectFacts { instruments: vec!["Orbitrap Fusion Lumos|MS:1002732".into(), "Q Exactive HF-X|MS:1002877".into()], sample_protocol: "Label-free runs used Orbitrap Fusion Lumos. Tandem-mass-tag acquisitions used Q Exactive HF-X.".into(), ..Default::default() };
         assert_eq!(
             branch_instrument_from_protocol(&hf_x, "sample_TMT.raw").map(|v| v.0),
             Some("NT=Q Exactive HF-X;AC=MS:1002877".into())
         );
-        let lumos = ProjectFacts { sample_protocol: "Label-free runs used Q Exactive HF-X. Tandem-mass-tag acquisitions used Orbitrap Fusion Lumos.".into(), ..Default::default() };
+        let lumos = ProjectFacts { instruments: vec!["Q Exactive HF-X|MS:1002877".into(), "Orbitrap Fusion Lumos|MS:1002732".into()], sample_protocol: "Label-free runs used Q Exactive HF-X. Tandem-mass-tag acquisitions used Orbitrap Fusion Lumos.".into(), ..Default::default() };
         assert_eq!(
             branch_instrument_from_protocol(&lumos, "sample_TMT.raw").map(|v| v.0),
             Some("NT=Orbitrap Fusion Lumos;AC=MS:1002732".into())
@@ -7518,7 +7518,19 @@ mod tests {
             vec!["not available".into(), "sample2".into()],
         ];
         let dropped = drop_partial_unresolved_optional_columns(&mut headers, &mut rows, &columns);
-        assert!(dropped.is_empty() || !headers.contains(&technical.name));
+        assert!(!headers.contains(&technical.name));
+        assert!(dropped.contains(&technical.name));
+        let mut allowed = technical.clone();
+        allowed.allow_not_available = Some(true);
+        let mut allowed_headers = vec![allowed.name.clone()];
+        let mut allowed_rows = vec![vec!["not available".into()]];
+        let kept = drop_partial_unresolved_optional_columns(
+            &mut allowed_headers,
+            &mut allowed_rows,
+            &[allowed],
+        );
+        assert!(kept.is_empty());
+        assert!(allowed_headers.contains(&technical.name));
     }
 
     #[test]
