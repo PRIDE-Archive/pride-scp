@@ -7415,6 +7415,9 @@ mod tests {
         let files = vec!["A.raw".into(), "A_2.raw".into(), "A_2_2.raw".into()];
         let result = repeated_suffix_replicates(&files, true, Some(2));
         assert!(result.is_empty());
+        assert_eq!(files.len(), 3);
+        assert!(files.iter().any(|file| file == "A_2_2.raw"));
+        assert!(files[1].contains("_2"));
     }
 
     #[test]
@@ -7522,6 +7525,8 @@ mod tests {
     fn cr_GWlob_separate_pathogen_is_not_host() {
         let facts = ProjectFacts { organisms: vec!["Hordeum vulgare".into(), "Blumeria hordei".into()], sample_protocol: "Barley leaf tissue was infected with a fungal isolate of Blumeria hordei. The isolate was separately analyzed.".into(), ..Default::default() };
         assert!(contextual_sample_organism(&facts).is_none());
+        let reversed = ProjectFacts { sample_protocol: "The isolate was analysed separately after barley leaf infection with Blumeria hordei.".into(), ..facts.clone() };
+        assert!(contextual_sample_organism(&reversed).is_none());
     }
 
     #[test]
