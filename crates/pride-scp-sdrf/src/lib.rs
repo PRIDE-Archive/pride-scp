@@ -3056,7 +3056,18 @@ fn instrument_typo_pair(keys: &BTreeMap<String, bool>) -> bool {
     ) else {
         return false;
     };
-    if text.len() < 8 || known.contains(text) || !known.contains(term) {
+    let alias_key = |key: &str| match key {
+        "eclipse" | "orbitrapeclipse" => "eclipse".to_string(),
+        "lumos" | "fusionlumos" | "orbitrapfusionlumos" => "lumos".to_string(),
+        "exploris" | "orbitrapexploris" | "orbitrapexploris480" => "exploris".to_string(),
+        other => other.to_string(),
+    };
+    if text.len() < 8
+        || known.contains(text)
+        || !known
+            .iter()
+            .any(|key| alias_key(key) == alias_key(term).to_string())
+    {
         return false;
     }
     let t = term.as_bytes();
@@ -25374,6 +25385,10 @@ mod v18_generalization_tests {
         assert!(instrument_typo_pair(&keys(&[
             ("orbitapfusion", false),
             ("orbitrapfusion", true)
+        ])));
+        assert!(instrument_typo_pair(&keys(&[
+            ("orbitapeclipse", false),
+            ("orbitrapeclipse", true)
         ])));
         assert!(instrument_typo_pair(&keys(&[
             ("orbitapvelospro", false),
