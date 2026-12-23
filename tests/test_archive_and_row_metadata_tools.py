@@ -838,6 +838,22 @@ class DepositorRowMetadataTest(unittest.TestCase):
             {f"run_{i:02d}.c.mzXML": str((i - 1) % 2 + 1) for i in range(1, 5)},
         )
 
+    def test_cleavage_aliases_and_thermolysin_are_ontology_terms(self):
+        self.assertEqual(
+            SEARCH.enzyme_value(["Non-specific"], ""),
+            "NT=unspecific cleavage;AC=MS:1001956",
+        )
+        self.assertEqual(
+            SEARCH.enzyme_value(["Thermolysin"], ""),
+            "NT=Thermolysin;AC=MS:1003979",
+        )
+
+    def test_chymotrypsin_does_not_match_trypsin_fallback(self):
+        self.assertEqual(
+            SEARCH.enzyme_value(["Chymotrypsin"], ""),
+            "NT=Chymotrypsin;AC=MS:1001306",
+        )
+
     def test_diann_trypsin_rule_gives_cleavage_agent_for_acquisitions(self):
         with tempfile.TemporaryDirectory() as tmp:
             params = Path(tmp) / "params.tsv"

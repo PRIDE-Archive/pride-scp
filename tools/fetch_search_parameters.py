@@ -141,6 +141,8 @@ MQ_ENZYMES = {
     "glu-c": "NT=glutamyl endopeptidase;AC=MS:1001917",
     "chymotrypsin": "NT=Chymotrypsin;AC=MS:1001306",
     "chymotrypsin+": "NT=Chymotrypsin;AC=MS:1001306",
+    "thermolysin": "NT=Thermolysin;AC=MS:1003979",
+    "thermolysin+": "NT=Thermolysin;AC=MS:1003979",
     "pepsina": "NT=PepsinA;AC=MS:1001311",
     "thermolysin": "NT=Thermolysin;AC=MS:1001307",
 }
@@ -375,7 +377,7 @@ def enzyme_value(names: list[str], mode: str) -> str | None:
     terms = []
     for name in names:
         raw = name.strip().lower()
-        if raw in {"no enzyme", "no-enzyme", "no_enzyme", "no cleavage", "no-cleavage", "nonspecific", "non-specific", "non_specific", "non specific", "unspecific"}:
+        if raw in {"no enzyme", "no-enzyme", "no_enzyme", "no cleavage", "no-cleavage", "nonspecific", "non-specific", "non_specific", "non specific", "unspecific", "non-specific cleavage", "non specific cleavage", "unspecific cleavage"}:
             term = UNSPECIFIC
         else:
             term = MQ_ENZYMES.get(raw)

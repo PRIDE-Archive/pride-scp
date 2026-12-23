@@ -477,10 +477,23 @@ pub(crate) fn extract_channel_rows(
         } else {
             String::new()
         };
-        // A row is a cell only when it has an identity and, if the table
-        // annotates biology, a biological annotation.
-        let is_cell =
-            !identity.is_empty() && (annotation_cols.is_empty() || !annotation.is_empty());
+        // Reserved blank/empty/QC rows are never biological cell identities. Keep
+        // them unassigned so carrier inference can fail closed instead of
+        // silently turning a blank into a single-cell mapping.
+        let blank_annotation = Regex::new(
+            r"(?i)(?:^|[;=,_ -])(?:blank|empty|unused|not used|wash|buffer|qc|quality control)(?:$|[;=,_ -])",
+        )
+        .expect("static blank annotation regex")
+        .is_match(&annotation);
+        let blank_identity = Regex::new(
+            r"(?i)^(?:blank|empty|unused|wash|buffer|qc|quality[_ -]?control)(?:[_ .-]|$)",
+        )
+        .expect("static blank identity regex")
+        .is_match(&identity);
+        let is_cell = !identity.is_empty()
+            && !blank_identity
+            && !blank_annotation
+            && (annotation_cols.is_empty() || !annotation.is_empty());
         let cell_key = if is_cell { identity } else { String::new() };
         if !cell_key.is_empty() && !seen_keys.insert(cell_key.clone()) {
             return None; // identities must be unique across the table
@@ -1667,6 +1680,20 @@ mod tests {
         assert_eq!(blank, BTreeSet::from(["126", "127C"]));
     }
 
+    #[test]
+    fn blank_and_qc_rows_never_become_cell_mappings() {
+        let t = format!(
+            "Channel\tFile Name\tPlate\tWell\tSample Type\n127N\t{RAW_A}\t1\tA1\tblank\n128N\t{RAW_A}\t1\tA2\tQC\n129N\t{RAW_A}\t1\tA3\tcell\n"
+        );
+        let rows = extract_channel_rows(&t, "s", &raws(&[RAW_A])).unwrap();
+        let cells = rows
+            .iter()
+            .filter(|r| !r.cell_key.is_empty())
+            .map(|r| r.channel.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(cells, vec!["129N"]);
+        assert_eq!(rows.iter().filter(|r| r.cell_key.is_empty()).count(), 2);
+    }
     #[test]
     fn rejects_tables_without_exact_raw_names_or_channels() {
         let no_raw = "Channel\tFile Name\tWell\n127N\tother.raw\tA1\n128N\tother.raw\tA2\n";
