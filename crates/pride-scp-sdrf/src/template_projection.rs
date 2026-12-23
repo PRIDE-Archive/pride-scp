@@ -519,7 +519,12 @@ fn explicit_run_label_values(
         if file.is_empty() || !file_set.contains(&file) {
             continue;
         }
-        let column = label.column.to_ascii_lowercase();
+        let column = label
+            .column
+            .rsplit_once("||")
+            .map(|(_, header)| header)
+            .unwrap_or(label.column.as_str())
+            .to_ascii_lowercase();
         let field = if column == "replicate"
             || column.contains("biological replicate")
             || column.contains("biological_replicate")
@@ -591,7 +596,13 @@ fn explicit_run_label_free_values(
     let mut columns = BTreeMap::<String, BTreeSet<String>>::new();
     for label in labels {
         let file = label.data_file.trim().to_ascii_lowercase();
-        let column = label.column.trim().to_ascii_lowercase();
+        let column = label
+            .column
+            .trim()
+            .rsplit_once("||")
+            .map(|(_, header)| header)
+            .unwrap_or(label.column.trim())
+            .to_ascii_lowercase();
         let negative_treatment = label.value.trim() == "-"
             && (column.contains("tetracyclin")
                 || column.contains("antibiotic")
