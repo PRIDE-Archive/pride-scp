@@ -180,7 +180,7 @@ def table_labels(rows: list[list[str]], known: dict[str, str], stems: dict[str, 
         # numbers are measurements (MaxQuant summary.txt), not labels.
         # Numbers mean something only under a label header (replicate,
         # fraction, sample); other number columns are search statistics.
-        numeric = all(NUMBER.fullmatch(v) for v in values)
+        numeric = all(NUMBER.fullmatch(v) for v in values if v != "-")
         if len(values) < 2 or (numeric and (len(values) > MAX_NUMERIC_LABELS or not LABEL_HEADER.search(name))):
             bad.add(name)
     return [t for t in out if t[1] not in bad]

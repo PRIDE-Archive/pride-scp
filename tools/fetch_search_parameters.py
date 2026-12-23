@@ -1180,10 +1180,7 @@ def read_mzid_head(url: str, size: int, gz: bool, limit: int) -> bytes:
 def file_url(item: dict) -> str:
     urls = [loc.get("value", "") for loc in item.get("publicFileLocations", [])]
     url = next((u for u in urls if u.startswith("ftp://")), "") or next(iter(urls), "")
-    # Range-heavy search-source reads use the plain HTTP PRIDE mirror. It has
-    # the same public objects as HTTPS but avoids the repeated TLS handshake
-    # that makes large archives prone to transient connection refusals.
-    return archives.http_url(url).replace(" ", "%20")
+    return archives.https_url(url).replace(" ", "%20")
 
 
 def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.Namespace) -> dict:

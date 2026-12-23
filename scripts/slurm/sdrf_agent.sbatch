@@ -104,6 +104,7 @@ BINDS=()
 declare -A BOUND=()
 BIN_DIR=
 if [ -f "$PRIDE_SCP_BIN" ]; then BIN_DIR=$(dirname "$PRIDE_SCP_BIN"); fi
+if [ -n "${PRIDE_SCP_TOOLS_DIR:-}" ]; then PRIDE_SCP_TOOLS_DIR=$(cd "$PRIDE_SCP_TOOLS_DIR" && pwd -P); fi
 for d in "$INPUT_BUNDLE" "$OUT" "$ANNOTATIONS" "$(dirname "$ACCESSIONS")" "$TEMP" \
          ${RESOLVED_SDRF_DIR:+"$RESOLVED_SDRF_DIR"} ${DESIGN_DISCOVERY_DIR:+"$DESIGN_DISCOVERY_DIR"} \
          ${PRIDEQC_WORK_DIR:+"$PRIDEQC_WORK_DIR"} ${ONTOLOGY_LABELS:+"$(dirname "$ONTOLOGY_LABELS")"} \
