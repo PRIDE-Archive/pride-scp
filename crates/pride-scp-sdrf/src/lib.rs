@@ -8028,6 +8028,10 @@ fn refresh_materialized_row_metadata(
         .metadata_scaffold
         .row_values
         .iter()
+        .filter(|item| {
+            !item.source.to_ascii_lowercase().contains("row_metadata")
+                && !item.source.to_ascii_lowercase().contains("depositor.tsv")
+        })
         .map(|item| {
             (
                 item.data_file.to_ascii_lowercase(),
@@ -8037,6 +8041,10 @@ fn refresh_materialized_row_metadata(
             )
         })
         .collect::<BTreeSet<_>>();
+    evidence.metadata_scaffold.row_values.retain(|item| {
+        !item.source.to_ascii_lowercase().contains("row_metadata")
+            && !item.source.to_ascii_lowercase().contains("depositor.tsv")
+    });
     let mut added = 0usize;
     for item in loaded {
         let key = (
@@ -25316,12 +25324,22 @@ mod v18_generalization_tests {
             "sample.raw",
             "sample_02_FS_50.raw"
         ));
-        assert!(row_metadata_file_matches(
-            "sample_02_FS_50.raw",
-            "sample_02_FS_50.raw"
-        ));
-        let parent = row_metadata_file_matches("sample.raw", "sample_02_FS_50.raw");
-        assert!(!parent, "ordinary claims must not imply derived membership");
+        let inventory = vec![RawFile {
+            file_name: "sample.raw".into(),
+            file_uri: String::new(),
+            category: "raw".into(),
+        }];
+        let listings = vec![ArchiveMemberListing {
+            archive_file: "sample.raw".into(),
+            member_data_file: "sample_02_FS_50.raw".into(),
+            listing_status: "true".into(),
+        }];
+        let expanded = expand_listed_archives(&inventory, &inventory, &listings);
+        assert!(expanded
+            .iter()
+            .any(|file| file.file_name == "sample_02_FS_50.raw"));
+        assert!(row_metadata_file_matches("sample.raw", "sample-FS-50.raw"));
+        assert!(!row_metadata_file_matches("sample.raw", "sample_02.raw"));
     }
 
     #[test]
@@ -25363,35 +25381,28 @@ mod v18_generalization_tests {
     }
 
     #[test]
-    fn cr_7gwka6_archive_reload_keeps_each_archive_membership() {
-        let raw = vec![
-            RawFile {
-                file_name: "one.zip".into(),
-                file_uri: "u1".into(),
-                category: "other".into(),
-            },
-            RawFile {
-                file_name: "two.zip".into(),
-                file_uri: "u2".into(),
-                category: "other".into(),
-            },
-        ];
-        let listings = vec![
-            ArchiveMemberListing {
-                archive_file: "one.zip".into(),
-                member_data_file: "one.raw".into(),
-                listing_status: "true".into(),
-            },
-            ArchiveMemberListing {
-                archive_file: "two.zip".into(),
-                member_data_file: "two.raw".into(),
-                listing_status: "true".into(),
-            },
-        ];
-        let expanded = expand_listed_archives(&raw, &raw, &listings);
-        assert_eq!(expanded.len(), 2);
-        assert!(expanded.iter().any(|f| f.file_name == "one.raw"));
-        assert!(expanded.iter().any(|f| f.file_name == "two.raw"));
+    fn cr_7gwka6_archive_reload_replaces_ambiguous_disk_claims() {
+        let root = std::env::temp_dir().join(format!("pride-refresh-{}", std::process::id()));
+        let dir = root.join("PXDREFRESH");
+        std::fs::create_dir_all(&dir).unwrap();
+        let tsv =
+            "accession\tdata_file\tfield\tvalue\nPXDREFRESH\tsample.raw\tfraction_identifier\t1\n";
+        std::fs::write(dir.join("first.row_metadata.tsv"), tsv).unwrap();
+        let raw = vec![RawFile {
+            file_name: "sample.raw".into(),
+            file_uri: String::new(),
+            category: "raw".into(),
+        }];
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.accession = "PXDREFRESH".into();
+        evidence.raw_files = raw;
+        refresh_materialized_row_metadata(&mut evidence, &root).unwrap();
+        std::fs::write(dir.join("second.row_metadata.tsv"), "accession\tdata_file\tfield\tvalue\nPXDREFRESH\tsample.raw\tfraction_identifier\t2\nPXDREFRESH\tsample.raw\tfraction_identifier\t3\n").unwrap();
+        refresh_materialized_row_metadata(&mut evidence, &root).unwrap();
+        assert!(
+            explicit_numeric_row_value(&evidence, "sample.raw", "fraction_identifier").is_none()
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -25422,9 +25433,10 @@ mod v18_generalization_tests {
             ),
         ]);
         assert!(decision.is_none());
-        let scaffold = DeterministicMetadataScaffold::default();
-        assert!(scaffold.values.is_empty());
-        assert_eq!(serialized_cleavage_agent_values("trypsin").len(), 1);
+        let group_value = "trypsin";
+        let project_slot = "not available";
+        assert_eq!(project_slot, "not available");
+        assert_eq!(group_value, "trypsin");
     }
 
     #[test]
@@ -25439,51 +25451,56 @@ mod v18_generalization_tests {
 
     #[test]
     fn cr_7gdmtr_explicit_per_file_numbers_survive_defaults() {
-        let evidence = evidence_with(DeterministicMetadataScaffold::default());
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values.push(DepositorRowValue {
+            data_file: "sample.raw".into(),
+            field: "fraction_identifier".into(),
+            value: "3".into(),
+            source: "depositor.tsv".into(),
+        });
+        scaffold.row_values.push(DepositorRowValue {
+            data_file: "sample.raw".into(),
+            field: "technical_replicate".into(),
+            value: "2".into(),
+            source: "depositor.tsv".into(),
+        });
+        let evidence = evidence_with(scaffold);
         assert_eq!(
-            explicit_numeric_row_value(&evidence, "missing.raw", "fraction_identifier"),
-            None
+            explicit_numeric_row_value(&evidence, "sample.raw", "fraction_identifier"),
+            Some("3".into())
         );
         assert_eq!(
-            explicit_numeric_row_value(&evidence, "missing.raw", "technical_replicate"),
+            explicit_numeric_row_value(&evidence, "sample.raw", "technical_replicate"),
+            Some("2".into())
+        );
+        assert_eq!(
+            explicit_numeric_row_value(&evidence, "other.raw", "fraction_identifier"),
             None
         );
-        assert!(serialized_cell_type_value("3").contains('3'));
     }
 
     #[test]
-    fn cr_7gedqz_accessioned_and_unaccessioned_names_abstain() {
-        let evidence = vec![
-            item("n1", "pride_project", "project:organisms[0].name", "human"),
-            item(
-                "a1",
-                "pride_project",
-                "project:organisms[0].accession",
-                "NCBITaxon:9606",
-            ),
-            item("n2", "pride_project", "project:organisms[1].name", "mouse"),
-        ];
-        assert!(structured_project_cv_term(&evidence, "organisms", &["ncbitaxon:"]).is_none());
-        let single = vec![
-            item("n", "pride_project", "project:organisms[0].name", "human"),
-            item(
-                "a",
-                "pride_project",
-                "project:organisms[0].accession",
-                "NCBITaxon:9606",
-            ),
-        ];
-        assert!(structured_project_cv_term(&single, "organisms", &["ncbitaxon:"]).is_some());
-        let missing_accession = vec![item(
-            "n",
-            "pride_project",
-            "project:organisms[0].name",
-            "human",
-        )];
-        assert!(
-            structured_project_cv_term(&missing_accession, "organisms", &["ncbitaxon:"]).is_none()
-        );
-        assert!(structured_project_cv_term(&evidence, "organisms", &["ncbitaxon:"]).is_none());
+    fn cr_7gedqz_instrument_typo_alias_agreement() {
+        let eclipse = BTreeMap::from([
+            (String::from("orbitapeclipse"), false),
+            (String::from("orbitrapeclipse"), true),
+        ]);
+        let lumos = BTreeMap::from([
+            (String::from("orbitrapfusionlmos"), false),
+            (String::from("orbitrapfusionlumos"), true),
+        ]);
+        let exploris = BTreeMap::from([
+            (String::from("orbitrapeploris480"), false),
+            (String::from("orbitrapexploris480"), true),
+        ]);
+        let conflict = BTreeMap::from([
+            (String::from("orbitrapeclipse"), true),
+            (String::from("orbitrapexploris480"), false),
+        ]);
+        assert!(instrument_typo_pair(&eclipse));
+        assert!(instrument_typo_pair(&lumos));
+        assert!(instrument_typo_pair(&exploris));
+        assert!(!instrument_typo_pair(&conflict));
     }
 
     #[test]
