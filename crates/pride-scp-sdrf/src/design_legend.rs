@@ -930,6 +930,20 @@ fn numbers_supported(value: &str, label: &str, quote: &str) -> bool {
     number_tokens(value).is_subset(&have)
 }
 
+fn acquisition_label_supported(value: &str) -> bool {
+    let v = value.trim().to_ascii_uppercase();
+    [
+        "TMT",
+        "ITRAQ",
+        "SILAC",
+        "DIMETHYL",
+        "LABEL FREE",
+        "LABEL-FREE",
+    ]
+    .iter()
+    .any(|prefix| v.starts_with(prefix) && v.len() > prefix.len())
+}
+
 fn special_value_supported(column: &str, value: &str, support: &str) -> bool {
     let v = normalize(value);
     let has = |w: &str| support.contains(&format!(" {w} "));
@@ -1556,6 +1570,11 @@ pub(crate) fn resolve_legend(
                         break;
                     }
                     value
+                } else if column == "comment[label]" && !acquisition_label_supported(&value) {
+                    rejected.push(format!(
+                        "{column}={value}: not a chemistry or channel acquisition label"
+                    ));
+                    break;
                 } else if !numbers_supported(&value, &label, &quote) {
                     rejected.push(format!(
                         "{column}={value}: a number of the value is not in the label or quote"
@@ -2649,5 +2668,54 @@ mod tests {
         assert!(!is_method_value("rapamycin"));
         assert!(numbers_supported("12 hours", "IFN_12hr_1", "a few hours"));
         assert!(!numbers_supported("24 hours", "IFN_12hr_1", "a few hours"));
+    }
+    #[allow(non_snake_case)]
+    #[test]
+    fn cr_7GWlnm_legend_prefix_gate_through_projection() {
+        let mut ctx = TemplateContext::default();
+        ctx.design_legend = Some(DesignLegend {
+            text: "Control and TMT126 samples were measured.".into(),
+            columns: vec!["C1".into()],
+            rules: vec![LegendRule {
+                column_key: "C1".into(),
+                match_kind: "exact".into(),
+                label: "Control".into(),
+                sdrf_column: "comment[label]".into(),
+                value: "Control".into(),
+                quote: "Control samples were measured.".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        ctx.run_labels = vec![
+            RunLabel {
+                data_file: "control.raw".into(),
+                column: "C1".into(),
+                value: "Control".into(),
+            },
+            RunLabel {
+                data_file: "tmt.raw".into(),
+                column: "C1".into(),
+                value: "TMT126".into(),
+            },
+        ];
+        let mut headers = vec!["comment[data file]".into(), "comment[label]".into()];
+        let mut rows = vec![
+            vec!["control.raw".into(), "not available".into()],
+            vec!["tmt.raw".into(), "not available".into()],
+        ];
+        let mut issues = Vec::new();
+        apply_design_legend_with(
+            &mut headers,
+            &mut rows,
+            &BTreeSet::new(),
+            &ctx,
+            &mut issues,
+            None,
+        );
+        assert_eq!(rows[0][1], "not available");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "design_legend_rule_rejected"));
     }
 }

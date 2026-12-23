@@ -594,9 +594,11 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
     if curated:
         publication_evidence.append(curated)
     supplement_evidence = []
+    supplement_refresh_complete = True
     for rec in europe_pmc_records(project.get("references") or []):
         query = rec.get("query", "")
         if rec.get("status") != "ok":
+            supplement_refresh_complete = False
             manifest.append({"url": query, "file": "", "bytes": 0, "status": rec.get("status", "")})
             continue
         abstract = re.sub(r"<[^>]+>", " ", rec.get("abstractText") or "")
@@ -607,6 +609,8 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         if not pmcid:
             continue
         members, status = supplement_tables(pmcid, args.max_supplement_mb << 20, args.max_table_mb << 20)
+        if status != "ok":
+            supplement_refresh_complete = False
         manifest.append({"url": f"{EUROPE_PMC}/{pmcid}/supplementaryFiles", "file": "", "bytes": 0, "status": f"{status}:{len(members)} tables"})
         for name, data in members:
             local = src_dir / f"supp_{pmcid}_{safe_name(name)}"
@@ -625,9 +629,9 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
     elif publication_path.exists():
         publication_path.unlink()
     supplement_path = acc_dir / f"{accession}.supplement.evidence.txt"
-    if supplement_evidence:
+    if supplement_refresh_complete and supplement_evidence:
         supplement_path.write_text("\n".join(supplement_evidence), encoding="utf-8")
-    elif supplement_path.exists():
+    elif supplement_refresh_complete and supplement_path.exists():
         supplement_path.unlink()
 
     with (src_dir / "manifest.tsv").open("w", newline="", encoding="utf-8") as handle:

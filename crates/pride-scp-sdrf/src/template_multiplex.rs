@@ -321,12 +321,15 @@ fn publication_pool_maps(paths: &[String]) -> Option<BTreeMap<String, Vec<(Strin
                 continue;
             }
             let entries = maps.entry(pool).or_default();
-            if entries.iter().any(|(c, _)| c == &channel)
-                || entries.iter().any(|(_, s)| s == &sample)
+            if entries
+                .iter()
+                .any(|(c, s)| (c == &channel && s != &sample) || (s == &sample && c != &channel))
             {
                 return None;
             }
-            entries.push((channel, sample));
+            if !entries.iter().any(|(c, s)| c == &channel && s == &sample) {
+                entries.push((channel, sample));
+            }
         }
     }
     let complete = maps.len() >= 1
@@ -401,16 +404,44 @@ pub(crate) fn expand_multiplex_rows(
     for row in rows {
         let pool_assignments = pool_maps.as_ref().and_then(|maps| {
             let data_file = row.get(data_i)?;
-            let pool = Regex::new(r"(?i)\bPOOL\d+\b")
-                .ok()?
-                .find(data_file)?
-                .as_str()
-                .to_ascii_uppercase();
+            let pool = data_file.char_indices().find_map(|(start, _)| {
+                let candidate = &data_file[start..];
+                let end = candidate
+                    .char_indices()
+                    .find(|(_, c)| !c.is_ascii_alphanumeric())
+                    .map(|(i, _)| i)
+                    .unwrap_or(candidate.len());
+                let token = &candidate[..end];
+                (token.len() >= 5
+                    && token[..4].eq_ignore_ascii_case("POOL")
+                    && token[4..].chars().all(|c| c.is_ascii_digit())
+                    && (start == 0
+                        || !data_file[..start]
+                            .chars()
+                            .next_back()
+                            .is_some_and(|c| c.is_ascii_alphanumeric()))
+                    && (start + end == data_file.len()
+                        || !data_file[start + end..]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphanumeric())))
+                .then(|| token.to_ascii_uppercase())
+            })?;
             maps.get(&pool)
         });
         pool_row_assignments.push(pool_assignments.cloned());
     }
-    let pool_mapped = pool_maps.is_some() && pool_row_assignments.iter().all(Option::is_some);
+    let pool_mapped = pool_maps.is_some()
+        && source.starts_with("TMT")
+        && labels.len() == 6
+        && labels
+            .iter()
+            .map(|label| label.trim_start_matches("TMT"))
+            .collect::<BTreeSet<_>>()
+            == ["126", "127", "128", "129", "130", "131"]
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        && pool_row_assignments.iter().all(Option::is_some);
     let row_assignments = if pool_mapped {
         pool_row_assignments
     } else {
@@ -681,5 +712,127 @@ mod tests {
         assert_eq!(labels.len(), 3);
         let (_, labels) = channels("silac with lys4/arg6 and lys8/arg10").unwrap();
         assert_eq!(labels.len(), 3);
+    }
+    #[test]
+    fn cr_7GWloL_pool_token_boundaries_through_expansion() {
+        let facts = ProjectFacts {
+            quantification_methods: vec!["TMT 6-plex".into()],
+            ..Default::default()
+        };
+        let headers = vec![
+            "source name".into(),
+            "assay name".into(),
+            "comment[data file]".into(),
+            "comment[label]".into(),
+        ];
+        let path = std::env::temp_dir().join(format!("pool-boundary-{}", std::process::id()));
+        let text = "Table 2\nSample table of two TMT-sixplex pools.\n1 A 126 POOL1 tissue\n2 B 127 POOL1 tissue\n3 C 128 POOL1 tissue\n4 D 129 POOL1 tissue\n5 E 130 POOL1 tissue\n6 F 131 POOL1 tissue\n";
+        std::fs::write(&path, text).unwrap();
+        let mapped_rows = vec![
+            vec![
+                "old".into(),
+                "assay".into(),
+                "run_POOL1_F1.raw".into(),
+                "na".into(),
+            ],
+            vec![
+                "old".into(),
+                "assay".into(),
+                "run-POOL1-F1.raw".into(),
+                "na".into(),
+            ],
+            vec![
+                "old".into(),
+                "assay".into(),
+                "run.POOL1.F1.raw".into(),
+                "na".into(),
+            ],
+        ];
+        let (out, issues) = expand_multiplex_rows(
+            &headers,
+            &mapped_rows,
+            &facts,
+            &[path.display().to_string()],
+        )
+        .unwrap();
+        assert_eq!(out.len(), 18);
+        assert!(out
+            .iter()
+            .any(|row| row[0] == "A tissue" && row[3] == "TMT126"));
+        assert!(out
+            .iter()
+            .any(|row| row[0] == "F tissue" && row[3] == "TMT131"));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "template_multiplex_sample_map_applied"));
+        assert!(!issues
+            .iter()
+            .any(|issue| issue.code == "template_multiplex_sample_map_unresolved"));
+
+        let embedded = vec![vec![
+            "old".into(),
+            "assay".into(),
+            "run_POOL1A_F1.raw".into(),
+            "na".into(),
+        ]];
+        let (out, issues) =
+            expand_multiplex_rows(&headers, &embedded, &facts, &[path.display().to_string()])
+                .unwrap();
+        assert_eq!(out[0][0], "old TMT126");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "template_multiplex_rows_expanded"));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "template_multiplex_sample_map_unresolved"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[allow(non_snake_case)]
+    #[test]
+    fn cr_7GWloU_publication_map_rejected_for_tmt10() {
+        let path = std::env::temp_dir().join(format!("pool-kit-{}", std::process::id()));
+        let text = "Table 2\nSample table of two TMT-sixplex pools.\n1 A 126 POOL1 tissue\n2 B 127 POOL1 tissue\n3 C 128 POOL1 tissue\n4 D 129 POOL1 tissue\n5 E 130 POOL1 tissue\n6 F 131 POOL1 tissue\n";
+        std::fs::write(&path, text).unwrap();
+        let facts = ProjectFacts {
+            quantification_methods: vec!["TMT 10-plex".into()],
+            ..Default::default()
+        };
+        let headers = vec![
+            "source name".into(),
+            "assay name".into(),
+            "comment[data file]".into(),
+            "comment[label]".into(),
+        ];
+        let rows = vec![vec![
+            "original".into(),
+            "assay".into(),
+            "run_POOL1.raw".into(),
+            "na".into(),
+        ]];
+        let (out, issues) =
+            expand_multiplex_rows(&headers, &rows, &facts, &[path.display().to_string()]).unwrap();
+        assert_eq!(out.len(), 10);
+        assert!(out.iter().all(|row| row[0].starts_with("original TMT")));
+        assert!(out.iter().all(|row| ![
+            "A tissue", "B tissue", "C tissue", "D tissue", "E tissue", "F tissue"
+        ]
+        .contains(&row[0].as_str())));
+        assert_eq!(issues[1].code, "template_multiplex_sample_map_unresolved");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn identical_pool_rows_are_deduplicated_but_conflicts_rejected() {
+        let path = std::env::temp_dir().join(format!("pool-regression-{}", std::process::id()));
+        let text = "Table 2\nSample table of two TMT-sixplex pools.\n1 A 126 POOL1 tissue\n2 B 127 POOL1 tissue\n3 C 128 POOL1 tissue\n4 D 129 POOL1 tissue\n5 E 130 POOL1 tissue\n6 F 131 POOL1 tissue\n";
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(
+            publication_pool_maps(&[path.display().to_string(), path.display().to_string()])
+                .unwrap()["POOL1"]
+                .len(),
+            6
+        );
+        std::fs::remove_file(path).unwrap();
     }
 }

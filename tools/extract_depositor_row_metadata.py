@@ -625,14 +625,34 @@ def loose_key(stem: str) -> str:
 
 
 def resolve(name: str, known: dict[str, str], stems: dict[str, str]) -> str | None:
+    return resolve_explicit(name, known, stems) or resolve_short_token(name, stems)
+
+
+def _resolve_parts(name: str) -> tuple[str, str]:
     lower = name.strip().rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
-    stem = ACQUISITION.sub("", lower)
-    return (
-        known.get(lower)
-        or stems.get(stem)
-        or stems.get(LOOSE_PREFIX + loose_key(stem))
-        or stems.get(SHORT_PREFIX + stem)
-    )
+    return lower, ACQUISITION.sub("", lower)
+
+
+def resolve_explicit(name: str, known: dict[str, str], stems: dict[str, str]) -> str | None:
+    """Resolve a value that spells out an acquisition name (exact, stem or
+    separator-insensitive stem), excluding short sample-token matches."""
+    lower, stem = _resolve_parts(name)
+    return known.get(lower) or stems.get(stem) or stems.get(LOOSE_PREFIX + loose_key(stem))
+
+
+def resolve_short_token(name: str, stems: dict[str, str]) -> str | None:
+    _, stem = _resolve_parts(name)
+    return stems.get(SHORT_PREFIX + stem)
+
+
+def column_file_hits(values: list[str], resolver, explicit_resolver) -> tuple[int, int]:
+    """(explicit filename hits, all hits) for ranking candidate file columns.
+
+    Explicit filename matches outrank short sample-token matches, so a
+    ``Sample ID`` column of ``SAMPLE01``-style tokens cannot displace a
+    ``Raw file`` column that names the acquisitions."""
+    hits = [v for v in values if resolver(v)]
+    return sum(1 for v in hits if explicit_resolver(v)), len(hits)
 
 
 def resolve_run_label(
@@ -832,7 +852,7 @@ def file_column(rows: list[list[str]], known: dict[str, str], stems: dict[str, s
     The header row is the row above the first value that names a file, so
     that title rows above the header are skipped.
     """
-    best, best_hits = None, 0
+    best, best_hits = None, (0, 0)
     width = max((len(r) for r in rows[:21 + FILE_COLUMN_SCAN_ROWS]), default=0)
     for col in range(width):
         first = next(
@@ -843,9 +863,13 @@ def file_column(rows: list[list[str]], known: dict[str, str], stems: dict[str, s
             continue
         body = rows[first: first + FILE_COLUMN_SCAN_ROWS]
         values = [r[col] for r in body if col < len(r) and r[col].strip()]
-        hits = sum(1 for v in values if resolve(v, known, stems))
-        if hits >= 3 and hits * 2 >= len(values) and hits > best_hits:
-            best, best_hits = (first - 1, col), hits
+        explicit, hits = column_file_hits(
+            values,
+            lambda v: resolve(v, known, stems),
+            lambda v: resolve_explicit(v, known, stems),
+        )
+        if hits >= 3 and hits * 2 >= len(values) and (explicit, hits) > best_hits:
+            best, best_hits = (first - 1, col), (explicit, hits)
     return best
 
 
@@ -1091,10 +1115,18 @@ def extract(
         # Preserve arbitrary SDRF factor columns from depositor design tables.
         # Their names are semantic evidence, so keep the exact factor name and
         # let the Rust projection layer add the corresponding output column.
+        # Duplicate factor headers are all read: the per-file conflict check
+        # below then rejects disagreeing values instead of keeping the last
+        # column silently, and agreeing duplicates still give one value.
+        duplicate_factor_cols: list[tuple[str, int]] = []
         for i, c in enumerate(raw_header):
             match = FACTOR_HEADER.match(c)
             if match:
-                field_cols[f"factor value[{match.group(1).strip()}]"] = i
+                key = f"factor value[{match.group(1).strip()}]"
+                if key in field_cols:
+                    duplicate_factor_cols.append((key, i))
+                else:
+                    field_cols[key] = i
         range_col = next((i for i, c in enumerate(header) if RANGE_HEADER.match(c)), None)
         archive_col = next((i for i, c in enumerate(header) if ARCHIVE_HEADER.match(c)), None)
         embedded = embedded_fraction_values(rows, header_row, file_col, known, stems)
@@ -1145,7 +1177,7 @@ def extract(
             tail = cell(range_col)
             archive = known.get(cell(archive_col).lower(), "")
             if tail.lower() not in BLANK and archive and name:
-                for field, col in field_cols.items():
+                for field, col in [*field_cols.items(), *duplicate_factor_cols]:
                     value = cell(col)
                     if value.lower() in BLANK:
                         continue
@@ -1165,7 +1197,7 @@ def extract(
             data_file = resolve(name, known, stems) or (name if archive else None)
             if not data_file:
                 continue
-            for field, col in field_cols.items():
+            for field, col in [*field_cols.items(), *duplicate_factor_cols]:
                 value = cell(col)
                 if value.lower() in BLANK:
                     continue

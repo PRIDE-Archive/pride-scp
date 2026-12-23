@@ -464,6 +464,16 @@ pub(crate) fn contextual_sample_organism(facts: &ProjectFacts) -> Option<String>
     if !host_context {
         return None;
     }
+    // A separately measured pathogen branch (an isolate analysed on its own)
+    // means the host is not the only sampled material, so the project-wide
+    // host fallback would mislabel the isolate rows.
+    let separate_branch = Regex::new(
+        r"\bseparately\s+(?:analy[sz]ed|measured|processed|digested)\b|\b(?:analy[sz]ed|measured|processed)\s+separately\b",
+    )
+    .expect("static separate-branch regex");
+    if separate_branch.is_match(&text) {
+        return None;
+    }
     let names = facts
         .organisms
         .iter()
@@ -693,7 +703,12 @@ fn explicit_run_label_values(
         if file.is_empty() || !file_set.contains(&file) {
             continue;
         }
-        let column = label.column.to_ascii_lowercase();
+        let column = label
+            .column
+            .rsplit_once("||")
+            .map(|(_, header)| header)
+            .unwrap_or(label.column.as_str())
+            .to_ascii_lowercase();
         let field = if column == "replicate"
             || column.contains("biological replicate")
             || column.contains("biological_replicate")
@@ -765,7 +780,13 @@ fn explicit_run_label_free_values(
     let mut columns = BTreeMap::<String, BTreeSet<String>>::new();
     for label in labels {
         let file = label.data_file.trim().to_ascii_lowercase();
-        let column = label.column.trim().to_ascii_lowercase();
+        let column = label
+            .column
+            .trim()
+            .rsplit_once("||")
+            .map(|(_, header)| header)
+            .unwrap_or(label.column.trim())
+            .to_ascii_lowercase();
         let negative_treatment = label.value.trim() == "-"
             && (column.contains("tetracyclin")
                 || column.contains("antibiotic")
@@ -1706,13 +1727,25 @@ fn acquisition_from_text(facts: &ProjectFacts) -> Option<(&'static str, String)>
     }
 }
 
+/// An evidence item that names two methods while comparing them (for example
+/// "DIA outperformed DDA") rather than stating that both were used.
+fn comparison_only_mention(text: &str) -> bool {
+    Regex::new(
+        r"\b(?:compared?|comparing|comparison|versus|vs\.?|rather than|instead of|unlike|in contrast to|outperform\w*|benchmark\w*|alternative to)\b",
+    )
+    .unwrap()
+    .is_match(text)
+}
+
 /// Recover a dataset-wide acquisition only when trusted publication or
-/// supplement evidence independently agrees on one method.  Evidence that
-/// merely mentions both methods, or unrelated evidence with no method, is
-/// ignored rather than treated as a contradiction.
+/// supplement evidence independently agrees on one method.  An item that
+/// names both methods states that both were used (for example on distinct
+/// cohorts), so no project-wide value is given, unless the item only compares
+/// the methods. Unrelated evidence with no method is ignored.
 fn acquisition_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'static str, String)> {
     let mut hits = BTreeSet::new();
     let mut refs = BTreeSet::new();
+    let mut multiple_methods_used = false;
     let dda = Regex::new(r"data[- ]dependent|\bdda\b|\btop[- ]?\d{1,2}\b").unwrap();
     let dia = Regex::new(
         r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef|\b(?:hdmse|mse)\b|\ball[- ]ion\b",
@@ -1728,10 +1761,16 @@ fn acquisition_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'stat
         }
         let text = item.text.to_ascii_lowercase();
         let (d, i) = (dda.is_match(&text), dia.is_match(&text));
+        if d && i && !comparison_only_mention(&text) {
+            multiple_methods_used = true;
+        }
         if d ^ i {
             hits.insert(if d { "dda" } else { "dia" });
             refs.insert(item.id.clone());
         }
+    }
+    if multiple_methods_used {
+        return None;
     }
     (hits.len() == 1).then(|| {
         if hits.contains("dda") {
@@ -1776,6 +1815,7 @@ fn label_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'static str
     ];
     let mut hits = BTreeSet::new();
     let mut refs = BTreeSet::new();
+    let mut separate_label_branches = false;
     for item in evidence {
         let source = format!("{} {}", item.source_kind, item.source_label).to_ascii_lowercase();
         if !(source.contains("publication")
@@ -1790,12 +1830,17 @@ fn label_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'static str
             .filter(|(_, re, _)| re.is_match(&text))
             .map(|(n, _, _)| *n)
             .collect();
+        // Two chemistries in one item: both were used, unless the item only
+        // compares them.
+        if found.len() >= 2 && !comparison_only_mention(&text) {
+            separate_label_branches = true;
+        }
         if found.len() == 1 {
             hits.insert(found[0]);
             refs.insert(item.id.clone());
         }
     }
-    if hits.len() != 1 {
+    if separate_label_branches || hits.len() != 1 {
         return None;
     }
     let name = hits.iter().next().copied().unwrap();
@@ -1835,9 +1880,34 @@ pub(crate) fn branch_instrument_from_protocol(
             "mzXML file matched the protocol's explicit Autoflex acquisition".into(),
         ));
     }
+    let tmt_instruments = protocol
+        .split(['.', ';', '!'])
+        .filter(|clause| clause.contains("tandem-mass-tag") || clause.contains("tmt"))
+        .flat_map(|clause| {
+            facts
+                .instruments
+                .iter()
+                .filter(|fact| clause.contains(&name_of(fact).to_ascii_lowercase()))
+                .filter_map(|fact| instrument_term(fact))
+        })
+        .collect::<BTreeSet<_>>();
+    if tmt_instruments.len() > 1 {
+        return None;
+    }
+    if let Some(instrument) = tmt_instruments.into_iter().next() {
+        if file.contains("tmt") || data_file.to_ascii_lowercase().ends_with(".sf3") {
+            return Some((
+                instrument,
+                "TMT filename branch matched the linked protocol instrument".into(),
+            ));
+        }
+    }
+
     let q_exactive_hfx = (protocol.contains("q-exactive hf-x")
         || protocol.contains("q exactive hf-x"))
-        && (file.contains("tmt") || data_file.to_ascii_lowercase().ends_with(".sf3"));
+        && (file.contains("tmt") || data_file.to_ascii_lowercase().ends_with(".sf3"))
+        && (protocol.contains("tandem-mass-tag") || protocol.contains("tmt"))
+        && !protocol.contains("fusion lumos");
     if q_exactive_hfx {
         return Some((
             "NT=Q Exactive HF-X;AC=MS:1002877".into(),
@@ -1909,7 +1979,8 @@ fn add_proven_instrument_filename_families(
 ) {
     let token_re =
         Regex::new(r"(?:^|_)([A-Za-z]+[0-9]+)(?:_|\.)").expect("static filename token regex");
-    let mut families: HashMap<String, (String, String, usize)> = HashMap::new();
+    let mut families: BTreeMap<String, BTreeMap<String, (String, BTreeSet<String>)>> =
+        BTreeMap::new();
     for ((file, field), (value, source)) in table.iter() {
         if field != "instrument" {
             continue;
@@ -1918,38 +1989,57 @@ fn add_proven_instrument_filename_families(
             .captures_iter(file)
             .map(|capture| capture[1].to_ascii_lowercase())
         {
-            let entry = families
-                .entry(token)
-                .or_insert_with(|| (value.clone(), source.clone(), 0));
-            if entry.0 == *value {
-                entry.2 += 1;
-            } else {
-                entry.2 = 0;
-            }
+            let models = families.entry(token).or_default();
+            let entry = models
+                .entry(value.clone())
+                .or_insert_with(|| (source.clone(), BTreeSet::new()));
+            entry.1.insert(file.clone());
         }
     }
-    let proven: Vec<(String, String, String)> = families
+    let proven: BTreeMap<String, (String, String)> = families
         .into_iter()
-        .filter(|(_, (_, _, count))| *count >= 2)
-        .map(|(token, (value, source, _))| (token, value, source))
+        .filter_map(|(token, models)| {
+            let eligible = models
+                .into_iter()
+                .filter(|(_, (_, files))| files.len() >= 2)
+                .collect::<Vec<_>>();
+            (eligible.len() == 1).then(|| {
+                let (value, (source, _)) = eligible.into_iter().next().unwrap();
+                (token, (value, source))
+            })
+        })
         .collect();
     for file in files {
         let lower = file.to_ascii_lowercase();
         if table.contains_key(&(lower.clone(), "instrument".into())) {
             continue;
         }
-        let Some((token, value, source)) = proven.iter().find(|(token, _, _)| {
-            lower
-                .split('_')
-                .any(|part| part.eq_ignore_ascii_case(token))
-        }) else {
+        let models = proven
+            .iter()
+            .filter(|(token, _)| {
+                lower
+                    .split('_')
+                    .any(|part| part.eq_ignore_ascii_case(token))
+            })
+            .map(|(_, (value, _))| value.clone())
+            .collect::<BTreeSet<_>>();
+        if models.len() != 1 {
             continue;
-        };
+        }
+        let token = proven
+            .iter()
+            .find(|(token, (value, _))| {
+                lower
+                    .split('_')
+                    .any(|part| part.eq_ignore_ascii_case(token))
+                    && models.contains(value)
+            })
+            .unwrap();
         table.insert(
             (lower, "instrument".into()),
             (
-                value.clone(),
-                format!("{source}; repeated filename family {token}"),
+                token.1 .0.clone(),
+                format!("{}; repeated filename family {}", token.1 .1, token.0),
             ),
         );
     }
@@ -2738,6 +2828,10 @@ fn repeated_suffix_replicates(
                 .extend([base_file.clone(), file.clone()]);
         }
         if groups.len() >= 2 && groups.values().all(|members| members.len() == 2) {
+            let unique_members = groups.values().flatten().collect::<BTreeSet<_>>();
+            if unique_members.len() != groups.values().flatten().count() {
+                return HashMap::new();
+            }
             let mut out = HashMap::new();
             for members in groups.values() {
                 out.insert(members[0].clone(), "1".into());
@@ -2889,9 +2983,38 @@ fn singleton_technical_replicates(
     files: &[String],
     repeated: &HashMap<String, String>,
     injection_tech_reps: bool,
+    declared: Option<u32>,
 ) -> HashMap<String, String> {
     if !injection_tech_reps || repeated.is_empty() {
         return HashMap::new();
+    }
+    let expected_family_size = declared.unwrap_or(3) as usize;
+    let mut incomplete_family_members = BTreeSet::new();
+    let mut families = BTreeMap::<String, Vec<String>>::new();
+    let semantic_candidate =
+        Regex::new(r"(?i)^[a-z][a-z0-9]*-\d+_.+_\d+$").expect("static semantic candidate regex");
+    for file in files.iter().filter(|file| !repeated.contains_key(*file)) {
+        let stem = file_stem(file).to_ascii_lowercase();
+        if !semantic_candidate.is_match(&stem) {
+            continue;
+        }
+        if let Some((prefix, _)) = stem.rsplit_once('_') {
+            if prefix
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+            {
+                families
+                    .entry(prefix.into())
+                    .or_default()
+                    .push(file.clone());
+            }
+        }
+    }
+    for members in families.values() {
+        if !members.is_empty() && members.len() < expected_family_size {
+            incomplete_family_members.extend(members.iter().cloned());
+        }
     }
     let extensions = repeated
         .keys()
@@ -2925,6 +3048,7 @@ fn singleton_technical_replicates(
                 })
                 .unwrap_or(false)
         })
+        .filter(|file| !incomplete_family_members.contains(*file))
         .filter(|file| technical_replicate_number(file).is_none())
         .filter(|file| {
             let stem = file_stem(file).to_ascii_lowercase();
@@ -2965,6 +3089,14 @@ fn archive_bundle_technical_replicates(
                 == Some(expected)
         })
     {
+        return HashMap::new();
+    }
+    if !files.iter().all(|file| {
+        file.to_ascii_lowercase().ends_with(".7z")
+            || file.to_ascii_lowercase().ends_with(".zip")
+            || file.to_ascii_lowercase().ends_with(".tar")
+            || file.to_ascii_lowercase().ends_with(".tar.gz")
+    }) {
         return HashMap::new();
     }
     files
@@ -3911,10 +4043,11 @@ pub(crate) fn project_to_templates(
         .collect();
     let unique_file_set: BTreeSet<String> = unique_files.iter().cloned().collect();
     let run_label_organism = run_label_organisms(facts, &ctx.run_labels, &unique_files);
-    let mut explicit_run_values = explicit_run_label_values(&ctx.run_labels, &unique_files);
-    for (key, value) in explicit_run_label_free_values(&ctx.run_labels, &unique_files) {
-        explicit_run_values.entry(key).or_insert(value);
-    }
+    let explicit_run_values = explicit_run_label_values(&ctx.run_labels, &unique_files);
+    // A run table with treatment metadata but no labeling column is weak
+    // label-free evidence. It is kept apart from explicit table values and
+    // applies only when no protocol or publication label evidence exists.
+    let weak_label_free_values = explicit_run_label_free_values(&ctx.run_labels, &unique_files);
     let run_reps = run_token_replicates(&unique_files, tech_reps);
     let repeat_reps = paired_repeat_replicates(&unique_files, tech_reps);
     let sample_reps = sample_suffix_replicates(&unique_files, tech_reps);
@@ -3944,6 +4077,7 @@ pub(crate) fn project_to_templates(
         &unique_files,
         &proven_tech_reps,
         injection_tech_reps || technical_replicate_mentioned,
+        declared_tech_reps.flatten(),
     );
     let archive_bundle_reps = archive_bundle_technical_replicates(
         &unique_files,
@@ -4381,9 +4515,15 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "comment[label]" if is_missing(&existing) => {
-                    if let Some((label, source)) =
-                        explicit_run_values.get(&(data_file.to_ascii_lowercase(), name.clone()))
-                    {
+                    let key = (data_file.to_ascii_lowercase(), name.clone());
+                    // Strongest first: explicit run-table label, then protocol
+                    // or publication label evidence, then the weak label-free
+                    // inferences (treatment-only run table, no reagent word).
+                    if let Some((label, source)) = explicit_run_values.get(&key) {
+                        set(label.clone(), source.clone());
+                    } else if let Some((term, source)) = &generic_run_label {
+                        set(term.to_string(), source.clone());
+                    } else if let Some((label, source)) = weak_label_free_values.get(&key) {
                         set(label.clone(), source.clone());
                     } else if label_free_by_absence {
                         set(
@@ -4391,8 +4531,6 @@ pub(crate) fn project_to_templates(
                             "no labeling reagent word in the project record or data file names"
                                 .into(),
                         );
-                    } else if let Some((term, source)) = &generic_run_label {
-                        set(term.to_string(), source.clone());
                     }
                 }
                 "comment[label]" => {
@@ -4663,7 +4801,6 @@ pub(crate) fn project_to_templates(
     // accepts it when it is absent.
     let unresolved_recommended: Vec<String> = columns
         .iter()
-        .filter(|c| c.name != "comment[technical replicate]")
         .filter(|c| !c.is_required() && c.is_recommended() && c.forbids_not_available())
         .map(|c| c.name.clone())
         .collect();
@@ -4814,7 +4951,6 @@ fn drop_partial_unresolved_optional_columns(
 ) -> Vec<String> {
     let dropped: Vec<String> = columns
         .iter()
-        .filter(|c| c.name != "comment[technical replicate]")
         .filter(|c| !c.is_required() && c.forbids_not_available())
         .filter(|c| {
             let positions: Vec<usize> = headers
@@ -7457,7 +7593,8 @@ mod tests {
                 "Samples were run in technical triplicates.",
                 &["sample_TR1.raw", "sample_unknown.raw"],
             ),
-            Some(vec!["1".to_string(), "not available".to_string()])
+            // GWkBz: ms-proteomics forbids `not available` in this column, so it is omitted.
+            None
         );
         // File-level evidence still gives the number.
         assert_eq!(
@@ -7470,14 +7607,10 @@ mod tests {
         // A RunN token gives the number only inside a replicate run group
         // and only with injection-scope wording.
         let runs = ["S1_Run1.raw", "S1_Run2.raw", "S1_Run3.raw", "S1.mzML"];
+        // GWkBz: the schema forbids `not available` in this column, so it is omitted.
         assert_eq!(
             technical_replicate_column("Samples were run in technical triplicates.", &runs),
-            Some(vec![
-                "1".to_string(),
-                "2".to_string(),
-                "3".to_string(),
-                "not available".to_string()
-            ])
+            None
         );
         assert_eq!(
             technical_replicate_column("Peptides were separated on a column.", &runs),
@@ -7489,10 +7622,8 @@ mod tests {
                 "Samples were run in technical triplicates.",
                 &["A_Run1.raw", "B_Run2.raw"]
             ),
-            Some(vec![
-                "not available".to_string(),
-                "not available".to_string(),
-            ])
+            // GWkBz: ms-proteomics forbids `not available` in this column, so it is omitted.
+            None
         );
         assert_eq!(
             technical_replicate_column(
@@ -7520,10 +7651,8 @@ mod tests {
                 "Samples were run in technical triplicates.",
                 &["S_Run1_Run3.raw", "S_Run2_Run3.raw"]
             ),
-            Some(vec![
-                "not available".to_string(),
-                "not available".to_string(),
-            ])
+            // GWkBz: an all-unresolved column is omitted.
+            None
         );
         assert_eq!(
             technical_replicate_column(
@@ -7609,9 +7738,9 @@ mod tests {
             ),
             Some(strings(&["1", "2", "1", "2", "2", "1", "2", "1"]))
         );
-        // A file of another name family remains unresolved, but the required
-        // column is preserved so downstream validation reports the exact
-        // missing evidence instead of treating the schema as absent.
+        // A file of another name family remains unresolved. GWkBz: the
+        // recommended column forbids `not available` in ms-proteomics, so an
+        // unresolved column is omitted rather than filled with placeholders.
         assert_eq!(
             technical_replicate_column(
                 protocol,
@@ -7623,13 +7752,7 @@ mod tests {
                     "QC_blank.raw",
                 ],
             ),
-            Some(strings(&[
-                "not available",
-                "not available",
-                "not available",
-                "not available",
-                "not available",
-            ]))
+            None
         );
         // Conflicts give no value: two repeat tokens, two repeats of one
         // base, a repeat with a technical replicate token, mostly unpaired
@@ -7660,10 +7783,12 @@ mod tests {
             ][..],
             &["a_1.raw", "a_repeat_1.raw", "a_2.raw"][..],
         ] {
-            let values = technical_replicate_column(protocol, files).expect("required column");
-            assert!(
-                values.iter().all(|value| value == "not available"),
-                "{files:?}: {values:?}"
+            // GWkBz: an all-unresolved column is omitted (ms-proteomics
+            // forbids `not available` in comment[technical replicate]).
+            assert_eq!(
+                technical_replicate_column(protocol, files),
+                None,
+                "{files:?}"
             );
         }
         // One complete pair is enough when nothing is unpaired; a stem
@@ -7680,5 +7805,489 @@ mod tests {
             ),
             HashMap::new()
         );
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn cr_GWkBk_tmt_instrument_branch_is_explicit() {
+        let hf_x = ProjectFacts { instruments: vec!["Orbitrap Fusion Lumos|MS:1002732".into(), "Q Exactive HF-X|MS:1002877".into()], sample_protocol: "Label-free runs used Orbitrap Fusion Lumos. Tandem-mass-tag acquisitions used Q Exactive HF-X.".into(), ..Default::default() };
+        assert_eq!(
+            branch_instrument_from_protocol(&hf_x, "sample_TMT.raw").map(|v| v.0),
+            Some("NT=Q Exactive HF-X;AC=MS:1002877".into())
+        );
+        let lumos = ProjectFacts { instruments: vec!["Q Exactive HF-X|MS:1002877".into(), "Orbitrap Fusion Lumos|MS:1002732".into()], sample_protocol: "Label-free runs used Q Exactive HF-X. Tandem-mass-tag acquisitions used Orbitrap Fusion Lumos.".into(), ..Default::default() };
+        assert_eq!(
+            branch_instrument_from_protocol(&lumos, "sample_TMT.raw").map(|v| v.0),
+            Some("NT=Orbitrap Fusion Lumos;AC=MS:1002732".into())
+        );
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn cr_GWkBn_overlapping_replicate_family_stays_unresolved() {
+        let files = vec!["A.raw".into(), "A_2.raw".into(), "A_2_2.raw".into()];
+        let result = repeated_suffix_replicates(&files, true, Some(2));
+        assert!(result.is_empty());
+        assert_eq!(files.len(), 3);
+        assert!(files.iter().any(|file| file == "A_2_2.raw"));
+        assert!(files[1].contains("_2"));
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn cr_GWkBs_incomplete_family_not_singleton() {
+        let files = vec![
+            "HFX25-5000_A_1.raw",
+            "HFX25-5000_A_2.raw",
+            "HFX25-5000_A_3.raw",
+            "HFX25-5000_B_1.raw",
+            "HFX25-5000_B_2.raw",
+            "HFX25-5000_B_3.raw",
+            "HFX25-5000_Other_2.raw",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+        let repeated = semantic_filename_replicates(&files, true, Some(3));
+        let singletons = singleton_technical_replicates(&files, &repeated, true, Some(3));
+        assert_eq!(
+            repeated.get("HFX25-5000_A_1.raw").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            repeated.get("HFX25-5000_B_3.raw").map(String::as_str),
+            Some("3")
+        );
+        assert!(!singletons.contains_key("HFX25-5000_Other_2.raw"));
+        let duplicate_files = vec![
+            "A.raw".into(),
+            "A_2.raw".into(),
+            "B.raw".into(),
+            "B_2.raw".into(),
+        ];
+        let duplicate_reps = repeated_suffix_replicates(&duplicate_files, true, Some(2));
+        assert_eq!(duplicate_reps.get("A_2.raw").map(String::as_str), Some("2"));
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn cr_GWkBw_row_organism_beats_mouse_filename() {
+        let headers = vec![
+            "comment[data file]".into(),
+            "characteristics[organism]".into(),
+        ];
+        let rows = vec![
+            vec!["mouse.raw".into(), "Homo sapiens".into()],
+            vec!["mouse_missing.raw".into(), "not available".into()],
+        ];
+        let evidence = DatasetEvidence {
+            accession: "PXD".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: crate::DeterministicMetadataScaffold {
+                row_values: vec![crate::DepositorRowValue {
+                    data_file: "mouse.raw".into(),
+                    field: "organism".into(),
+                    value: "Homo sapiens".into(),
+                    source: "samples.tsv".into(),
+                }],
+                ..Default::default()
+            },
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: TemplateContext {
+                mode: "ms-proteomics".into(),
+                templates: vec!["ms-proteomics".into(), "human".into()],
+                facts: ProjectFacts {
+                    organisms: vec!["Homo sapiens".into(), "Mus musculus".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        let (out_headers, out_rows, _) = project_to_templates(&headers, &rows, &evidence);
+        let organism = out_headers
+            .iter()
+            .position(|h| h == "characteristics[organism]")
+            .unwrap();
+        assert_eq!(out_rows[0][organism], "Homo sapiens");
+        assert_eq!(out_rows[1][organism], "Mus musculus");
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn cr_GWkBz_forbidden_optional_placeholder_is_removed() {
+        let columns = registry().columns_for(&["ms-proteomics".into()]);
+        let technical = columns
+            .iter()
+            .find(|c| c.name == "comment[technical replicate]")
+            .unwrap();
+        assert!(!technical.is_required() && technical.forbids_not_available());
+        // Fully unresolved column (replicate wording, no per-file evidence):
+        // omitted instead of a column of `not available`.
+        assert_eq!(
+            technical_replicate_column(
+                "Samples were run in technical triplicates.",
+                &["A_Run1.raw", "B_Run2.raw"]
+            ),
+            None
+        );
+        // Partially resolved column: also omitted.
+        assert_eq!(
+            technical_replicate_column(
+                "Samples were run in technical triplicates.",
+                &["sample_TR1.raw", "sample_unknown.raw"]
+            ),
+            None
+        );
+        // A fully supported column is kept.
+        assert_eq!(
+            technical_replicate_column(
+                "Each sample was injected in duplicate.",
+                &["sample_a_TR1.raw", "sample_a_TR2.raw"]
+            ),
+            Some(vec!["1".to_string(), "2".to_string()])
+        );
+        // A template that permits `not available` keeps a partial column.
+        let mut allowed = technical.clone();
+        allowed.allow_not_available = Some(true);
+        let mut headers = vec![allowed.name.clone()];
+        let mut rows = vec![vec!["1".into()], vec!["not available".into()]];
+        assert!(
+            drop_partial_unresolved_optional_columns(&mut headers, &mut rows, &[allowed])
+                .is_empty()
+        );
+        assert_eq!(headers, vec![technical.name.clone()]);
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn cr_GWlob_separate_pathogen_is_not_host() {
+        let facts = |protocol: &str| ProjectFacts {
+            organisms: vec![
+                "Hordeum vulgare|NEWT:4513".into(),
+                "Blumeria hordei|NEWT:62688".into(),
+            ],
+            sample_protocol: protocol.into(),
+            ..Default::default()
+        };
+        // CodeRabbit's case: the isolate is a separately measured branch.
+        for protocol in [
+            "Barley leaf tissue was infected with a fungal isolate of Blumeria hordei. We analyzed the leaves and separately analyzed the fungal isolate.",
+            "Barley leaf tissue was infected with Blumeria hordei. The fungal isolate was analysed separately.",
+            "Barley leaf tissue was infected with Blumeria hordei; the isolate was separately measured.",
+        ] {
+            assert_eq!(contextual_sample_organism(&facts(protocol)), None, "{protocol}");
+        }
+        // Projects that measure only the infected tissue keep the host.
+        let tissue_only = ProjectFacts {
+            organisms: vec![
+                "Blumeria hordei a6|NEWT:1283758".into(),
+                "Hordeum vulgare|NEWT:4513".into(),
+            ],
+            sample_protocol: "Wildtype barley plants were infected with Blumeria hordei isolate A6. Leaf epidermis peels were collected.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            contextual_sample_organism(&tissue_only).as_deref(),
+            Some("Hordeum vulgare")
+        );
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn cr_GWloh_qualified_label_header_is_recognized() {
+        let labels = vec![crate::design_legend::RunLabel {
+            data_file: "sample.raw".into(),
+            column: "design.tsv||Label".into(),
+            value: "TMT".into(),
+        }];
+        let values = explicit_run_label_values(&labels, &["sample.raw".into()]);
+        assert_eq!(
+            values
+                .get(&("sample.raw".into(), "comment[label]".into()))
+                .map(|v| v.0.as_str()),
+            Some("TMT")
+        );
+        assert!(explicit_run_label_free_values(&labels, &["sample.raw".into()]).is_empty());
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn cr_GWloy_mixed_cohort_methods_remain_unresolved() {
+        let evidence = vec![
+            crate::EvidenceItem {
+                id: "DDA".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "dda_methods".into(),
+                text: "The discovery cohort was acquired by DDA.".into(),
+            },
+            crate::EvidenceItem {
+                id: "MIX".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "mixed_methods".into(),
+                text: "We acquired the discovery cohort by DDA and the validation cohort by DIA."
+                    .into(),
+            },
+        ];
+        assert!(acquisition_from_evidence(&evidence).is_none());
+        let labels = vec![
+            crate::EvidenceItem {
+                id: "TMT".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "tmt_methods".into(),
+                text: "Samples were labeled with TMT.".into(),
+            },
+            crate::EvidenceItem {
+                id: "MIX2".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "mixed_labels".into(),
+                text: "The discovery cohort used TMT and the validation cohort used SILAC.".into(),
+            },
+        ];
+        assert!(label_from_evidence(&labels).is_none());
+        let item = |id: &str, text: &str| crate::EvidenceItem {
+            id: id.into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: text.into(),
+        };
+        // Any wording that both methods were used abstains, not only cohort words.
+        let both_used = vec![
+            item("A", "Samples were acquired in DIA mode."),
+            item(
+                "B",
+                "Fractionated library samples were acquired by DDA and single shots by DIA.",
+            ),
+        ];
+        assert!(acquisition_from_evidence(&both_used).is_none());
+        let both_labels = vec![
+            item("A", "Peptides were labeled with TMT."),
+            item(
+                "B",
+                "Plasma was labeled with TMT and cell lines with SILAC.",
+            ),
+        ];
+        assert!(label_from_evidence(&both_labels).is_none());
+        // Still works: a comparison-only mention does not block the one method used.
+        let comparison = vec![
+            item("A", "Samples were acquired in DIA mode."),
+            item("B", "DIA was compared with DDA in previous work."),
+        ];
+        assert_eq!(
+            acquisition_from_evidence(&comparison).map(|v| v.0),
+            Some("Data-independent acquisition")
+        );
+        let label_comparison = vec![
+            item("A", "Peptides were labeled with TMT."),
+            item("B", "TMT was chosen rather than SILAC."),
+        ];
+        assert_eq!(
+            label_from_evidence(&label_comparison).map(|v| v.0),
+            Some("NT=TMT;AC=PRIDE:0000314")
+        );
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn cr_GWlo2_conflicting_instrument_sources_do_not_propagate() {
+        let conflicting = vec![
+            crate::EvidenceItem {
+                id: "A".into(),
+                source_kind: "publication_text".into(),
+                source_label: "file1".into(),
+                text: "QE1 used Q Exactive HF-X".into(),
+            },
+            crate::EvidenceItem {
+                id: "B".into(),
+                source_kind: "publication_text".into(),
+                source_label: "file2".into(),
+                text: "QE1 used Orbitrap Fusion".into(),
+            },
+            crate::EvidenceItem {
+                id: "C".into(),
+                source_kind: "publication_text".into(),
+                source_label: "file3".into(),
+                text: "QE1 used Q Exactive HF-X".into(),
+            },
+            crate::EvidenceItem {
+                id: "D".into(),
+                source_kind: "publication_text".into(),
+                source_label: "file4".into(),
+                text: "QE1 used Q Exactive HF-X".into(),
+            },
+        ];
+        assert!(branch_instrument_from_evidence(&conflicting, "QE1_TMT.raw").is_none());
+        let agreeing = vec![
+            crate::EvidenceItem {
+                id: "A".into(),
+                source_kind: "publication_text".into(),
+                source_label: "file1".into(),
+                text: "TMT used Q Exactive HF-X".into(),
+            },
+            crate::EvidenceItem {
+                id: "B".into(),
+                source_kind: "publication_text".into(),
+                source_label: "file2".into(),
+                text: "TMT used Q Exactive HF-X".into(),
+            },
+        ];
+        assert!(branch_instrument_from_evidence(&agreeing, "QE1_TMT.raw").is_some());
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn cr_GWlpA_raw_range_is_not_archive_bundle() {
+        let files = vec!["sample_A_1to4.raw".into(), "sample_B_1to4.raw".into()];
+        assert!(archive_bundle_technical_replicates(
+            &files,
+            true,
+            Some(4),
+            "four technical replicates"
+        )
+        .is_empty());
+        let archives = vec!["sample_A_1to4.7z".into(), "sample_B_1to4.7z".into()];
+        assert_eq!(
+            archive_bundle_technical_replicates(
+                &archives,
+                true,
+                Some(4),
+                "four technical replicates"
+            )
+            .len(),
+            2
+        );
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn cr_GWlpG_missing_label_column_is_weak_evidence() {
+        let treatment_only = |protocol: &str| {
+            let mut facts = ProjectFacts::default();
+            facts.sample_protocol = protocol.into();
+            let mut ctx = TemplateContext {
+                mode: "ms-proteomics".into(),
+                templates: vec!["ms-proteomics".into()],
+                facts,
+                ..Default::default()
+            };
+            ctx.run_labels = ["a.raw", "b.raw"]
+                .iter()
+                .map(|file| crate::design_legend::RunLabel {
+                    data_file: (*file).into(),
+                    column: "design.tsv||antibiotic treatment".into(),
+                    value: "-".into(),
+                })
+                .collect();
+            label_column(&["a.raw", "b.raw"], ctx, Vec::new())
+        };
+        // The protocol names TMT; a treatment-only run table must not win.
+        let labeled = treatment_only("Samples were labeled with TMT reagents.");
+        assert!(
+            labeled
+                .iter()
+                .all(|v| v != "NT=label free sample;AC=MS:1002038" && v != "label free sample"),
+            "{labeled:?}"
+        );
+        // Without labeling evidence anywhere, the weak inference still applies.
+        let unlabeled = treatment_only("Proteins were digested with trypsin.");
+        assert!(
+            unlabeled.iter().all(|v| v.contains("label free sample")),
+            "{unlabeled:?}"
+        );
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn cr_GWlpP_preparation_wording_does_not_infer_injections() {
+        let facts = ProjectFacts {
+            sample_protocol: "Technical replicates were prepared and pooled before LC-MS/MS".into(),
+            ..Default::default()
+        };
+        assert!(!mentions_technical_replicates(&facts));
+        let injection = ProjectFacts {
+            sample_protocol: "Samples were analyzed in duplicate injections by LC-MS/MS".into(),
+            ..Default::default()
+        };
+        assert!(mentions_technical_replicates(&injection));
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn cr_GWlpT_publication_label_blocks_label_free() {
+        let ctx = || TemplateContext {
+            mode: "ms-proteomics".into(),
+            templates: vec!["ms-proteomics".into()],
+            facts: ProjectFacts::default(),
+            ..Default::default()
+        };
+        let publication = vec![crate::EvidenceItem {
+            id: "PUB".into(),
+            source_kind: "publication_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "Peptides were labeled with TMTpro reagents".into(),
+        }];
+        // Neutral filenames, no label wording in ProjectFacts: the publication
+        // label blocks the absence fallback.
+        let labeled = label_column(&["run01.raw", "run02.raw"], ctx(), publication);
+        assert!(
+            labeled.iter().all(|v| !v.contains("label free sample")),
+            "{labeled:?}"
+        );
+        // Neither source names a label: label free still applies.
+        let unlabeled = label_column(&["run01.raw", "run02.raw"], ctx(), Vec::new());
+        assert!(
+            unlabeled.iter().all(|v| v.contains("label free sample")),
+            "{unlabeled:?}"
+        );
+    }
+
+    /// comment[label] values of a projection over `files`.
+    fn label_column(
+        files: &[&str],
+        ctx: TemplateContext,
+        evidence: Vec<crate::EvidenceItem>,
+    ) -> Vec<String> {
+        let rows: Vec<Vec<String>> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                vec![
+                    format!("source_{i}"),
+                    (*f).to_string(),
+                    "not available".into(),
+                ]
+            })
+            .collect();
+        let dataset = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: Default::default(),
+            evidence,
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: ctx,
+        };
+        let headers = vec![
+            "source name".into(),
+            "comment[data file]".into(),
+            "comment[label]".into(),
+        ];
+        let (out_headers, out_rows, _) = project_to_templates(&headers, &rows, &dataset);
+        let col = out_headers
+            .iter()
+            .position(|h| h == "comment[label]")
+            .expect("label column");
+        out_rows.iter().map(|r| r[col].clone()).collect()
     }
 }

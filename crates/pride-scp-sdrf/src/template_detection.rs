@@ -381,7 +381,7 @@ pub fn detect_templates(input: &TemplateDetectionInput) -> TemplateDetection {
     if !registry.selection_problems(&templates).is_empty() {
         let keep: Vec<bool> = templates
             .iter()
-            .map(|t| registry.layer(t) != Some("experiment"))
+            .map(|t| registry.layer(t) != Some("experiment") || t == "single-cell")
             .collect();
         let mut i = 0;
         templates.retain(|_| {
@@ -504,5 +504,21 @@ mod tests {
     fn file_strings_drop_sdrf_files() {
         let files = json!([{"fileName":"a.raw"},{"fileName":"PXD1.sdrf.tsv"},{"other":"x"}]);
         assert_eq!(detection_file_strings(&files), vec!["a.raw"]);
+    }
+    #[test]
+    fn cr_7GWln_detection_cleanup_keeps_single_cell() {
+        let project = json!({
+            "organisms": [
+                {"name": "Homo sapiens (human)"},
+                {"name": "Caenorhabditis elegans"}
+            ],
+            "sampleProcessingProtocol": "Single cells were sorted into wells."
+        });
+        let detection = detect_templates(&TemplateDetectionInput {
+            project: &project,
+            file_names: &[],
+        });
+        assert!(detection.templates.contains(&"single-cell".to_string()));
+        assert!(detection.uncertain.contains(&"experiment".to_string()));
     }
 }

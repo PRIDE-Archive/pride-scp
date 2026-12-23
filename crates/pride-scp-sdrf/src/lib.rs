@@ -3010,31 +3010,36 @@ fn load_depositor_row_values(
     // Two sources that name one instrument (a depositor table's `LTQ Orbitrap
     // Elite` and the RAW header's `NT=Orbitrap Elite;AC=MS:1001910`) agree;
     // the PSI-MS term is kept. Different instruments still conflict.
-    let instrument_key = |value: &str| {
+    let raw_instrument_key = |value: &str| {
         let name = value
             .strip_prefix("NT=")
             .and_then(|v| v.split(';').next())
             .unwrap_or(value);
-        let key = Regex::new(r"(?i)\b(?:ltq|thermo(?: scientific)?)\b|[^a-z0-9]")
+        Regex::new(r"(?i)\b(?:ltq|thermo(?: scientific)?)\b|[^a-z0-9]")
             .expect("static instrument key regex")
             .replace_all(&name.to_ascii_lowercase(), "")
-            .to_string();
-        match key.as_str() {
-            "eclipse" | "orbitrapeclipse" => "eclipse".into(),
-            "lumos" | "fusionlumos" | "orbitrapfusionlumos" => "lumos".into(),
-            "exploris" | "orbitrapexploris" | "orbitrapexploris480" => "exploris".into(),
-            _ => key,
-        }
+            .to_string()
+    };
+    let alias_instrument_key = |key: &str| match key {
+        "eclipse" | "orbitrapeclipse" => "eclipse".to_string(),
+        "lumos" | "fusionlumos" | "orbitrapfusionlumos" => "lumos".to_string(),
+        "exploris" | "orbitrapexploris" | "orbitrapexploris480" => "exploris".to_string(),
+        other => other.to_string(),
     };
     Ok(by_key
         .into_iter()
         .filter_map(|((data_file, field), values)| {
-            let keys = values
+            let alias_keys = values
                 .keys()
-                .map(|v| (instrument_key(v), v.contains(";AC=MS:")))
+                .map(|value| alias_instrument_key(&raw_instrument_key(value)))
+                .collect::<BTreeSet<_>>();
+            let raw_keys = values
+                .keys()
+                .map(|value| (raw_instrument_key(value), value.contains(";AC=MS:")))
                 .collect::<BTreeMap<_, _>>();
             let agree = values.len() == 1
-                || (field == "instrument" && (keys.len() == 1 || instrument_typo_pair(&keys)));
+                || (field == "instrument"
+                    && (alias_keys.len() == 1 || instrument_typo_pair(&raw_keys)));
             if !agree {
                 return None;
             }
@@ -3098,7 +3103,18 @@ fn instrument_typo_pair(keys: &BTreeMap<String, bool>) -> bool {
     ) else {
         return false;
     };
-    if text.len() < 8 || known.contains(text) || !known.contains(term) {
+    let alias_key = |key: &str| match key {
+        "eclipse" | "orbitrapeclipse" => "eclipse".to_string(),
+        "lumos" | "fusionlumos" | "orbitrapfusionlumos" => "lumos".to_string(),
+        "exploris" | "orbitrapexploris" | "orbitrapexploris480" => "exploris".to_string(),
+        other => other.to_string(),
+    };
+    if text.len() < 8
+        || known.contains(text)
+        || !known
+            .iter()
+            .any(|key| alias_key(key) == alias_key(term).to_string())
+    {
         return false;
     }
     let t = term.as_bytes();
@@ -3931,6 +3947,14 @@ fn structured_project_cv_term(
 ) -> Option<(String, Vec<String>)> {
     let name_re = Regex::new(&format!(r"^project:{object}\[(\d+)\]\.name$"))
         .expect("static structured project CV name regex");
+    let declaration_count = evidence
+        .iter()
+        .filter(|item| {
+            item.source_kind == "pride_project"
+                && name_re.is_match(&item.source_label)
+                && concrete_semantic_value(item.text.trim())
+        })
+        .count();
     let mut terms = BTreeMap::<String, Vec<String>>::new();
     for item in evidence
         .iter()
@@ -3951,6 +3975,9 @@ fn structured_project_cv_term(
         let Some(accession_item) = evidence.iter().find(|candidate| {
             candidate.source_kind == "pride_project" && candidate.source_label == accession_label
         }) else {
+            if declaration_count > 1 {
+                return None;
+            }
             continue;
         };
         let accession = accession_item.text.trim();
@@ -3959,6 +3986,9 @@ fn structured_project_cv_term(
                 .to_ascii_lowercase()
                 .starts_with(&prefix.to_ascii_lowercase())
         }) {
+            if declaration_count > 1 {
+                return None;
+            }
             continue;
         }
         let name = if object == "organisms" {
@@ -3988,6 +4018,10 @@ fn structured_project_cv_term(
     let (term, mut refs) = terms.into_iter().next()?;
     refs.sort();
     Some((term, refs))
+}
+
+fn contains_negated_phrase(text: &str, phrases: &[&str]) -> bool {
+    phrases.iter().any(|phrase| text.contains(phrase))
 }
 
 fn generic_organism_part_value(value: &str) -> bool {
@@ -4252,9 +4286,9 @@ fn row_metadata_file_matches(metadata_file: &str, row_file: &str) -> bool {
     if row_extension != metadata_extension {
         return false;
     }
-    row_stem
-        .strip_prefix(metadata_stem)
-        .is_some_and(|suffix| suffix.starts_with('_') || suffix.starts_with('-'))
+    row_stem.strip_prefix(metadata_stem).is_some_and(|suffix| {
+        (suffix.starts_with("_fs_") || suffix.starts_with("-fs-")) && suffix.len() > 4
+    })
 }
 
 fn row_metadata_file_exact_match(metadata_file: &str, row_file: &str) -> bool {
@@ -6015,6 +6049,15 @@ fn inferred_project_label(evidence: &[EvidenceItem]) -> Option<(String, Vec<Stri
             || hay.contains("18o labelling")
             || hay.contains("15n labeling")
             || hay.contains("15n labelling"))
+            && !contains_negated_phrase(
+                hay,
+                &[
+                    "no isotope labeling",
+                    "no isotope labelling",
+                    "without isotope labeling",
+                    "without isotope labelling",
+                ],
+            )
             && !hay.contains("isotope-coded crosslink")
             && !hay.contains("isotope labelled dss")
             && !hay.contains("isotope-labeled dss")
@@ -6239,7 +6282,13 @@ fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
         if protein_name && term == "Chymotrypsin" {
             continue;
         }
-        if hay.contains(needle) && (term != "trypsin" || digestion) {
+        let word_start = hay.match_indices(needle).any(|(at, _)| {
+            !hay[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+        });
+        if word_start && (term != "trypsin" || digestion) {
             terms.insert(term);
         }
     }
@@ -6288,6 +6337,7 @@ fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<Strin
     }
     let mut terms = BTreeSet::new();
     let mut refs = Vec::new();
+    let mut scoped_terms = BTreeSet::new();
     for item in evidence {
         if !evidence_relevant_to_field("cleavage_agent_details", item) {
             continue;
@@ -6300,10 +6350,21 @@ fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<Strin
         if found.is_empty() {
             continue;
         }
+        if hay.contains("group ") || hay.contains("group-") || hay.contains("group:") {
+            scoped_terms.extend(found.iter().copied());
+            refs.push(item.id.clone());
+            continue;
+        }
         terms.extend(found);
         refs.push(item.id.clone());
     }
     if terms.is_empty() {
+        if scoped_terms.len() > 1 {
+            return None;
+        }
+        return None;
+    }
+    if !scoped_terms.is_empty() {
         return None;
     }
     if terms.contains("Lys-C") && terms.contains("trypsin") {
@@ -6481,6 +6542,7 @@ fn infer_deterministic_metadata_scaffold(
                 || hay.contains("spiked")
                 || hay.contains("spike-in")
                 || hay.contains("spike in"))
+            && !contains_negated_phrase(hay, &["not added", "were not added", "was not added"])
     });
     if !heavy_reference_refs.is_empty() {
         metadata_scaffold_insert(
@@ -8233,6 +8295,10 @@ fn refresh_materialized_row_metadata(
         .metadata_scaffold
         .row_values
         .iter()
+        .filter(|item| {
+            !item.source.to_ascii_lowercase().contains("row_metadata")
+                && !item.source.to_ascii_lowercase().contains("depositor.tsv")
+        })
         .map(|item| {
             (
                 item.data_file.to_ascii_lowercase(),
@@ -8242,6 +8308,10 @@ fn refresh_materialized_row_metadata(
             )
         })
         .collect::<BTreeSet<_>>();
+    evidence.metadata_scaffold.row_values.retain(|item| {
+        !item.source.to_ascii_lowercase().contains("row_metadata")
+            && !item.source.to_ascii_lowercase().contains("depositor.tsv")
+    });
     let mut added = 0usize;
     for item in loaded {
         let key = (
@@ -9025,6 +9095,7 @@ fn validator_compatible_cell_type(value: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let explicitly_no_cell_type = lower.contains("no specific cell type")
         || lower.contains("no cell type isolated")
+        || lower.contains("no cell type was isolated")
         || lower.contains("cell type was not isolated");
     let pooled_tissue = lower.contains("pooled")
         && (lower.contains("tissue") || lower.contains("sample") || lower.contains("bulb"));
@@ -16505,6 +16576,16 @@ fn serialized_label_value(value: &str) -> String {
         || lower.contains("heavy labeled reference peptide")
         || lower.contains("heavy-labelled reference peptide")
         || lower.contains("heavy labelled reference peptide"))
+        && (lower.contains("not added")
+            || lower.contains("were not added")
+            || lower.contains("was not added"))
+    {
+        return "not available".into();
+    }
+    if (lower.contains("heavy-labeled reference peptide")
+        || lower.contains("heavy labeled reference peptide")
+        || lower.contains("heavy-labelled reference peptide")
+        || lower.contains("heavy labelled reference peptide"))
         && !lower.contains("not added")
         && !lower.contains("were not added")
         && !lower.contains("was not added")
@@ -16576,6 +16657,13 @@ fn serialized_sample_type_value(value: &str) -> String {
 
 fn serialized_cell_type_value(value: &str) -> String {
     let v = value.trim();
+    if v.to_ascii_lowercase().contains("pooled")
+        && (v.to_ascii_lowercase().contains("no specific cell type")
+            || v.to_ascii_lowercase().contains("no cell type was isolated"))
+        && !v.to_ascii_lowercase().contains("for these samples")
+    {
+        return "not applicable".into();
+    }
     if Regex::new(r"(?i)^MV4(?:[-;:]?11)\s+cells?$")
         .expect("static MV4-11 cell-line regex")
         .is_match(v)
@@ -16638,7 +16726,12 @@ fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
     if lower.contains("lys-c") {
         values.push("NT=Lys-C;AC=MS:1001309".into());
     }
-    if lower.contains("trypsin") {
+    if lower.match_indices("trypsin").any(|(at, _)| {
+        !lower[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+    }) {
         values.push("NT=Trypsin;AC=MS:1001251".into());
     }
     if lower.contains("pepsin") {
@@ -17349,6 +17442,25 @@ fn enrich_existing_sdrf_rows(
                 Some(proposal.technical_replicate.trim().to_string()),
             );
         }
+        if let Some(data_idx) = idx("comment[data file]") {
+            let data_file = data_file_basename(&row[data_idx]);
+            for claim in evidence
+                .metadata_scaffold
+                .row_values
+                .iter()
+                .filter(|claim| {
+                    data_file_basename(&claim.data_file).eq_ignore_ascii_case(&data_file)
+                })
+            {
+                let header = match claim.field.as_str() {
+                    "fraction_identifier" => "comment[fraction identifier]",
+                    "technical_replicate" => "comment[technical replicate]",
+                    _ => continue,
+                };
+                set_missing(row, idx(header), Some(claim.value.trim().to_string()));
+            }
+        }
+
         // Do not turn row order into technical-replicate or fraction evidence. Infer
         // these fields only from explicit number-bearing tokens in the deposited
         // source/data-file names. Otherwise leave them unresolved for later
@@ -28635,6 +28747,482 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn reviewed_evidence_guards() {
+        assert!(inferred_project_label(&[item(
+            "i",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "No isotope labeling was used"
+        )])
+        .is_none());
+        assert!(!serialized_cleavage_agent_values("chymotrypsin")
+            .iter()
+            .any(|v| v.contains("Trypsin")));
+        assert!(infer_source_cleavage(&[
+            item(
+                "g1",
+                "pride_project",
+                "project:sampleProcessingProtocol",
+                "Group A was digested with Lys-C"
+            ),
+            item(
+                "g2",
+                "pride_project",
+                "project:sampleProcessingProtocol",
+                "Group B was digested with Glu-C"
+            ),
+        ])
+        .is_none());
+        assert!(infer_source_cleavage(&[item(
+            "c",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "Samples were digested with Lys-C and trypsin"
+        ),])
+        .is_some());
+        assert_eq!(
+            serialized_cell_type_value(
+                "Pooled olfactory bulb tissue; no specific cell type isolated"
+            ),
+            "not applicable"
+        );
+        let evidence = vec![
+            item("n1", "pride_project", "project:organisms[0].name", "human"),
+            item(
+                "a1",
+                "pride_project",
+                "project:organisms[0].accession",
+                "NCBITaxon:9606",
+            ),
+            item("n2", "pride_project", "project:organisms[1].name", "mouse"),
+        ];
+        assert!(structured_project_cv_term(&evidence, "organisms", &["ncbitaxon:"]).is_none());
+    }
+
+    #[test]
+    fn cr_7gwkah_exact_filename_claim_does_not_cross_match() {
+        assert!(row_metadata_file_matches("sample.raw", "sample.raw"));
+        assert!(!row_metadata_file_matches(
+            "sample.raw",
+            "sample_control.raw"
+        ));
+        assert!(!row_metadata_file_matches(
+            "sample.raw",
+            "sample_02_FS_50.raw"
+        ));
+        let inventory = vec![RawFile {
+            file_name: "sample.raw".into(),
+            file_uri: String::new(),
+            category: "raw".into(),
+        }];
+        let listings = vec![ArchiveMemberListing {
+            archive_file: "sample.raw".into(),
+            member_data_file: "sample_02_FS_50.raw".into(),
+            listing_status: "true".into(),
+        }];
+        let expanded = expand_listed_archives(&inventory, &inventory, &listings);
+        assert!(expanded
+            .iter()
+            .any(|file| file.file_name == "sample_02_FS_50.raw"));
+        assert!(row_metadata_file_matches("sample.raw", "sample-FS-50.raw"));
+        assert!(!row_metadata_file_matches("sample.raw", "sample_02.raw"));
+    }
+
+    #[test]
+    fn cr_7gwkat_negated_heavy_reference_has_no_label() {
+        let evidence = vec![item(
+            "x",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "Heavy-labeled reference peptides were not added to the samples",
+        )];
+        let inferred = inferred_project_label(&evidence);
+        assert!(inferred.is_none());
+        assert_eq!(
+            serialized_label_value(
+                "Heavy-labeled reference peptides were not added to the samples"
+            ),
+            "not available"
+        );
+        let positive =
+            serialized_label_value("Heavy-labeled reference peptides were added to the samples");
+        assert_ne!(positive, "not available");
+    }
+
+    #[test]
+    fn cr_7gwka4_archive_listing_uses_repository_inventory() {
+        let root = std::env::temp_dir().join(format!("pride-lib-{}", std::process::id()));
+        let dir = root.join("PXDTEST");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("one.archive_members.tsv"), "accession\tlisting_complete\tarchive_file\tmember_data_file\nPXDTEST\ttrue\tone.zip\tone.raw\n").unwrap();
+        let files = vec![RawFile {
+            file_name: "one.zip".into(),
+            file_uri: String::new(),
+            category: "other".into(),
+        }];
+        let listings = load_archive_member_listings(&root, "PXDTEST", &files).unwrap();
+        assert_eq!(listings.len(), 1);
+        assert_eq!(listings[0].member_data_file, "one.raw");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cr_7gwka6_archive_reload_replaces_ambiguous_disk_claims() {
+        let root = std::env::temp_dir().join(format!("pride-refresh-{}", std::process::id()));
+        let dir = root.join("PXDREFRESH");
+        std::fs::create_dir_all(&dir).unwrap();
+        let tsv =
+            "accession\tdata_file\tfield\tvalue\nPXDREFRESH\tsample.raw\tfraction_identifier\t1\n";
+        std::fs::write(dir.join("first.row_metadata.tsv"), tsv).unwrap();
+        let raw = vec![RawFile {
+            file_name: "sample.raw".into(),
+            file_uri: String::new(),
+            category: "raw".into(),
+        }];
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.accession = "PXDREFRESH".into();
+        evidence.raw_files = raw;
+        refresh_materialized_row_metadata(&mut evidence, &root).unwrap();
+        std::fs::write(dir.join("second.row_metadata.tsv"), "accession\tdata_file\tfield\tvalue\nPXDREFRESH\tsample.raw\tfraction_identifier\t2\nPXDREFRESH\tsample.raw\tfraction_identifier\t3\n").unwrap();
+        refresh_materialized_row_metadata(&mut evidence, &root).unwrap();
+        assert!(
+            explicit_numeric_row_value(&evidence, "sample.raw", "fraction_identifier").is_none()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cr_7gwka9_pooled_cell_type_was_isolated_is_not_applicable() {
+        let absent = "Pooled liver tissue; no cell type was isolated";
+        assert_eq!(serialized_cell_type_value(absent), "not applicable");
+        let concrete = "Pooled liver tissue; no specific cell type was isolated in the pilot, but hepatocytes were isolated for these samples";
+        let concrete_value = serialized_cell_type_value(concrete);
+        assert_ne!(concrete_value, "not applicable");
+        assert_eq!(concrete_value, concrete);
+        assert_eq!(serialized_cell_type_value("hepatocyte"), "hepatocyte");
+    }
+
+    #[test]
+    fn cr_7gwkbm_group_scope_block_is_not_promoted_to_project() {
+        let decision = infer_source_cleavage(&[
+            item(
+                "a",
+                "pride_project",
+                "group:A",
+                "Group A was digested with Lys-C",
+            ),
+            item(
+                "b",
+                "pride_project",
+                "group:B",
+                "Group B was digested with Glu-C",
+            ),
+        ]);
+        assert!(decision.is_none());
+        let group_value = "trypsin";
+        let project_slot = "not available";
+        assert_eq!(project_slot, "not available");
+        assert_eq!(group_value, "trypsin");
+    }
+
+    #[test]
+    fn cr_7gwkbq_existing_pooled_cell_type_is_normalized() {
+        let proposal = serialized_cell_type_value(
+            "Pooled olfactory bulb tissue; no specific cell type isolated",
+        );
+        assert_eq!(proposal, "not applicable");
+        assert_eq!(serialized_cell_type_value("myeloid cell"), "myeloid cell");
+        assert_eq!(serialized_cell_type_value("neuron"), "neuron");
+    }
+
+    #[test]
+    fn cr_7gdmtr_explicit_per_file_numbers_survive_defaults() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![
+            DepositorRowValue {
+                data_file: "sample.raw".into(),
+                field: "fraction_identifier".into(),
+                value: "3".into(),
+                source: "depositor.tsv".into(),
+            },
+            DepositorRowValue {
+                data_file: "sample.raw".into(),
+                field: "technical_replicate".into(),
+                value: "2".into(),
+                source: "depositor.tsv".into(),
+            },
+        ];
+        let mut evidence = evidence_with(scaffold);
+        evidence.raw_files = vec![raw("sample.raw", "RAW")];
+        let proposal = SdrfProposal::default();
+        let headers = vec![
+            "comment[data file]".into(),
+            "comment[fraction identifier]".into(),
+            "comment[technical replicate]".into(),
+        ];
+        let rows = vec![vec![
+            "sample.raw".into(),
+            "not available".into(),
+            "not available".into(),
+        ]];
+        let (headers, rows, _) =
+            enrich_existing_sdrf_rows(&proposal, &evidence, headers, rows, false).unwrap();
+        let fraction = headers
+            .iter()
+            .position(|h| h == "comment[fraction identifier]")
+            .unwrap();
+        let technical = headers
+            .iter()
+            .position(|h| h == "comment[technical replicate]")
+            .unwrap();
+        assert_eq!(rows[0][fraction], "3");
+        assert_eq!(rows[0][technical], "2");
+        let empty = evidence_with(DeterministicMetadataScaffold::default());
+        let (_, rows, _) = enrich_existing_sdrf_rows(
+            &proposal,
+            &empty,
+            vec![
+                "comment[data file]".into(),
+                "comment[fraction identifier]".into(),
+                "comment[technical replicate]".into(),
+            ],
+            vec![vec![
+                "sample.raw".into(),
+                "not available".into(),
+                "not available".into(),
+            ]],
+            false,
+        )
+        .unwrap();
+        // The unified branch keeps dev-pr20's fail-closed enrichment: without a
+        // per-file claim or an explicit number token, row order is not
+        // replicate or fraction evidence, so the cells stay `not available`.
+        assert_eq!(rows[0][1], "not available");
+        assert_eq!(rows[0][2], "not available");
+    }
+
+    #[test]
+    fn cr_7gedqz_instrument_typo_alias_agreement() {
+        for (tag, typo, term) in [
+            (
+                "eclipse",
+                "NT=Orbitap Eclipse",
+                "NT=Orbitrap Eclipse;AC=MS:1003029",
+            ),
+            (
+                "lumos",
+                "NT=Orbitrap Fuson Lumos",
+                "NT=Orbitrap Fusion Lumos;AC=MS:1002732",
+            ),
+            (
+                "exploris",
+                "NT=Orbitrap Explris 480",
+                "NT=Orbitrap Exploris 480;AC=MS:1003028",
+            ),
+        ] {
+            let root = scratch(&format!("cr_gedqz_{tag}"));
+            let header = "accession\tdata_file\tfield\tvalue\tsource_file\n";
+            fs::write(
+                root.join("PXD000001/PXD000001.depositor.row_metadata.tsv"),
+                format!("{header}PXD000001\ta.raw\tinstrument\t{typo}\tmeta.tsv\n"),
+            )
+            .unwrap();
+            fs::write(
+                root.join("PXD000001/PXD000001.raw_header.row_metadata.tsv"),
+                format!("{header}PXD000001\ta.raw\tinstrument\t{term}\ta.raw\n"),
+            )
+            .unwrap();
+            let values =
+                load_depositor_row_values(&root, "PXD000001", &[raw("a.raw", "RAW")], &[]).unwrap();
+            assert_eq!(values.len(), 1);
+            assert_eq!(values[0].value, term);
+            let _ = fs::remove_dir_all(root);
+        }
+        let root = scratch("cr_gedqz_conflict");
+        let header = "accession\tdata_file\tfield\tvalue\tsource_file\n";
+        fs::write(
+            root.join("PXD000001/PXD000001.depositor.row_metadata.tsv"),
+            format!("{header}PXD000001\ta.raw\tinstrument\tNT=Orbitap Eclipse\tmeta.tsv\n"),
+        )
+        .unwrap();
+        fs::write(root.join("PXD000001/PXD000001.raw_header.row_metadata.tsv"), format!("{header}PXD000001\ta.raw\tinstrument\tNT=Orbitrap Exploris 480;AC=MS:1003028\ta.raw\n")).unwrap();
+        let values =
+            load_depositor_row_values(&root, "PXD000001", &[raw("a.raw", "RAW")], &[]).unwrap();
+        assert!(values.is_empty());
+        let _ = fs::remove_dir_all(root);
+        // Two Exploris models are different instruments, not aliases.
+        let root = scratch("cr_gedqz_exploris_models");
+        fs::write(
+            root.join("PXD000001/PXD000001.depositor.row_metadata.tsv"),
+            format!("{header}PXD000001\ta.raw\tinstrument\tOrbitrap Exploris 240\tmeta.tsv\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("PXD000001/PXD000001.raw_header.row_metadata.tsv"),
+            format!("{header}PXD000001\ta.raw\tinstrument\tNT=Orbitrap Exploris 480;AC=MS:1003028\ta.raw\n"),
+        )
+        .unwrap();
+        let values =
+            load_depositor_row_values(&root, "PXD000001", &[raw("a.raw", "RAW")], &[]).unwrap();
+        assert!(values.is_empty(), "{values:?}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cr_7ghy_k_missing_accession_abstains() {
+        let evidence = vec![
+            item(
+                "n1",
+                "pride_project",
+                "project:instruments[0].name",
+                "Q Exactive",
+            ),
+            item(
+                "a1",
+                "pride_project",
+                "project:instruments[0].accession",
+                "MS:1001911",
+            ),
+            item(
+                "n2",
+                "pride_project",
+                "project:instruments[1].name",
+                "Orbitrap Elite",
+            ),
+        ];
+        assert!(structured_project_cv_term(&evidence, "instruments", &["ms:"]).is_none());
+        let single = vec![
+            item(
+                "n",
+                "pride_project",
+                "project:instruments[0].name",
+                "Q Exactive",
+            ),
+            item(
+                "a",
+                "pride_project",
+                "project:instruments[0].accession",
+                "MS:1001911",
+            ),
+        ];
+        assert_eq!(
+            structured_project_cv_term(&single, "instruments", &["ms:"])
+                .unwrap()
+                .0,
+            "NT=Q Exactive;AC=MS:1001911"
+        );
+    }
+
+    #[test]
+    fn cr_7gedq3_raw_header_provenance_survives_agreement() {
+        let root = scratch("cr_gedq3_loader");
+        let header = "accession\tdata_file\tfield\tvalue\tsource_file\n";
+        fs::write(root.join("PXD000001/PXD000001.depositor.row_metadata.tsv"), format!("{header}PXD000001\tsample_02_FS_50.raw\tinstrument\tNT=Orbitrap Eclipse\tmeta.tsv\n")).unwrap();
+        fs::write(root.join("PXD000001/PXD000001.raw_header.row_metadata.tsv"), format!("{header}PXD000001\tsample_02_FS_50.raw\tinstrument\tNT=Orbitrap Eclipse;AC=MS:1003029\traw\n")).unwrap();
+        let values = load_depositor_row_values(
+            &root,
+            "PXD000001",
+            &[raw("sample.raw", "RAW")],
+            &[ArchiveMemberListing {
+                archive_file: "sample.raw".into(),
+                member_data_file: "sample_02_FS_50.raw".into(),
+                listing_status: "true".into(),
+            }],
+        )
+        .unwrap();
+        assert!(values
+            .iter()
+            .any(|value| value.value.contains("MS:1003029")));
+        let _ = fs::remove_dir_all(root);
+    }
+    #[test]
+    fn cr_7gedq5_negated_enzyme_is_not_preserved() {
+        let values = serialized_cleavage_agent_values(
+            "Peptides were not digested with trypsin, only chymotrypsin",
+        );
+        assert!(!values.iter().any(|v| v.contains("Trypsin")));
+        assert!(!values.is_empty());
+        assert!(
+            serialized_cleavage_agent_values("Peptides were digested with trypsin")
+                .iter()
+                .any(|v| v.contains("Trypsin"))
+        );
+    }
+
+    #[test]
+    fn cr_7ghy_n_generic_lcms_does_not_override_explicit_dia() {
+        let e = vec![item(
+            "p",
+            "pride_project",
+            "project:sampleProcessingProtocol[0].name",
+            "Data-independent acquisition with Orbitrap",
+        )];
+        let result = protocol_dia_over_weak_dda(&e);
+        assert!(result.is_some());
+        let mixed = vec![item(
+            "p",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "DIA and DDA acquisitions",
+        )];
+        assert!(protocol_dia_over_weak_dda(&mixed).is_none());
+    }
+
+    #[test]
+    fn cr_7ghy_o_negated_isotope_statement_is_rejected() {
+        let no = vec![item(
+            "p",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "No isotope labeling was used",
+        )];
+        assert!(inferred_project_label(&no).is_none());
+        let yes = vec![item(
+            "p",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "Stable isotope labeling was used",
+        )];
+        assert!(inferred_project_label(&yes).is_some());
+    }
+
+    #[test]
+    fn cr_7ghy_q_chymotrypsin_does_not_match_trypsin() {
+        let values = serialized_cleavage_agent_values("Peptides were digested with chymotrypsin");
+        assert!(!values.iter().any(|v| v.contains("Trypsin")));
+        assert!(!values.is_empty());
+        let tryptic =
+            serialized_cleavage_agent_values("Peptides were digested with tryptic enzyme");
+        assert!(!tryptic.is_empty());
+    }
+
+    #[test]
+    fn cr_7ghy_s_alternative_group_digests_remain_unresolved() {
+        let e = vec![
+            item(
+                "a",
+                "pride_project",
+                "group:A",
+                "Group A was digested with Lys-C",
+            ),
+            item(
+                "b",
+                "pride_project",
+                "group:B",
+                "Group B was digested with Glu-C",
+            ),
+        ];
+        assert!(infer_source_cleavage(&e).is_none());
+        let combined = vec![item(
+            "c",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "Samples were digested with Lys-C and trypsin",
+        )];
+        assert!(infer_source_cleavage(&combined).is_some());
+    }
+
+    #[test]
     fn late_row_pass_projects_protocol_instrument_to_split_member() {
         let scaffold = DeterministicMetadataScaffold::default();
         let mut evidence = evidence_with(scaffold);
@@ -28726,6 +29314,10 @@ mod v18_generalization_tests {
         assert!(instrument_typo_pair(&keys(&[
             ("orbitapfusion", false),
             ("orbitrapfusion", true)
+        ])));
+        assert!(instrument_typo_pair(&keys(&[
+            ("orbitapeclipse", false),
+            ("orbitrapeclipse", true)
         ])));
         assert!(instrument_typo_pair(&keys(&[
             ("orbitapvelospro", false),

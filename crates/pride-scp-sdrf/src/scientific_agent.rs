@@ -9278,7 +9278,7 @@ fn recombinant_protein_source_taxon(value: &str) -> Option<String> {
     static RECOMBINANT: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let pattern = RECOMBINANT.get_or_init(|| {
         Regex::new(
-            r"(?i)\b([A-Z][a-z]+ [a-z]{3,})\b[^.;]{0,120}\b(?:protein|gene|polypeptide)\b[^.;]{0,120}\bexpressed\s+in\b[^.;]{0,80}\b([A-Z][a-z]+ [a-z]{3,})\b",
+            r"\b([A-Z][a-z]+ [a-z]{3,})\b[^.;]{0,120}\b(?i:protein|gene|polypeptide)\b[^.;]{0,120}\b(?i:expressed\s+in)\b[^.;]{0,80}\b([A-Z][a-z]+ [a-z]{3,})\b",
         )
         .expect("static recombinant protein regex")
     });
@@ -9438,9 +9438,16 @@ fn branch_claims_require_project_mask(
     })
 }
 
+fn organism_baseline_agrees(current: &str, values: &BTreeSet<String>) -> bool {
+    current.trim().is_empty()
+        || current.eq_ignore_ascii_case("not available")
+        || values.contains(&current.trim().to_ascii_lowercase())
+}
+
 fn uniform_organism_branches_can_support_project(
     evidence: &DatasetEvidence,
     state: &ScientificWorkspaceState,
+    current: &str,
 ) -> bool {
     let mut values = BTreeSet::new();
     for claim in state.claims.iter().filter(|claim| {
@@ -9465,7 +9472,7 @@ fn uniform_organism_branches_can_support_project(
         };
         values.insert(value.trim().to_ascii_lowercase());
     }
-    values.len() == 1
+    values.len() == 1 && organism_baseline_agrees(current, &values)
 }
 
 fn branch_claims_are_heterogeneous(
@@ -9660,7 +9667,11 @@ fn apply_scientific_overlay(
         let project_masked_by_branches = !uniform_cleavage_scaffold
             && branch_claims_require_project_mask(evidence, state, concept)
             && !(concept == "organism"
-                && uniform_organism_branches_can_support_project(evidence, state));
+                && uniform_organism_branches_can_support_project(
+                    evidence,
+                    state,
+                    proposal_field_value(proposal, field).unwrap_or(""),
+                ));
         if project_masked_by_branches || branch_claims_are_heterogeneous(evidence, state, concept) {
             let previous = proposal_field_value(proposal, field)
                 .unwrap_or("")
@@ -9688,7 +9699,15 @@ fn apply_scientific_overlay(
         let project_masked_by_branches = !uniform_cleavage_scaffold
             && branch_claims_require_project_mask(evidence, state, &claim.concept_type)
             && !(claim.concept_type == "organism"
-                && uniform_organism_branches_can_support_project(evidence, state));
+                && uniform_organism_branches_can_support_project(
+                    evidence,
+                    state,
+                    proposal_field_value(
+                        proposal,
+                        concept_to_sdrf_field(&claim.concept_type).unwrap_or(""),
+                    )
+                    .unwrap_or(""),
+                ));
         if project_masked_by_branches
             || branch_claims_are_heterogeneous(evidence, state, &claim.concept_type)
         {
@@ -14186,8 +14205,9 @@ mod tests {
         );
     }
 
+    #[allow(non_snake_case)]
     #[test]
-    fn recombinant_protein_value_resolves_to_source_taxon() {
+    fn cr_7GWkBa_recombinant_taxon_binomial_case() {
         assert_eq!(
             recombinant_protein_source_taxon(
                 "Homo sapiens (human) protein IRGQ expressed in Escherichia coli"
@@ -17534,8 +17554,9 @@ mod tests {
             .any(|issue| issue.code == "scientific_agent_branch_scope_masks_project_value"));
     }
 
+    #[allow(non_snake_case)]
     #[test]
-    fn uniform_unlinked_recombinant_organism_branches_support_project_value() {
+    fn cr_7GWkBf_overlay_masks_mismatching_baseline_but_allows_agreement() {
         let evidence = evidence_with(
             vec![EvidenceItem {
                 id: "E0001".into(),
@@ -17586,11 +17607,36 @@ mod tests {
 
         apply_scientific_overlay(&mut proposal, &evidence, &state, &mut issues);
 
-        assert_eq!(proposal.organism, "Homo sapiens");
-        assert!(!issues.iter().any(|issue| {
-            issue.code == "scientific_agent_branch_scope_masks_project_value"
-                && issue.column == "characteristics[organism]"
-        }));
+        let mut matching = SdrfProposal {
+            organism: "Homo sapiens".into(),
+            ..Default::default()
+        };
+        let mut matching_issues = Vec::new();
+        apply_scientific_overlay(&mut matching, &evidence, &state, &mut matching_issues);
+        assert_eq!(matching.organism, "Homo sapiens");
+        assert!(!matching_issues
+            .iter()
+            .any(|issue| issue.code == "scientific_agent_branch_scope_masks_project_value"));
+
+        let mut mismatching = SdrfProposal {
+            organism: "Mus musculus".into(),
+            ..Default::default()
+        };
+        let mut mismatching_issues = Vec::new();
+        let mut mismatching_state = state.clone();
+        mismatching_state
+            .claims
+            .retain(|claim| claim.scope != "project");
+        apply_scientific_overlay(
+            &mut mismatching,
+            &evidence,
+            &mismatching_state,
+            &mut mismatching_issues,
+        );
+        assert_eq!(mismatching.organism, "not available");
+        assert!(mismatching_issues
+            .iter()
+            .any(|issue| issue.code == "scientific_agent_branch_scope_masks_project_value"));
     }
 
     #[test]
@@ -21792,5 +21838,21 @@ mod tests {
         );
         assert_eq!(record_field_edit_outcome(&mut state, "task:test", false), 0);
         assert_eq!(state.tasks[0].consecutive_no_progress_edits, 0);
+    }
+
+    #[test]
+    fn recombinant_taxon_requires_binomial_case() {
+        assert_eq!(
+            recombinant_protein_source_taxon(
+                "Recombinant Homo sapiens protein IRGQ expressed in Escherichia coli"
+            ),
+            Some("Homo sapiens".into())
+        );
+        assert_eq!(
+            recombinant_protein_source_taxon(
+                "recombinant homo sapiens protein IRGQ expressed in Escherichia coli"
+            ),
+            None
+        );
     }
 }

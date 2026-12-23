@@ -35,7 +35,9 @@ DEPOSITOR = load("fetch_depositor_sources")
 
 
 class DepositorSourceTest(unittest.TestCase):
-    def test_search_sources_use_plain_http_pride_ranges(self):
+    def test_search_sources_use_https_pride_ranges(self):
+        # Search evidence assigns row values; keep transport integrity
+        # (CodeRabbit PR #20: do not downgrade PRIDE locations to HTTP).
         item = {
             "publicFileLocations": [
                 {"value": "ftp://ftp.pride.ebi.ac.uk/pride/data/archive/PXD/file.mzid.gz"}
@@ -43,7 +45,7 @@ class DepositorSourceTest(unittest.TestCase):
         }
         self.assertEqual(
             SEARCH.file_url(item),
-            "http://ftp.pride.ebi.ac.uk/pride/data/archive/PXD/file.mzid.gz",
+            "https://ftp.pride.ebi.ac.uk/pride/data/archive/PXD/file.mzid.gz",
         )
 
     def test_curated_publication_evidence_is_explicit_and_scoped(self):
@@ -1536,7 +1538,9 @@ class SearchParametersTest(unittest.TestCase):
             text.replace(db, balanced), organisms
         ))
         self.assertEqual(
-            SEARCH.mzid_source_stems("search_001_Pilot_3ul__F068277_.mzid", []),
+            SEARCH.mzid_source_stems(
+                "search_001_Pilot_3ul__F068277_.mzid", [], {"001_pilot_3ul": ["001_Pilot_3ul.raw"]}
+            ),
             ["001_pilot_3ul"],
         )
 
