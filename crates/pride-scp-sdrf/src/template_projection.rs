@@ -2979,6 +2979,9 @@ fn generic_run_label(facts: &ProjectFacts, files: &[String]) -> Option<(&'static
         files.join(" ").replace('_', " "),
     )
     .to_ascii_lowercase();
+    let nmr_exclusion =
+        Regex::new(r"(?i)\bnmr\b[^.]*\b(?:15n|13c|label(?:ed|ing)?)\b[^.]*(?:\.|$)").unwrap();
+    let text = nmr_exclusion.replace_all(&text, " ");
     let turbo_tmt = Regex::new(r"\bturbo\s*-?\s*tmt\b").unwrap();
     let text = turbo_tmt.replace_all(&text, " ");
     if explicit_isotope_label(&text)
