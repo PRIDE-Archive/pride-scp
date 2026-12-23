@@ -292,16 +292,44 @@ pub(crate) fn expand_multiplex_rows(
     for row in rows {
         let pool_assignments = pool_maps.as_ref().and_then(|maps| {
             let data_file = row.get(data_i)?;
-            let pool = Regex::new(r"(?i)\bPOOL\d+\b")
-                .ok()?
-                .find(data_file)?
-                .as_str()
-                .to_ascii_uppercase();
+            let pool = data_file.char_indices().find_map(|(start, _)| {
+                let candidate = &data_file[start..];
+                let end = candidate
+                    .char_indices()
+                    .find(|(_, c)| !c.is_ascii_alphanumeric())
+                    .map(|(i, _)| i)
+                    .unwrap_or(candidate.len());
+                let token = &candidate[..end];
+                (token.len() >= 5
+                    && token[..4].eq_ignore_ascii_case("POOL")
+                    && token[4..].chars().all(|c| c.is_ascii_digit())
+                    && (start == 0
+                        || !data_file[..start]
+                            .chars()
+                            .next_back()
+                            .is_some_and(|c| c.is_ascii_alphanumeric()))
+                    && (start + end == data_file.len()
+                        || !data_file[start + end..]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphanumeric())))
+                .then(|| token.to_ascii_uppercase())
+            })?;
             maps.get(&pool)
         });
         pool_row_assignments.push(pool_assignments.cloned());
     }
-    let pool_mapped = pool_maps.is_some() && pool_row_assignments.iter().all(Option::is_some);
+    let pool_mapped = pool_maps.is_some()
+        && source.starts_with("TMT")
+        && labels.len() == 6
+        && labels
+            .iter()
+            .map(|label| label.trim_start_matches("TMT"))
+            .collect::<BTreeSet<_>>()
+            == ["126", "127", "128", "129", "130", "131"]
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        && pool_row_assignments.iter().all(Option::is_some);
     let row_assignments = if pool_mapped {
         pool_row_assignments
     } else {
