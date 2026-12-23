@@ -9228,7 +9228,7 @@ fn recombinant_protein_source_taxon(value: &str) -> Option<String> {
     static RECOMBINANT: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let pattern = RECOMBINANT.get_or_init(|| {
         Regex::new(
-            r"(?i)\b([A-Z][a-z]+ [a-z]{3,})\b[^.;]{0,120}\b(?:protein|gene|polypeptide)\b[^.;]{0,120}\bexpressed\s+in\b[^.;]{0,80}\b([A-Z][a-z]+ [a-z]{3,})\b",
+            r"\b([A-Z][a-z]+ [a-z]{3,})\b[^.;]{0,120}\b(?i:protein|gene|polypeptide)\b[^.;]{0,120}\b(?i:expressed\s+in)\b[^.;]{0,80}\b([A-Z][a-z]+ [a-z]{3,})\b",
         )
         .expect("static recombinant protein regex")
     });
@@ -9391,6 +9391,7 @@ fn branch_claims_require_project_mask(
 fn uniform_organism_branches_can_support_project(
     evidence: &DatasetEvidence,
     state: &ScientificWorkspaceState,
+    current: &str,
 ) -> bool {
     let mut values = BTreeSet::new();
     for claim in state.claims.iter().filter(|claim| {
@@ -9416,6 +9417,9 @@ fn uniform_organism_branches_can_support_project(
         values.insert(value.trim().to_ascii_lowercase());
     }
     values.len() == 1
+        && (current.trim().is_empty()
+            || current.eq_ignore_ascii_case("not available")
+            || values.contains(&current.trim().to_ascii_lowercase()))
 }
 
 fn branch_claims_are_heterogeneous(
@@ -9610,7 +9614,11 @@ fn apply_scientific_overlay(
         let project_masked_by_branches = !uniform_cleavage_scaffold
             && branch_claims_require_project_mask(evidence, state, concept)
             && !(concept == "organism"
-                && uniform_organism_branches_can_support_project(evidence, state));
+                && uniform_organism_branches_can_support_project(
+                    evidence,
+                    state,
+                    proposal_field_value(proposal, field).unwrap_or(""),
+                ));
         if project_masked_by_branches || branch_claims_are_heterogeneous(evidence, state, concept) {
             let previous = proposal_field_value(proposal, field)
                 .unwrap_or("")
@@ -9638,7 +9646,15 @@ fn apply_scientific_overlay(
         let project_masked_by_branches = !uniform_cleavage_scaffold
             && branch_claims_require_project_mask(evidence, state, &claim.concept_type)
             && !(claim.concept_type == "organism"
-                && uniform_organism_branches_can_support_project(evidence, state));
+                && uniform_organism_branches_can_support_project(
+                    evidence,
+                    state,
+                    proposal_field_value(
+                        proposal,
+                        concept_to_sdrf_field(&claim.concept_type).unwrap_or(""),
+                    )
+                    .unwrap_or(""),
+                ));
         if project_masked_by_branches
             || branch_claims_are_heterogeneous(evidence, state, &claim.concept_type)
         {

@@ -930,6 +930,20 @@ fn numbers_supported(value: &str, label: &str, quote: &str) -> bool {
     number_tokens(value).is_subset(&have)
 }
 
+fn acquisition_label_supported(value: &str) -> bool {
+    let v = value.trim().to_ascii_uppercase();
+    [
+        "TMT",
+        "ITRAQ",
+        "SILAC",
+        "DIMETHYL",
+        "LABEL FREE",
+        "LABEL-FREE",
+    ]
+    .iter()
+    .any(|prefix| v.starts_with(prefix) && v.len() > prefix.len())
+}
+
 fn special_value_supported(column: &str, value: &str, support: &str) -> bool {
     let v = normalize(value);
     let has = |w: &str| support.contains(&format!(" {w} "));
@@ -1556,6 +1570,11 @@ pub(crate) fn resolve_legend(
                         break;
                     }
                     value
+                } else if column == "comment[label]" && !acquisition_label_supported(&value) {
+                    rejected.push(format!(
+                        "{column}={value}: not a chemistry or channel acquisition label"
+                    ));
+                    break;
                 } else if !numbers_supported(&value, &label, &quote) {
                     rejected.push(format!(
                         "{column}={value}: a number of the value is not in the label or quote"

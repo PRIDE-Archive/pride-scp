@@ -381,7 +381,7 @@ pub fn detect_templates(input: &TemplateDetectionInput) -> TemplateDetection {
     if !registry.selection_problems(&templates).is_empty() {
         let keep: Vec<bool> = templates
             .iter()
-            .map(|t| registry.layer(t) != Some("experiment"))
+            .map(|t| registry.layer(t) != Some("experiment") || t == "single-cell")
             .collect();
         let mut i = 0;
         templates.retain(|_| {

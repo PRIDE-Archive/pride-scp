@@ -104,6 +104,17 @@ pub(crate) fn apply_file_named_acquisition_rows(
             .collect::<Vec<_>>()
     };
     let normalized_text = text.replace('_', " ");
+    let prm_refs = || {
+        protocol
+            .iter()
+            .filter(|item| {
+                Regex::new(r"(?i)\bprm\b|parallel[- ]reaction monitoring")
+                    .is_ok_and(|re| re.is_match(&item.text))
+            })
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>()
+    };
+
     let dia_pasef = normalized_text.contains("dia-pasef")
         && (normalized_text.contains("py diaid") || normalized_text.contains("pydiaid"));
     let dda_pasef = normalized_text.contains("dda-pasef");
@@ -143,7 +154,7 @@ pub(crate) fn apply_file_named_acquisition_rows(
         {
             (
                 "NT=Parallel reaction monitoring;AC=PRIDE:0000629",
-                refs(&["prm", "parallel reaction", "parallel-reaction"]),
+                prm_refs(),
             )
         } else {
             continue;
