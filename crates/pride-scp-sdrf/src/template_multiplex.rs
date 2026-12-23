@@ -212,12 +212,15 @@ fn publication_pool_maps(paths: &[String]) -> Option<BTreeMap<String, Vec<(Strin
                 continue;
             }
             let entries = maps.entry(pool).or_default();
-            if entries.iter().any(|(c, _)| c == &channel)
-                || entries.iter().any(|(_, s)| s == &sample)
+            if entries
+                .iter()
+                .any(|(c, s)| (c == &channel && s != &sample) || (s == &sample && c != &channel))
             {
                 return None;
             }
-            entries.push((channel, sample));
+            if !entries.iter().any(|(c, s)| c == &channel && s == &sample) {
+                entries.push((channel, sample));
+            }
         }
     }
     let complete = maps.len() >= 1
