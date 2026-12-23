@@ -1447,6 +1447,48 @@ fn file_stem(file: &str) -> &str {
     file
 }
 
+/// Acquisition stem of a lower-case file name and whether the file is the
+/// vendor acquisition (`x.raw`, `x.raw.zip`, `x.wiff`, `x.d.zip`) rather than a
+/// converted open-format copy (`x.mzml`, `x.mzml.gz`, `x.mgf`). Other files
+/// have no acquisition stem.
+fn acquisition_stem(lower: &str) -> Option<(&str, bool)> {
+    let name = [".zip", ".gz", ".bz2", ".xz", ".7z"]
+        .iter()
+        .find_map(|ext| lower.strip_suffix(ext))
+        .unwrap_or(lower);
+    for (exts, vendor) in [
+        (&[".raw", ".wiff2", ".wiff", ".d", ".baf"][..], true),
+        (&[".mzml", ".mzxml", ".mgf", ".mzdata"][..], false),
+    ] {
+        if let Some(stem) = exts.iter().find_map(|ext| name.strip_suffix(ext)) {
+            return Some((stem, vendor));
+        }
+    }
+    None
+}
+
+/// A converted copy of an acquisition whose vendor file is also listed
+/// (`HeLa_05_01.mzML` beside `HeLa_05_01.raw.zip`): one acquisition, so the
+/// converted copy is not a separate assay row.
+fn converted_copy_of_listed_vendor_file(lower: &str, listed: &BTreeSet<String>) -> bool {
+    let Some((stem, false)) = acquisition_stem(lower) else {
+        return false;
+    };
+    listed
+        .iter()
+        .any(|other| acquisition_stem(other) == Some((stem, true)))
+}
+
+/// SCIEX companion components (`x.wiff.scan`, `x.wiff.mtd`) of a listed
+/// primary acquisition file are part of that acquisition, not runs.
+fn companion_of_listed_file(lower: &str, listed: &BTreeSet<String>) -> bool {
+    [".scan", ".mtd"].iter().any(|ext| {
+        lower
+            .strip_suffix(ext)
+            .is_some_and(|primary| listed.contains(primary))
+    })
+}
+
 /// A PEAK aggregate is not an acquisition row when the project also deposits
 /// several RAW fraction or RunN members with the same stem (`sample.mzML`
 /// beside `sample_F1.raw` or `sample_Run1.raw`, ...). RunN aggregates are only
@@ -3820,7 +3862,9 @@ pub(crate) fn project_to_templates(
     let reg = registry();
     let facts = &ctx.facts;
     let mut issues = Vec::new();
-    // SCIEX `.wiff.scan` files are part of the `.wiff` acquisition, not runs.
+    // SCIEX `.wiff.scan`/`.wiff.mtd` files are part of the `.wiff`
+    // acquisition, and a converted copy beside its vendor file is the same
+    // acquisition: neither is a run.
     let data_col = headers.iter().position(|h| h == "comment[data file]");
     let injection_tech_reps = mentions_technical_replicates(&evidence.template_context.facts);
     let technical_replicate_mentioned =
@@ -3847,9 +3891,8 @@ pub(crate) fn project_to_templates(
                 (!peak_has_raw_replacement
                     || injection_tech_reps
                     || !is_peak_fraction_aggregate(&r[j], &evidence.raw_files, injection_tech_reps))
-                    && !lower
-                        .strip_suffix(".scan")
-                        .is_some_and(|primary| listed.contains(primary))
+                    && !companion_of_listed_file(&lower, &listed)
+                    && !converted_copy_of_listed_vendor_file(&lower, &listed)
             })
         })
         .cloned()
@@ -3859,7 +3902,7 @@ pub(crate) fn project_to_templates(
             "comment[data file]",
             "template_companion_rows_removed",
             format!(
-                "{} rows of companion files (.wiff.scan) removed; the .wiff row describes the run",
+                "{} rows of companion files (.wiff.scan/.wiff.mtd) or converted copies of a listed vendor file removed; the vendor file row describes the run",
                 listed.len() - rows.len()
             ),
         ));
@@ -8245,6 +8288,75 @@ mod tests {
             unlabeled.iter().all(|v| v.contains("label free sample")),
             "{unlabeled:?}"
         );
+    }
+
+    /// comment[data file] values that survive a projection over `files`.
+    fn projected_files(files: &[&str]) -> Vec<String> {
+        let ctx = TemplateContext {
+            mode: "ms-proteomics".into(),
+            templates: vec!["ms-proteomics".into()],
+            facts: ProjectFacts::default(),
+            ..Default::default()
+        };
+        let rows: Vec<Vec<String>> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| vec![format!("source_{i}"), (*f).to_string()])
+            .collect();
+        let dataset = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: Default::default(),
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: ctx,
+        };
+        let headers = vec!["source name".into(), "comment[data file]".into()];
+        let (out_headers, out_rows, _) = project_to_templates(&headers, &rows, &dataset);
+        let col = out_headers
+            .iter()
+            .position(|h| h == "comment[data file]")
+            .expect("data file column");
+        out_rows.iter().map(|r| r[col].clone()).collect()
+    }
+
+    #[test]
+    fn converted_copies_and_wiff_companions_are_not_runs() {
+        // PXD005869: each acquisition is deposited as `.mzML` and `.raw.zip`.
+        assert_eq!(
+            projected_files(&[
+                "HeLa_05_01.mzML",
+                "HeLa_05_01.raw.zip",
+                "HeLa_05_02.mzML",
+                "HeLa_05_02.raw.zip",
+            ]),
+            vec!["HeLa_05_01.raw.zip", "HeLa_05_02.raw.zip"]
+        );
+        // PXD001795: `.wiff.mtd` (and `.wiff.scan`) belong to the `.wiff` run.
+        assert_eq!(
+            projected_files(&[
+                "AtPM1-53.wiff",
+                "AtPM1-53.wiff.mtd",
+                "AtPM1-53.wiff.scan",
+                "AtPM2-51-53.wiff",
+                "AtPM2-51-53.wiff.mtd",
+            ]),
+            vec!["AtPM1-53.wiff", "AtPM2-51-53.wiff"]
+        );
+        // Still works: converted files without a vendor file of the same stem,
+        // and vendor files with different stems, are all runs.
+        assert_eq!(
+            projected_files(&["A.mzML", "B.raw", "B_2.mzML", "C.mzML.gz"]),
+            vec!["A.mzML", "B.raw", "B_2.mzML", "C.mzML.gz"]
+        );
+        // A companion whose primary is not listed is kept for validation to report.
+        assert_eq!(projected_files(&["Z.wiff.mtd"]), vec!["Z.wiff.mtd"]);
     }
 
     /// comment[label] values of a projection over `files`.
