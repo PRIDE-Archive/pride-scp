@@ -7398,6 +7398,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)]
     fn cr_GWkBk_tmt_instrument_branch_is_explicit() {
         let hf_x = ProjectFacts { instruments: vec!["Orbitrap Fusion Lumos|MS:1002732".into(), "Q Exactive HF-X|MS:1002877".into()], sample_protocol: "Label-free runs used Orbitrap Fusion Lumos. Tandem-mass-tag acquisitions used Q Exactive HF-X.".into(), ..Default::default() };
         assert_eq!(
@@ -7412,6 +7413,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)]
     fn cr_GWkBn_overlapping_replicate_family_stays_unresolved() {
         let files = vec!["A.raw".into(), "A_2.raw".into(), "A_2_2.raw".into()];
         let result = repeated_suffix_replicates(&files, true, Some(2));
@@ -7422,6 +7424,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)]
     fn cr_GWkBs_incomplete_family_not_singleton() {
         let files = vec![
             "HFX25-5000_A_1.raw",
@@ -7457,6 +7460,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)]
     fn cr_GWkBw_row_organism_beats_mouse_filename() {
         let headers = vec![
             "comment[data file]".into(),
@@ -7506,6 +7510,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)]
     fn cr_GWkBz_forbidden_optional_placeholder_is_removed() {
         let columns = registry().columns_for(&["ms-proteomics".into()]);
         let technical = columns
@@ -7551,6 +7556,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)]
     fn cr_GWlob_separate_pathogen_is_not_host() {
         let facts = |protocol: &str| ProjectFacts {
             organisms: vec![
@@ -7584,6 +7590,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)]
     fn cr_GWloh_qualified_label_header_is_recognized() {
         let labels = vec![crate::design_legend::RunLabel {
             data_file: "sample.raw".into(),
@@ -7601,6 +7608,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)]
     fn cr_GWloy_mixed_cohort_methods_remain_unresolved() {
         let evidence = vec![
             crate::EvidenceItem {
@@ -7676,6 +7684,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)]
     fn cr_GWlo2_conflicting_instrument_sources_do_not_propagate() {
         let conflicting = vec![
             crate::EvidenceItem {
@@ -7722,6 +7731,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)]
     fn cr_GWlpA_raw_range_is_not_archive_bundle() {
         let files = vec!["sample_A_1to4.raw".into(), "sample_B_1to4.raw".into()];
         assert!(archive_bundle_technical_replicates(
@@ -7745,6 +7755,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)]
     fn cr_GWlpG_missing_label_column_is_weak_evidence() {
         let treatment_only = |protocol: &str| {
             let mut facts = ProjectFacts::default();
@@ -7782,6 +7793,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)]
     fn cr_GWlpP_preparation_wording_does_not_infer_injections() {
         let facts = ProjectFacts {
             sample_protocol: "Technical replicates were prepared and pooled before LC-MS/MS".into(),
@@ -7796,6 +7808,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)]
     fn cr_GWlpT_publication_label_blocks_label_free() {
         let ctx = || TemplateContext {
             mode: "ms-proteomics".into(),
