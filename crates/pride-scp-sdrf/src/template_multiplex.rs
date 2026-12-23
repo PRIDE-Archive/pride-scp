@@ -550,6 +550,35 @@ mod tests {
     }
 
     #[test]
+    fn publication_pool_map_is_not_applied_to_incompatible_kit() {
+        let path = std::env::temp_dir().join(format!("pool-kit-{}", std::process::id()));
+        let text = "Table 2\nSample table of two TMT-sixplex pools.\n1 A 126 POOL1 tissue\n2 B 127 POOL1 tissue\n3 C 128 POOL1 tissue\n4 D 129 POOL1 tissue\n5 E 130 POOL1 tissue\n6 F 131 POOL1 tissue\n";
+        std::fs::write(&path, text).unwrap();
+        let facts = ProjectFacts {
+            quantification_methods: vec!["TMT 10-plex".into()],
+            ..Default::default()
+        };
+        let headers = vec![
+            "source name".into(),
+            "assay name".into(),
+            "comment[data file]".into(),
+            "comment[label]".into(),
+        ];
+        let rows = vec![vec![
+            "original".into(),
+            "assay".into(),
+            "run_POOL1.raw".into(),
+            "na".into(),
+        ]];
+        let (out, issues) =
+            expand_multiplex_rows(&headers, &rows, &facts, &[path.display().to_string()]).unwrap();
+        assert_eq!(out.len(), 10);
+        assert_eq!(out[0][0], "original TMT126");
+        assert_eq!(issues[0].code, "template_multiplex_rows_expanded");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn identical_pool_rows_are_deduplicated_but_conflicts_rejected() {
         let path = std::env::temp_dir().join(format!("pool-regression-{}", std::process::id()));
         let text = "Table 2\nSample table of two TMT-sixplex pools.\n1 A 126 POOL1 tissue\n2 B 127 POOL1 tissue\n3 C 128 POOL1 tissue\n4 D 129 POOL1 tissue\n5 E 130 POOL1 tissue\n6 F 131 POOL1 tissue\n";
