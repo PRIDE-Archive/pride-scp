@@ -3880,6 +3880,14 @@ fn structured_project_cv_term(
 ) -> Option<(String, Vec<String>)> {
     let name_re = Regex::new(&format!(r"^project:{object}\[(\d+)\]\.name$"))
         .expect("static structured project CV name regex");
+    let declaration_count = evidence
+        .iter()
+        .filter(|item| {
+            item.source_kind == "pride_project"
+                && name_re.is_match(&item.source_label)
+                && concrete_semantic_value(item.text.trim())
+        })
+        .count();
     let mut terms = BTreeMap::<String, Vec<String>>::new();
     for item in evidence
         .iter()
@@ -3900,6 +3908,9 @@ fn structured_project_cv_term(
         let Some(accession_item) = evidence.iter().find(|candidate| {
             candidate.source_kind == "pride_project" && candidate.source_label == accession_label
         }) else {
+            if declaration_count > 1 {
+                return None;
+            }
             continue;
         };
         let accession = accession_item.text.trim();
@@ -3908,6 +3919,9 @@ fn structured_project_cv_term(
                 .to_ascii_lowercase()
                 .starts_with(&prefix.to_ascii_lowercase())
         }) {
+            if declaration_count > 1 {
+                return None;
+            }
             continue;
         }
         let name = if object == "organisms" {
@@ -6073,6 +6087,7 @@ fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
 fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
     let mut terms = BTreeSet::new();
     let mut refs = Vec::new();
+    let mut scoped_terms = BTreeSet::new();
     for item in evidence {
         if !evidence_relevant_to_field("cleavage_agent_details", item) {
             continue;
@@ -6082,10 +6097,21 @@ fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<Strin
         if found.is_empty() {
             continue;
         }
+        if hay.contains("group ") || hay.contains("group-") || hay.contains("group:") {
+            scoped_terms.extend(found.iter().copied());
+            refs.push(item.id.clone());
+            continue;
+        }
         terms.extend(found);
         refs.push(item.id.clone());
     }
     if terms.is_empty() {
+        if scoped_terms.len() > 1 {
+            return None;
+        }
+        return None;
+    }
+    if !scoped_terms.is_empty() {
         return None;
     }
     // Keep only the source-supported enzyme set. Conflicting protocols are
@@ -25215,9 +25241,28 @@ mod v18_generalization_tests {
         assert!(!serialized_cleavage_agent_values("chymotrypsin")
             .iter()
             .any(|v| v.contains("Trypsin")));
-        assert!(serialized_cleavage_agent_values("trypsin/Lys-C")
-            .iter()
-            .any(|v| v.contains("Trypsin")));
+        assert!(infer_source_cleavage(&[
+            item(
+                "g1",
+                "pride_project",
+                "project:sampleProcessingProtocol",
+                "Group A was digested with Lys-C"
+            ),
+            item(
+                "g2",
+                "pride_project",
+                "project:sampleProcessingProtocol",
+                "Group B was digested with Glu-C"
+            ),
+        ])
+        .is_none());
+        assert!(infer_source_cleavage(&[item(
+            "c",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "Samples were digested with Lys-C and trypsin"
+        ),])
+        .is_some());
         assert_eq!(
             serialized_cell_type_value(
                 "Pooled olfactory bulb tissue; no specific cell type isolated"
@@ -25234,12 +25279,7 @@ mod v18_generalization_tests {
             ),
             item("n2", "pride_project", "project:organisms[1].name", "mouse"),
         ];
-        assert_eq!(
-            structured_project_cv_term(&evidence, "organisms", &["ncbitaxon:"])
-                .unwrap()
-                .0,
-            "NT=human;AC=NCBITaxon:9606"
-        );
+        assert!(structured_project_cv_term(&evidence, "organisms", &["ncbitaxon:"]).is_none());
     }
 
     #[test]
