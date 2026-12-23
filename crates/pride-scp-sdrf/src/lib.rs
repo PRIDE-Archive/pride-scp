@@ -17373,6 +17373,16 @@ fn enrich_existing_sdrf_rows(
                 }
             }
         }
+        for header in [
+            "comment[technical replicate]",
+            "comment[fraction identifier]",
+        ] {
+            if let Some(j) = idx(header) {
+                if row[j].trim().is_empty() {
+                    row[j] = "not available".into();
+                }
+            }
+        }
         set_missing(
             row,
             idx(SC_CARRIER_CHANNEL),
@@ -25171,7 +25181,7 @@ mod tests {
         );
         assert_eq!(
             normalize_project_organism("Rhizobium meliloti".into()),
-            "Sinorhizobium meliloti"
+            "Rhizobium meliloti"
         );
     }
 

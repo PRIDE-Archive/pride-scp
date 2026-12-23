@@ -21690,7 +21690,6 @@ mod tests {
         assert_eq!(active_task_command_permissions(&state), (false, false));
     }
 
-<<<<<<< HEAD
     fn recovery_issue(column: &str) -> ValidationIssue {
         ValidationIssue {
             level: "error".into(),
@@ -21698,7 +21697,9 @@ mod tests {
             row: 1,
             column: column.into(),
             message: "test".into(),
-=======
+        }
+    }
+
     #[test]
     fn external_validator_messages_map_to_structured_fields_and_levels() {
         let cases = [
@@ -21729,48 +21730,67 @@ mod tests {
                 }
             );
             assert_eq!(external_validator_field(message), Some(field));
->>>>>>> dev-pr20
         }
     }
 
     #[test]
-    fn recovery_issue(column: &str) -> ValidationIssue {
-        ValidationIssue { level: "error".into(), code: "test_error".into(), row: 1, column: column.into(), message: "test".into() }
-    }
-
-    #[test]
-    fn external_validator_messages_map_to_structured_fields_and_levels() {
-        let cases = [("ERROR: biological replicate must be an integer", "biological_replicate"), ("ERROR: Proteomics Data Acquisition Method is invalid", "proteomics_data_acquisition_method"), ("WARNING: comment[label] has an unresolved value", "label"), ("ERROR: single cell isolation protocol is not allowed", "single_cell_isolation_method")];
-        for (message, field) in cases { let issue = external_validator_issue(message, 3); assert_eq!(issue.code, format!("external_validator_{field}")); assert_eq!(issue.row, 3); assert_eq!(issue.level, if message.starts_with("WARNING") { "warning" } else { "error" }); assert_eq!(external_validator_field(message), Some(field)); }
-    }
-
-    #[test]
     fn recovery_accepts_target_field_improvement_without_total_reduction() {
-        let previous = vec![recovery_issue("comment[technical replicate]"), recovery_issue("comment[technical replicate]"), recovery_issue("comment[label]")];
+        let previous = vec![
+            recovery_issue("comment[technical replicate]"),
+            recovery_issue("comment[technical replicate]"),
+            recovery_issue("comment[label]"),
+        ];
         let recovered = vec![recovery_issue("comment[label]")];
-        assert!(recovery_candidate_improves_targeted_fields(&previous, &recovered, &["technical_replicate".into()]));
+        assert!(recovery_candidate_improves_targeted_fields(
+            &previous,
+            &recovered,
+            &["technical_replicate".into()]
+        ));
     }
 
     #[test]
     fn recovery_rejects_unrelated_field_regression() {
         let previous = vec![recovery_issue("comment[technical replicate]")];
-        let recovered = vec![recovery_issue("comment[label]"), recovery_issue("comment[label]")];
-        assert!(!recovery_candidate_improves_targeted_fields(&previous, &recovered, &["technical_replicate".into()]));
+        let recovered = vec![
+            recovery_issue("comment[label]"),
+            recovery_issue("comment[label]"),
+        ];
+        assert!(!recovery_candidate_improves_targeted_fields(
+            &previous,
+            &recovered,
+            &["technical_replicate".into()]
+        ));
     }
 
     #[test]
     fn external_validator_unknown_messages_are_not_safe_retries() {
         let issue = external_validator_issue("ERROR: validator crashed before checking a field", 0);
-        assert_eq!(issue.code, "external_validator_failure"); assert_eq!(issue.column, "external_validator");
-        assert!(external_validator_field(&issue.message).is_none()); assert!(external_validator_unresolved_value(&issue.message).is_none());
+        assert_eq!(issue.code, "external_validator_failure");
+        assert_eq!(issue.column, "external_validator");
+        assert!(external_validator_field(&issue.message).is_none());
+        assert!(external_validator_unresolved_value(&issue.message).is_none());
     }
 
     #[test]
     fn feedback_retry_guard_is_bounded_and_resets_only_on_progress() {
-        let mut state = ScientificWorkspaceState { tasks: vec![ScientificTask { id: "task:test".into(), consecutive_no_progress_edits: 0, ..Default::default() }], ..Default::default() };
+        let mut state = ScientificWorkspaceState {
+            tasks: vec![ScientificTask {
+                id: "task:test".into(),
+                consecutive_no_progress_edits: 0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
         assert_eq!(record_field_edit_outcome(&mut state, "task:test", true), 1);
-        assert_eq!(record_field_edit_outcome(&mut state, "task:test", true), SCIENTIFIC_AGENT_FIELD_NO_PROGRESS_EDIT_LIMIT);
-        assert!(state.tasks[0].consecutive_no_progress_edits <= SCIENTIFIC_AGENT_FIELD_NO_PROGRESS_EDIT_LIMIT);
-        assert_eq!(record_field_edit_outcome(&mut state, "task:test", false), 0); assert_eq!(state.tasks[0].consecutive_no_progress_edits, 0);
+        assert_eq!(
+            record_field_edit_outcome(&mut state, "task:test", true),
+            SCIENTIFIC_AGENT_FIELD_NO_PROGRESS_EDIT_LIMIT
+        );
+        assert!(
+            state.tasks[0].consecutive_no_progress_edits
+                <= SCIENTIFIC_AGENT_FIELD_NO_PROGRESS_EDIT_LIMIT
+        );
+        assert_eq!(record_field_edit_outcome(&mut state, "task:test", false), 0);
+        assert_eq!(state.tasks[0].consecutive_no_progress_edits, 0);
     }
 }

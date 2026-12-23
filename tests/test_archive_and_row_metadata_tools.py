@@ -1323,7 +1323,7 @@ class SearchParametersTest(unittest.TestCase):
 
     def test_hyphenated_lys_c_is_recognized(self):
         self.assertEqual(SEARCH.enzyme_value(["Lys-C"], ""), "NT=Lys-C;AC=MS:1001309")
-        self.assertEqual(SEARCH.enzyme_value(["Thermolysin"], ""), "NT=Thermolysin;AC=MS:1001307")
+        self.assertEqual(SEARCH.enzyme_value(["Thermolysin"], ""), "NT=Thermolysin;AC=MS:1003979")
         self.assertEqual(SEARCH.enzyme_value(["Non-specific"], ""), SEARCH.UNSPECIFIC)
 
     def test_publication_mixed_digest_keeps_both_enzymes(self):

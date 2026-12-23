@@ -144,7 +144,6 @@ MQ_ENZYMES = {
     "thermolysin": "NT=Thermolysin;AC=MS:1003979",
     "thermolysin+": "NT=Thermolysin;AC=MS:1003979",
     "pepsina": "NT=PepsinA;AC=MS:1001311",
-    "thermolysin": "NT=Thermolysin;AC=MS:1001307",
 }
 UNSPECIFIC = "NT=unspecific cleavage;AC=MS:1001956"
 # PSI-MS search variants -> the enzyme of the sample preparation.
