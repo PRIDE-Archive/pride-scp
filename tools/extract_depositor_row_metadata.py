@@ -1094,7 +1094,10 @@ def extract(
         for i, c in enumerate(raw_header):
             match = FACTOR_HEADER.match(c)
             if match:
-                field_cols[f"factor value[{match.group(1).strip()}]"] = i
+                # Keep duplicate headers available to the row conflict logic
+                # instead of silently replacing the earlier column.
+                key = f"factor value[{match.group(1).strip()}]"
+                field_cols.setdefault(key, i)
         range_col = next((i for i, c in enumerate(header) if RANGE_HEADER.match(c)), None)
         archive_col = next((i for i, c in enumerate(header) if ARCHIVE_HEADER.match(c)), None)
         embedded = embedded_fraction_values(rows, header_row, file_col, known, stems)

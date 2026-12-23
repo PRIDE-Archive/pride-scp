@@ -136,8 +136,6 @@ def instruments_for(accession: str, snapshot: Path, root: Path, header_bytes: in
     project = json.loads((snapshot / "projects" / f"{accession}.json").read_text())
     instruments = sorted({str(i.get("name", "")).strip() for i in project.get("instruments") or []} - {""})
     out_path = root / accession / f"{accession}.raw_header.row_metadata.tsv"
-    if len(instruments) < 2:
-        return {"accession": accession, "instruments": len(instruments), "skipped": "one instrument"}
     files = raw_files(json.loads((snapshot / "files" / f"{accession}.json").read_text()))
 
     def one(item: tuple[str, str]) -> tuple[str, str | None, str]:
