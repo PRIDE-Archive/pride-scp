@@ -2980,12 +2980,8 @@ fn load_depositor_row_values(
     };
     let alias_instrument_key = |key: &str| match key {
         "eclipse" | "orbitrapeclipse" => "eclipse".to_string(),
-        "lumos" | "fusionlumos" | "orbitrapfusionlumos" | "orbitrapfusionlumo" => {
-            "lumos".to_string()
-        }
-        "exploris" | "orbitrapexploris" | "orbitrapexploris480" | "orbitrapexploris48" => {
-            "exploris".to_string()
-        }
+        "lumos" | "fusionlumos" | "orbitrapfusionlumos" => "lumos".to_string(),
+        "exploris" | "orbitrapexploris" | "orbitrapexploris480" => "exploris".to_string(),
         other => other.to_string(),
     };
     Ok(by_key
@@ -25550,13 +25546,13 @@ mod v18_generalization_tests {
             ),
             (
                 "lumos",
-                "NT=Orbitrap Fusion Lumo",
-                "NT=Orbitrap Fusion Lumos;AC=MS:1002416",
+                "NT=Orbitrap Fuson Lumos",
+                "NT=Orbitrap Fusion Lumos;AC=MS:1002732",
             ),
             (
                 "exploris",
-                "NT=Orbitrap Exploris 48",
-                "NT=Orbitrap Exploris 480;AC=MS:1003375",
+                "NT=Orbitrap Explris 480",
+                "NT=Orbitrap Exploris 480;AC=MS:1003028",
             ),
         ] {
             let root = scratch(&format!("cr_gedqz_{tag}"));
@@ -25588,6 +25584,22 @@ mod v18_generalization_tests {
         let values =
             load_depositor_row_values(&root, "PXD000001", &[raw("a.raw", "RAW")], &[]).unwrap();
         assert!(values.is_empty());
+        let _ = fs::remove_dir_all(root);
+        // Two Exploris models are different instruments, not aliases.
+        let root = scratch("cr_gedqz_exploris_models");
+        fs::write(
+            root.join("PXD000001/PXD000001.depositor.row_metadata.tsv"),
+            format!("{header}PXD000001\ta.raw\tinstrument\tOrbitrap Exploris 240\tmeta.tsv\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("PXD000001/PXD000001.raw_header.row_metadata.tsv"),
+            format!("{header}PXD000001\ta.raw\tinstrument\tNT=Orbitrap Exploris 480;AC=MS:1003028\ta.raw\n"),
+        )
+        .unwrap();
+        let values =
+            load_depositor_row_values(&root, "PXD000001", &[raw("a.raw", "RAW")], &[]).unwrap();
+        assert!(values.is_empty(), "{values:?}");
         let _ = fs::remove_dir_all(root);
     }
 
