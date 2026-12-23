@@ -382,7 +382,7 @@ pub(crate) fn expand_multiplex_rows(
             out.push(expanded);
         }
     }
-    let issues = if pool_mapped || mapped.is_some() {
+    let issues = if pool_mapped || (mapped.is_some() && (pool_maps.is_none() || protocol_agrees)) {
         vec![ValidationIssue {
             level: "warning".into(),
             code: "template_multiplex_sample_map_applied".into(),
