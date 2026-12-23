@@ -5180,6 +5180,111 @@ fn project_declared_organism_part(evidence: &[EvidenceItem], value: &str) -> Opt
 /// `NT=<name>;AC=<accession>` for a PRIDE project `instruments[i]` entry whose
 /// name equals `name` (case-insensitive). Generic names such as "Orbitrap"
 /// match nothing and stay unresolved.
+/// PSI-MS instrument models (terms below MS:1000031) as (accession, name).
+fn psi_instrument_models() -> &'static Vec<(String, String)> {
+    static MODELS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    MODELS.get_or_init(|| {
+        let json: serde_json::Value =
+            serde_json::from_str(include_str!("../templates/ms_instruments.json"))
+                .expect("bundled PSI-MS instrument list");
+        json["instruments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| Some((i["accession"].as_str()?.into(), i["name"].as_str()?.into())))
+            .collect()
+    })
+}
+
+/// A PRIDE `instruments[i].accession` that is a PSI-MS term but not an
+/// instrument model (an ionization type, a detector, ...).
+fn project_declares_non_instrument_term(evidence: &[EvidenceItem]) -> bool {
+    let re = Regex::new(r"^project:instruments\[\d+\]\.accession$").unwrap();
+    evidence.iter().any(|item| {
+        let accession = item.text.trim();
+        item.source_kind == "pride_project"
+            && re.is_match(&item.source_label)
+            && accession.to_ascii_uppercase().starts_with("MS:")
+            && !psi_instrument_models()
+                .iter()
+                .any(|(model, _)| model.eq_ignore_ascii_case(accession))
+    })
+}
+
+/// PSI-MS instrument models that the depositor's PRIDE sample or data
+/// processing protocol names, as accessions. A name inside a longer named
+/// model (`Q Exactive` in `Q Exactive HF`) does not count separately, and
+/// family names (`... instrument model`) and names shorter than five
+/// characters (`LTQ`, `LCQ`) are not used.
+fn protocol_named_instruments(evidence: &[EvidenceItem]) -> BTreeSet<String> {
+    static PATTERNS: std::sync::OnceLock<Vec<(String, Regex)>> = std::sync::OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        psi_instrument_models()
+            .iter()
+            .filter(|(_, name)| name.len() >= 5 && !name.contains("instrument model"))
+            .map(|(accession, name)| {
+                let body = name
+                    .split(|c: char| c == ' ' || c == '-')
+                    .filter(|part| !part.is_empty())
+                    .map(regex::escape)
+                    .collect::<Vec<_>>()
+                    .join(r"[\s-]*");
+                (
+                    accession.clone(),
+                    Regex::new(&format!(r"(?i)(?:^|[^a-z0-9]){body}(?:$|[^a-z0-9])")).unwrap(),
+                )
+            })
+            .collect()
+    });
+    let mut named = BTreeSet::new();
+    for item in evidence.iter().filter(|item| {
+        item.source_kind == "pride_project"
+            && (item
+                .source_label
+                .starts_with("project:sampleProcessingProtocol")
+                || item
+                    .source_label
+                    .starts_with("project:dataProcessingProtocol"))
+    }) {
+        let mut spans: Vec<(usize, usize, &String)> = Vec::new();
+        for (accession, re) in patterns {
+            for m in re.find_iter(&item.text) {
+                spans.push((m.start(), m.end(), accession));
+            }
+        }
+        for &(start, end, accession) in &spans {
+            let inside_longer = spans.iter().any(|&(s, e, other)| {
+                other != accession && s <= start && e >= end && (e - s) > (end - start)
+            });
+            if !inside_longer {
+                named.insert(accession.clone());
+            }
+        }
+    }
+    named
+}
+
+/// The protocol names one or more instrument models and none of them is the
+/// project-level instrument `value` (`NT=name;AC=MS:...` or a bare name).
+fn protocol_names_other_instrument(evidence: &[EvidenceItem], value: &str) -> bool {
+    let named = protocol_named_instruments(evidence);
+    if named.is_empty() {
+        return false;
+    }
+    let accession = value
+        .split(';')
+        .find_map(|part| part.trim().strip_prefix("AC="))
+        .map(str::to_string)
+        .or_else(|| {
+            let name = value.trim().trim_start_matches("NT=");
+            psi_instrument_models()
+                .iter()
+                .find(|(_, model)| model.eq_ignore_ascii_case(name))
+                .map(|(accession, _)| accession.clone())
+        });
+    !accession.is_some_and(|accession| named.contains(&accession))
+}
+
 fn project_declared_instrument(evidence: &[EvidenceItem], name: &str) -> Option<String> {
     let wanted = name.trim().to_ascii_lowercase();
     if wanted.is_empty() {
@@ -6497,14 +6602,27 @@ fn infer_deterministic_metadata_scaffold(
             metadata_scaffold_insert(&mut out, field, value, refs);
         }
     }
-    let instrument = structured_project_cv_term(evidence, "instruments", &["ms:"]).or_else(|| {
-        structured_project_value(evidence, &["instrument.name", "instruments", "instrument"])
-            .and_then(|(value, refs)| {
-                project_declared_instrument(evidence, &value)
-                    .map(|term| (term, refs.clone()))
-                    .or(Some((value, refs)))
+    // The PRIDE `instruments` field sometimes holds a term that is not an
+    // instrument model (`electrospray ionization`, MS:1000073), and the
+    // depositor's own protocol can name another model than the curated field
+    // (`Q-Tof Ultima` against a protocol `Q-TOF Premier`). Neither gives a
+    // project-wide instrument; row-level RAW-header values still apply.
+    let instrument = (!project_declares_non_instrument_term(evidence))
+        .then(|| {
+            structured_project_cv_term(evidence, "instruments", &["ms:"]).or_else(|| {
+                structured_project_value(
+                    evidence,
+                    &["instrument.name", "instruments", "instrument"],
+                )
+                .and_then(|(value, refs)| {
+                    project_declared_instrument(evidence, &value)
+                        .map(|term| (term, refs.clone()))
+                        .or(Some((value, refs)))
+                })
             })
-    });
+        })
+        .flatten()
+        .filter(|(value, _)| !protocol_names_other_instrument(evidence, value));
     if let Some((value, refs)) = instrument {
         metadata_scaffold_insert(&mut out, "instrument", value, refs);
     }
@@ -20687,6 +20805,73 @@ mod tests {
             rows[0],
             vec!["source", "Homo sapiens", "single cell", "run_1", "MS"]
         );
+    }
+
+    #[test]
+    fn project_instrument_needs_a_model_term_that_the_protocol_does_not_contradict() {
+        let pride = |id: &str, label: &str, text: &str| EvidenceItem {
+            id: id.into(),
+            source_kind: "pride_project".into(),
+            source_label: label.into(),
+            text: text.into(),
+        };
+        let instrument = |evidence: &[EvidenceItem]| {
+            infer_deterministic_metadata_scaffold(evidence, &StudyDesignScaffold::default())
+                .values
+                .get("instrument")
+                .cloned()
+        };
+        // PXD002578: PRIDE lists an ionization type in `instruments`.
+        let esi = vec![
+            pride(
+                "n",
+                "project:instruments[0].name",
+                "electrospray ionization",
+            ),
+            pride("a", "project:instruments[0].accession", "MS:1000073"),
+        ];
+        assert_eq!(instrument(&esi), None);
+        // PXD001484: PRIDE says Q-Tof Ultima, the depositor's protocol names
+        // a Q-TOF Premier.
+        let mut ultima = vec![
+            pride("n", "project:instruments[0].name", "Q-Tof Ultima"),
+            pride("a", "project:instruments[0].accession", "MS:1000189"),
+        ];
+        assert_eq!(
+            instrument(&ultima).as_deref(),
+            Some("NT=Q-Tof Ultima;AC=MS:1000189")
+        );
+        ultima.push(pride(
+            "p",
+            "project:dataProcessingProtocol",
+            "nanoACQUITY UPLC coupled to a Q-TOF Premier (Waters Corp.) tandem mass spectrometry system",
+        ));
+        assert_eq!(instrument(&ultima), None);
+        // Still works: the protocol names the same model, or a longer model
+        // name contains the declared one only as a substring.
+        let agree = vec![
+            pride("n", "project:instruments[0].name", "Q Exactive HF"),
+            pride("a", "project:instruments[0].accession", "MS:1002523"),
+            pride(
+                "p",
+                "project:sampleProcessingProtocol",
+                "Peptides were analysed on a Q Exactive HF mass spectrometer.",
+            ),
+        ];
+        assert_eq!(
+            instrument(&agree).as_deref(),
+            Some("NT=Q Exactive HF;AC=MS:1002523")
+        );
+        let other_model = vec![
+            pride("n", "project:instruments[0].name", "Q Exactive"),
+            pride("a", "project:instruments[0].accession", "MS:1001911"),
+            pride(
+                "p",
+                "project:sampleProcessingProtocol",
+                "Peptides were analysed on a Q Exactive HF mass spectrometer.",
+            ),
+        ];
+        assert_eq!(instrument(&other_model), None);
     }
 
     #[test]
