@@ -142,6 +142,7 @@ MQ_ENZYMES = {
     "chymotrypsin": "NT=Chymotrypsin;AC=MS:1001306",
     "chymotrypsin+": "NT=Chymotrypsin;AC=MS:1001306",
     "pepsina": "NT=PepsinA;AC=MS:1001311",
+    "thermolysin": "NT=Thermolysin;AC=MS:1001307",
 }
 UNSPECIFIC = "NT=unspecific cleavage;AC=MS:1001956"
 # PSI-MS search variants -> the enzyme of the sample preparation.
@@ -153,12 +154,18 @@ PUBLICATION_ENZYME_PATTERNS = {
     "NT=Trypsin;AC=MS:1001251": re.compile(
         r"(?is)\b(?:tryptic\s+(?:digestion|digest|cleavage)|"
         r"(?:samples?|proteins?|peptides?)\s+were\s+digested\s+with\s+trypsin|"
-        r"digested\s+with\s+trypsin|trypsin\s+digestion)\b"
+        r"digested(?:\s+\w+){0,12}\s+with\s+(?:modified\s+)?trypsin|"
+        r"trypsin\s+digestion)\b"
     ),
     "NT=Lys-C;AC=MS:1001309": re.compile(
         r"(?is)\b(?:lys[- ]?c\s+(?:digestion|digest|cleavage)|"
         r"(?:samples?|proteins?|peptides?)\s+were\s+digested\s+with\s+lys[- ]?c|"
-        r"digested\s+with\s+lys[- ]?c)\b"
+        r"digested(?:\s+\w+){0,12}\s+with\s+(?:endoproteinase\s+)?lys[- ]?c)\b"
+    ),
+    "NT=PepsinA;AC=MS:1001311": re.compile(
+        r"(?is)\b(?:pepsin\s+(?:digestion|digest|cleavage)|"
+        r"(?:samples?|proteins?|peptides?)\s+were\s+digested\s+with\s+pepsin|"
+        r"digested\s+with\s+pepsin)\b"
     ),
 }
 # These projects have a deposited publication/SI source that is authoritative
@@ -368,7 +375,7 @@ def enzyme_value(names: list[str], mode: str) -> str | None:
     terms = []
     for name in names:
         raw = name.strip().lower()
-        if raw in {"no enzyme", "no-enzyme", "no_enzyme", "nonspecific", "non-specific", "non_specific", "unspecific"}:
+        if raw in {"no enzyme", "no-enzyme", "no_enzyme", "no cleavage", "no-cleavage", "nonspecific", "non-specific", "non_specific", "non specific", "unspecific"}:
             term = UNSPECIFIC
         else:
             term = MQ_ENZYMES.get(raw)
@@ -388,36 +395,67 @@ def publication_enzyme_values(text: str) -> set[str]:
     mention of an enzyme in a reference list, search description, or mixed
     protocol is not enough to project a cleavage agent into every row.
     """
-    return {
+    # A named second protease makes a partial ontology match unsafe. In
+    # particular, FPXIII/aspergillopepsin is not in our validator cache, so
+    # do not emit PepsinA alone for a mixed-protease statement.
+    if re.search(r"(?i)\b(?:fpx\s*iii|fpxiii|aspergillopepsin)\b", text):
+        return set()
+    values = {
         term for term, pattern in PUBLICATION_ENZYME_PATTERNS.items()
         if pattern.search(text)
     }
+    # Sequential and mixture wording often names the second enzyme in the
+    # same digestion sentence without repeating "digested with". Require a
+    # digestion/proteolysis context plus a protein/peptide object, which keeps
+    # cell-detachment phrases such as "Trypsin-EDTA" and "trypsinized cells"
+    # out of the candidate set.
+    lower = text.lower()
+    digestion_context = re.search(
+        r"(?is)\b(?:digest(?:ed|ion)?|cleav(?:ed|age)|proteolys(?:ed|is))\b.{0,180}"
+        r"\b(?:protein|peptide|sample|lysate|extract)s?\b|"
+        r"\b(?:protein|peptide|sample|lysate|extract)s?\b.{0,180}"
+        r"\b(?:digest(?:ed|ion)?|cleav(?:ed|age)|proteolys(?:ed|is))\b",
+        lower,
+    ) or re.search(r"(?i)\b(?:digest(?:ed|ion)?|cleav(?:ed|age)|proteolys(?:ed|is))\b", lower)
+    if digestion_context:
+        if re.search(r"(?i)\btrypsin(?:/p)?\b", text):
+            values.add("NT=Trypsin;AC=MS:1001251")
+        if re.search(r"(?i)\b(?:endoproteinase\s+)?lys[- ]?c\b", text):
+            values.add("NT=Lys-C;AC=MS:1001309")
+        if re.search(r"(?i)\bpepsin\b", text):
+            values.add("NT=PepsinA;AC=MS:1001311")
+    return values
 
 
 def deposited_publication_enzyme_values(accession: str, project_path: Path) -> set[str]:
-    """Read curated publication/SI methods when search files lack an enzyme."""
+    """Read publication/SI methods when search files lack an enzyme.
+
+    Europe PMC lookup is deliberately bounded. References may contain either a
+    PMID or DOI, and the returned PMCID is then used to fetch only the article
+    XML. Supplementary archives are left to fetch_depositor_sources, avoiding a
+    multi-hundred-megabyte download in this fast search-source pass.
+    """
     values = publication_enzyme_values(depositor.curated_publication_evidence(accession))
-    if values or accession.upper() not in PUBLICATION_SUPPLEMENT_ACCESSIONS:
+    if values:
         return values
     try:
         project = json.loads(project_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return values
-    for record in depositor.europe_pmc_records(project.get("references") or []):
+    for record in depositor.europe_pmc_records(project.get("references") or [])[:4]:
         pmcid = record.get("pmcid") or ""
         if not pmcid:
             continue
         full_text, _status = depositor.download(
-            f"{depositor.EUROPE_PMC}/{pmcid}/fullTextXML", 20 << 20, timeout=60
+            f"{depositor.EUROPE_PMC}/{pmcid}/fullTextXML", 20 << 20,
+            timeout=30, retries=1, deadline=45
         )
         if full_text:
             values.update(publication_enzyme_values(full_text.decode("utf-8", "replace")))
             if values:
                 break
-        members, _status = depositor.supplement_tables(pmcid, 300 << 20, 32 << 20)
-        for name, body in members:
-            if name.lower().endswith(".pdf.txt"):
-                values.update(publication_enzyme_values(body.decode("utf-8", "replace")))
+        # Supplementary files are fetched by fetch_depositor_sources. Do not
+        # turn a missing full-text XML into an unbounded archive operation here.
     return values
 
 

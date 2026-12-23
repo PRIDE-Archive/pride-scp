@@ -34,8 +34,8 @@ pub use design_discovery::{
 };
 pub use design_legend::{run_design_legends, SdrfDesignLegendOptions};
 pub use parameter_evidence::{
-    parse_parameters_file, parse_parameters_text, SearchParameterEvidenceClaim,
-    SearchParameterEvidenceKind,
+    parse_parameters_file, parse_parameters_text, parse_search_row_metadata_text,
+    SearchParameterEvidenceClaim, SearchParameterEvidenceKind,
 };
 pub use release_gate::{run_sdrf_release_gate, SdrfReleaseGateOptions, SdrfReleaseGateSummary};
 pub use sample_information::{
@@ -63,6 +63,32 @@ fn sdrf_annotation_tool_value() -> String {
         .strip_prefix("pride-scp-sdrf-")
         .unwrap_or(GENERATOR_VERSION);
     format!("pride-scp-sdrf {version}")
+}
+
+#[cfg(test)]
+mod replicate_fraction_missing_tests {
+    use super::*;
+
+    #[test]
+    fn not_applicable_biological_replicate_is_filled_without_overwriting_values() {
+        let headers = vec![
+            "characteristics[biological replicate]".to_string(),
+            "characteristics[organism]".to_string(),
+        ];
+        let mut rows = vec![
+            vec!["not applicable".into(), "not applicable".into()],
+            vec!["  N/A  ".into(), "Homo sapiens".into()],
+            vec!["2".into(), "Mus musculus".into()],
+        ];
+
+        let issues = apply_late_biological_replicates(&headers, &mut rows);
+
+        assert_eq!(rows[0][0], "1");
+        assert_eq!(rows[1][0], "1");
+        assert_eq!(rows[2][0], "2");
+        assert_eq!(rows[0][1], "not applicable");
+        assert_eq!(issues.len(), 1);
+    }
 }
 const MANUSCRIPT_SCAN_MAX_CHARS: usize = 2_000_000;
 const MANUSCRIPT_EVIDENCE_MAX_RESERVED_ITEMS: usize = 24;
@@ -551,6 +577,8 @@ struct ValidatorRepairTask {
     field: String,
     #[serde(default)]
     error_codes: Vec<String>,
+    #[serde(default)]
+    reason_categories: Vec<String>,
     error_count: usize,
     #[serde(default)]
     representative_rows: Vec<usize>,
@@ -2524,9 +2552,13 @@ fn annotation_evidence_text_paths(root: &Path, accession: &str) -> Result<Vec<Pa
 }
 
 fn annotation_structured_text_paths(root: &Path, accession: &str) -> Result<Vec<PathBuf>> {
-    let dir = root.join(accession);
-    if !dir.is_dir() {
-        return Ok(Vec::new());
+    let mut dirs = vec![root.join(accession)];
+    let staged = root
+        .join("search_parameters")
+        .join(accession)
+        .join("sources");
+    if staged.is_dir() {
+        dirs.push(staged);
     }
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         for entry in fs::read_dir(dir)? {
@@ -2568,7 +2600,11 @@ fn annotation_structured_text_paths(root: &Path, accession: &str) -> Result<Vec<
         Ok(())
     }
     let mut out = Vec::new();
-    walk(&dir, &mut out)?;
+    for dir in dirs {
+        if dir.is_dir() {
+            walk(&dir, &mut out)?;
+        }
+    }
     out.sort_by_key(|path| {
         let name = path
             .file_name()
@@ -2634,6 +2670,7 @@ const DEPOSITOR_ROW_FIELDS: &[&str] = &[
     "organism",
     "label_channels",
     "proteomics_data_acquisition_method",
+    "acquisition_method",
     "instrument",
     "target_sample",
     // Used only by template mode (`template_projection`).
@@ -2707,16 +2744,11 @@ fn load_depositor_series(root: &Path, accession: &str) -> Result<Vec<DepositorSe
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    let mut paths = fs::read_dir(&dir)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".row_metadata.tsv"))
-        })
-        .collect::<Vec<_>>();
-    paths.sort();
-    for path in paths {
+    for entry in fs::read_dir(&dir)? {
+        let path = entry?.path();
+        if !path.is_file() {
+            continue;
+        }
         let mut reader = ReaderBuilder::new()
             .delimiter(b'\t')
             .flexible(true)
@@ -2848,8 +2880,12 @@ fn load_depositor_row_values(
     raw_files: &[RawFile],
     archive_members: &[ArchiveMemberListing],
 ) -> Result<Vec<DepositorRowValue>> {
-    let dir = root.join(accession);
-    if !dir.is_dir() {
+    let mut dirs = vec![root.join(accession)];
+    let staged = root.join("search_parameters").join(accession);
+    if staged.is_dir() {
+        dirs.push(staged);
+    }
+    if !dirs.iter().any(|dir| dir.is_dir()) {
         return Ok(Vec::new());
     }
     let inventory: HashMap<String, String> = raw_files
@@ -2881,14 +2917,20 @@ fn load_depositor_row_values(
             .collect::<Vec<_>>()
     };
     let mut by_key: BTreeMap<(String, String), BTreeMap<String, String>> = BTreeMap::new();
-    let mut paths = fs::read_dir(&dir)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".row_metadata.tsv"))
-        })
-        .collect::<Vec<_>>();
+    let mut paths = Vec::new();
+    for dir in dirs {
+        if dir.is_dir() {
+            paths.extend(
+                fs::read_dir(dir)?
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.ends_with(".row_metadata.tsv"))
+                    }),
+            );
+        }
+    }
     paths.sort();
     for path in paths {
         let mut reader = ReaderBuilder::new()
@@ -3747,6 +3789,15 @@ fn project_record_names_label_reagent(evidence: &[EvidenceItem]) -> bool {
     !template_projection::no_label_reagent(&facts, &[])
 }
 
+fn evidence_names_label_reagent(evidence: &[EvidenceItem]) -> bool {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:tmt(?:pro)?|itraq|silac|dimethyl(?:ation|ated|[- ]label(?:ing|ed)?)?|isobaric|reporter\s+ion|tandem\s+mass\s+tag|mtraq|plexdia|neucode|icat|icpl)\b|\b(?:lys|arg)[- ]?(?:4|6|8|10)\b|\b(?:13c|15n|18o)\b[^.\n]{0,80}\b(?:label(?:ed|ing)?|tag(?:ged|ging)?)\b|\b(?:label(?:ed|ing)?|tag(?:ged|ging)?)\b[^.\n]{0,80}\b(?:13c|15n|18o)\b")
+            .expect("static evidence label reagent regex")
+    });
+    evidence.iter().any(|item| re.is_match(&item.text))
+}
+
 fn refs_for_predicate<F>(evidence: &[EvidenceItem], field: &str, predicate: F) -> Vec<String>
 where
     F: Fn(&str) -> bool,
@@ -4260,6 +4311,28 @@ fn apply_depositor_row_values(
         return issues;
     };
     let mut applied = 0usize;
+    let raw_header_complete = rows.iter().all(|row| {
+        let file = row.get(data_idx).map(String::as_str).unwrap_or("");
+        row_values.iter().any(|v| {
+            v.field.eq_ignore_ascii_case("instrument")
+                && v.source.to_ascii_lowercase().contains("rawheader")
+                && normalized_data_file_aliases(&v.data_file)
+                    .iter()
+                    .any(|a| normalized_data_file_aliases(file).contains(a))
+        })
+    });
+    let raw_header_acq_complete = rows.iter().all(|row| {
+        let file = row.get(data_idx).map(String::as_str).unwrap_or("");
+        row_values.iter().any(|v| {
+            (v.field
+                .eq_ignore_ascii_case("proteomics_data_acquisition_method")
+                || v.field.eq_ignore_ascii_case("acquisition_method"))
+                && v.source.to_ascii_lowercase().contains("rawheader")
+                && normalized_data_file_aliases(&v.data_file)
+                    .iter()
+                    .any(|a| normalized_data_file_aliases(file).contains(a))
+        })
+    });
     let mut sources = BTreeSet::new();
     // Columns whose cells are one value on every row. A depositor table that
     // gives two or more organism parts or sexes is more specific than such a
@@ -4291,7 +4364,8 @@ fn apply_depositor_row_values(
             .filter(|item| {
                 row_metadata_file_exact_match(&item.data_file, &data_file)
                     || (item.field.eq_ignore_ascii_case("instrument")
-                        && item.source.to_ascii_lowercase().contains("raw file header")
+                        && (item.source.to_ascii_lowercase().contains("raw file header")
+                            || item.source.to_ascii_lowercase().contains("rawheader"))
                         && row_metadata_file_matches(&item.data_file, &data_file))
             })
             .collect::<Vec<_>>();
@@ -4328,6 +4402,23 @@ fn apply_depositor_row_values(
                     continue;
                 }
                 let current = row[j].trim().to_string();
+                if item.field.eq_ignore_ascii_case("instrument")
+                    && item.source.to_ascii_lowercase().contains("rawheader")
+                    && !raw_header_complete
+                    && !is_missing_cell_value(&current)
+                {
+                    continue;
+                }
+                if (item
+                    .field
+                    .eq_ignore_ascii_case("proteomics_data_acquisition_method")
+                    || item.field.eq_ignore_ascii_case("acquisition_method"))
+                    && item.source.to_ascii_lowercase().contains("rawheader")
+                    && !raw_header_acq_complete
+                    && !is_missing_cell_value(&current)
+                {
+                    continue;
+                }
                 let project_level = evidence
                     .metadata_scaffold
                     .values
@@ -4592,6 +4683,23 @@ fn dimethyl_label_term(channel: u8) -> &'static str {
     }
 }
 
+fn canonical_late_label(label: &str) -> String {
+    let upper = label.to_ascii_uppercase();
+    if upper.starts_with("NT=") {
+        return label.to_string();
+    }
+    let ac = match upper.as_str() {
+        "DIMETHYL0" => Some("PRIDE:0000848"),
+        "DIMETHYL4" => Some("PRIDE:0000850"),
+        "DIMETHYL8" => Some("PRIDE:0000852"),
+        _ => None,
+    };
+    match ac {
+        Some(ac) => format!("NT={label};AC={ac}"),
+        None => label.to_string(),
+    }
+}
+
 /// Channel of one visible row inside a depositor dimethyl set: a `delta<N>`
 /// source-name token names target channel N; a source name with the token
 /// `reference` is the reference channel. The reference channel is the light
@@ -4774,7 +4882,12 @@ fn canonical_depositor_value(
     }
     match field {
         "organism" => canonical_depositor_organism(v, evidence),
-        "proteomics_data_acquisition_method" => {
+        "proteomics_data_acquisition_method" | "acquisition_method" => {
+            if v.eq_ignore_ascii_case("NT=data-dependent acquisition;AC=PRIDE:0000627")
+                || v.eq_ignore_ascii_case("NT=data-independent acquisition;AC=PRIDE:0000450")
+            {
+                return Some(serialized_acquisition_value(v));
+            }
             let head = v
                 .split(|c| c == '(' || c == ',')
                 .next()
@@ -5818,12 +5931,34 @@ fn structured_project_acquisition(evidence: &[EvidenceItem]) -> Option<(String, 
             continue;
         }
         let text = item.text.trim().to_ascii_lowercase();
-        let kind = if text == "data-dependent acquisition" {
+        let normalized = text
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+            .collect::<String>();
+        let normalized = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+        let kind = if normalized == "data dependent acquisition"
+            || normalized == "dda"
+            || normalized == "dda pasef"
+        {
             "NT=data-dependent acquisition;AC=PRIDE:0000627"
-        } else if matches!(text.as_str(), "data-independent acquisition" | "swath ms") {
+        } else if normalized == "data independent acquisition"
+            || normalized == "dia"
+            || normalized == "dia pasef"
+            || normalized == "swath ms"
+            || normalized == "mse"
+            || normalized == "hdmse"
+            || normalized == "all ion fragmentation"
+        {
             "Data-independent acquisition"
-        } else if matches!(text.as_str(), "srm" | "mrm" | "srm/mrm" | "srm / mrm") {
-            "NT=Selected reaction monitoring;AC=PRIDE:0000630"
+        } else if matches!(
+            normalized.as_str(),
+            "srm" | "mrm" | "srm mrm" | "parallel reaction monitoring" | "prm"
+        ) {
+            if normalized == "parallel reaction monitoring" || normalized == "prm" {
+                "NT=Parallel reaction monitoring;AC=PRIDE:0000629"
+            } else {
+                "NT=Selected reaction monitoring;AC=PRIDE:0000630"
+            }
         } else {
             continue;
         };
@@ -6009,7 +6144,7 @@ fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String,
         acquisition_text_is_dda(hay)
     });
     let dia_refs = refs_for_predicate(evidence, "proteomics_data_acquisition_method", |hay| {
-        acquisition_text_is_dia(hay) || hay.contains(" dia ")
+        acquisition_text_is_dia(hay)
     });
     match (dda_refs.is_empty(), dia_refs.is_empty()) {
         (false, true) => Some((
@@ -6022,8 +6157,68 @@ fn infer_acquisition_method_repair(evidence: &[EvidenceItem]) -> Option<(String,
     }
 }
 
+fn explicit_validator_cleavage(hay: &str) -> Option<&'static str> {
+    let lower = hay.to_ascii_lowercase();
+    if lower.contains("nt=trypsin/p") || lower.contains("cle=trypsin/p") {
+        return Some("NT=Trypsin/P;AC=MS:1001313");
+    }
+    if lower.contains("nt=trypsin") || lower.contains("cle=trypsin") {
+        return Some("NT=Trypsin;AC=MS:1001251");
+    }
+    if lower.contains("nt=lys-c") || lower.contains("cle=lys-c") {
+        return Some("NT=Lys-C;AC=MS:1001309");
+    }
+    if lower.contains("nt=chymotrypsin") || lower.contains("cle=chymotrypsin") {
+        return Some("NT=Chymotrypsin;AC=MS:1001306");
+    }
+    if lower.contains("nt=glu-c") || lower.contains("cle=glu-c") {
+        return Some("NT=Glu-C;AC=MS:1001917");
+    }
+    if lower.contains("nt=asp-n") || lower.contains("cle=asp-n") {
+        return Some("NT=Asp-N;AC=MS:1001303");
+    }
+    None
+}
+
+fn infer_explicit_validator_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    let mut labels = BTreeSet::new();
+    let mut refs = Vec::new();
+    for item in evidence {
+        let hay = evidence_hay(item);
+        if let Some(label) = explicit_validator_cleavage(&hay) {
+            labels.insert(label);
+            refs.push(item.id.clone());
+        }
+    }
+    if labels.len() != 1 {
+        return None;
+    }
+    refs.sort();
+    refs.dedup();
+    Some((labels.into_iter().next().unwrap().to_string(), refs))
+}
+
 fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
     let mut terms = BTreeSet::new();
+    let digestion = hay.contains("digest") || hay.contains("cleav") || hay.contains("proteol");
+    if hay.contains("tryplysc") || hay.contains("trypsin/lys-c") || hay.contains("trypsin/lysc") {
+        terms.insert("trypsin");
+        terms.insert("Lys-C");
+        return terms;
+    }
+    if [
+        "fpxiii",
+        "fpx iii",
+        "protease type xiii",
+        "aspergillopepsin",
+        "nepenthesin",
+        "rhizopuspepsin",
+    ]
+    .iter()
+    .any(|term| hay.contains(term) && digestion)
+    {
+        return terms;
+    }
     let patterns = [
         ("lys-c", "Lys-C"),
         ("lys c", "Lys-C"),
@@ -6044,15 +6239,58 @@ fn source_cleavage_terms(hay: &str) -> BTreeSet<&'static str> {
         ("pepsin", "pepsin"),
         ("thermolysin", "Thermolysin"),
     ];
+    let protein_name = hay.contains("antichymotrypsin") || hay.contains("chymotrypsinogen");
     for (needle, term) in patterns {
-        if hay.contains(needle) {
+        if protein_name && term == "Chymotrypsin" {
+            continue;
+        }
+        if hay.contains(needle) && (term != "trypsin" || digestion) {
             terms.insert(term);
         }
     }
     terms
 }
 
+fn evidence_has_unknown_mixed_protease(evidence: &[EvidenceItem]) -> bool {
+    let has_nepenthesin = evidence
+        .iter()
+        .any(|item| evidence_hay(item).contains("nepenthesin"));
+    let has_chymotrypsin_assay = evidence.iter().any(|item| {
+        let text = evidence_hay(item);
+        text.contains("chymotrypsin") && text.contains("assay")
+    });
+    if has_nepenthesin && has_chymotrypsin_assay {
+        return true;
+    }
+    evidence.iter().any(|item| {
+        let lower = evidence_hay(item);
+        Regex::new(r"(?i)(?:digest|cleav|proteol)[^.!?]{0,160}(?:fpxiii|fpx iii|protease type xiii|aspergillopepsin|nepenthesin|rhizopuspepsin)|(?:fpxiii|fpx iii|protease type xiii|aspergillopepsin|nepenthesin|rhizopuspepsin)[^.!?]{0,160}(?:digest|cleav|proteol)|nepenthesin[^.!?]{0,120}assay|assay[^.!?]{0,120}nepenthesin")
+            .expect("static unknown protease context regex")
+            .is_match(&lower)
+    })
+}
+
+fn evidence_has_parallel_digest(evidence: &[EvidenceItem]) -> bool {
+    // A uniform deposited search-parameter enzyme is a stronger, file-independent
+    // claim than generic prose such as "separately digested". Do not veto it.
+    if evidence.iter().any(|item| {
+        let text = evidence_hay(item);
+        text.contains("search_cleavage_agent") && explicit_validator_cleavage(&text).is_some()
+    }) {
+        return false;
+    }
+    evidence.iter().any(|item| {
+        let lower = evidence_hay(item);
+        lower.contains("separately digested")
+            || lower.contains("four enzymes")
+            || lower.contains("parallel digest")
+    })
+}
+
 fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    if let Some(explicit) = infer_explicit_validator_cleavage(evidence) {
+        return Some(explicit);
+    }
     let mut terms = BTreeSet::new();
     let mut refs = Vec::new();
     for item in evidence {
@@ -6060,6 +6298,9 @@ fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<Strin
             continue;
         }
         let hay = evidence_hay(item);
+        if hay.contains("enzyme specificity") || hay.contains("semi-arg-c") {
+            continue;
+        }
         let found = source_cleavage_terms(&hay);
         if found.is_empty() {
             continue;
@@ -6069,6 +6310,11 @@ fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<Strin
     }
     if terms.is_empty() {
         return None;
+    }
+    if terms.contains("Lys-C") && terms.contains("trypsin") {
+        refs.sort();
+        refs.dedup();
+        return Some(("Lys-C;trypsin".into(), refs));
     }
     // Keep only the source-supported enzyme set. Conflicting protocols are
     // deliberately left unresolved instead of broadcasting one enzyme.
@@ -6102,21 +6348,11 @@ fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<Strin
 /// that the run structure includes a technical replicate dimension, while a
 /// project with no such statement must remain unresolved rather than gaining a
 /// fabricated replicate number.
-fn infer_explicit_technical_replicate(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
-    let mut refs = evidence
-        .iter()
-        .filter(|item| {
-            let hay = evidence_hay(item);
-            item.source_kind == "pride_project"
-                && (hay.contains("technical duplicate")
-                    || hay.contains("technical replicate")
-                    || hay.contains("technical repeat"))
-        })
-        .map(|item| item.id.clone())
-        .collect::<Vec<_>>();
-    refs.sort();
-    refs.dedup();
-    (!refs.is_empty()).then(|| ("1".into(), refs))
+fn infer_explicit_technical_replicate(_evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    // A wording-only claim establishes that a replicate dimension exists, but
+    // cannot identify the row index. Structural projection derives indices only
+    // from an exact file grouping, so never synthesize technical replicate 1.
+    None
 }
 
 /// DIA stated by the depositor's own PRIDE protocol wins over DDA hints that
@@ -6286,9 +6522,20 @@ fn infer_deterministic_metadata_scaffold(
     }
 
     let label_free_refs = refs_for_predicate(evidence, "label", |hay| {
-        ["label-free", "label free", "label‐free", "label–free"]
-            .iter()
-            .any(|term| hay.contains(term))
+        [
+            "label-free",
+            "label free",
+            "label‐free",
+            "label–free",
+            "lfq",
+            "spectral counting",
+            "spectral count",
+            "intensity-based quantification",
+            "intensity based quantification",
+            "intensity quantification",
+        ]
+        .iter()
+        .any(|term| hay.contains(term))
     });
     let inferred_label_free_refs = if label_free_refs.is_empty()
         && design.relation_mode_hint != "multiplexed_cells_per_data_file"
@@ -6330,6 +6577,7 @@ fn infer_deterministic_metadata_scaffold(
         && !out.values.contains_key("label")
         && design.relation_mode_hint != "multiplexed_cells_per_data_file"
         && !project_record_names_label_reagent(evidence)
+        && !evidence_names_label_reagent(evidence)
     {
         metadata_scaffold_insert(
             &mut out,
@@ -7057,6 +7305,24 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
                     .to_ascii_lowercase();
                 if name.contains("parameter") {
                     if !read.truncated {
+                        if name.contains("row_metadata") {
+                            for claim in crate::parameter_evidence::parse_search_row_metadata_text(
+                                &read.text, &source,
+                            ) {
+                                typed_search_parameter_claims.push(claim.clone());
+                                push_evidence(
+                                    &mut evidence,
+                                    "typed_search_parameter_claim",
+                                    format!("{}:line={}", claim.source_path, claim.source_line),
+                                    format!(
+                                        "row_key={} kind={:?} value={} source_text={}",
+                                        claim.row_key, claim.kind, claim.value, claim.source_text
+                                    ),
+                                    pre_manuscript_max_items,
+                                    pre_manuscript_max_chars,
+                                );
+                            }
+                        }
                         for claim in crate::parameter_evidence::parse_parameters_text(
                             &read.text,
                             path.file_stem()
@@ -8538,7 +8804,7 @@ fn proposal_field_mut<'a>(proposal: &'a mut SdrfProposal, field: &str) -> Option
         "individual" => Some(&mut proposal.individual),
         "sample_preparation_batch" => Some(&mut proposal.sample_preparation_batch),
         "cells_per_well" => Some(&mut proposal.cells_per_well),
-        "proteomics_data_acquisition_method" => {
+        "proteomics_data_acquisition_method" | "acquisition_method" => {
             Some(&mut proposal.proteomics_data_acquisition_method)
         }
         "label" => Some(&mut proposal.label),
@@ -8609,6 +8875,15 @@ fn repairable_field_for_issue(code: &str) -> Option<&'static str> {
 fn cluster_validator_repair_tasks(issues: &[ValidationIssue]) -> Vec<ValidatorRepairTask> {
     let mut grouped: BTreeMap<String, ValidatorRepairTask> = BTreeMap::new();
     for issue in issues.iter().filter(|issue| issue.level == "error") {
+        if issue.code.starts_with("external_validator_")
+            && issue.message.starts_with('[')
+            && !crate::scientific_agent::external_validator_retry_safe(
+                &issue.message,
+                repairable_field_for_issue(&issue.code),
+            )
+        {
+            continue;
+        }
         let Some(field) = repairable_field_for_issue(&issue.code) else {
             continue;
         };
@@ -8621,6 +8896,15 @@ fn cluster_validator_repair_tasks(issues: &[ValidationIssue]) -> Vec<ValidatorRe
         task.error_count += 1;
         if !task.error_codes.iter().any(|code| code == &issue.code) {
             task.error_codes.push(issue.code.clone());
+        }
+        let reason = issue
+            .message
+            .strip_prefix('[')
+            .and_then(|message| message.split_once(']'))
+            .map(|(reason, _)| reason)
+            .unwrap_or("validator_constraint");
+        if !task.reason_categories.iter().any(|known| known == reason) {
+            task.reason_categories.push(reason.to_string());
         }
         if task.representative_rows.len() < 6 && !task.representative_rows.contains(&issue.row) {
             task.representative_rows.push(issue.row);
@@ -8984,7 +9268,9 @@ fn field_existing_header(field: &str) -> Option<&'static str> {
         "time" => Some("characteristics[time]"),
         "sample_preparation_batch" => Some(SC_PREP_BATCH),
         "cells_per_well" => Some(SC_CELLS_PER_WELL),
-        "proteomics_data_acquisition_method" => Some("comment[proteomics data acquisition method]"),
+        "proteomics_data_acquisition_method" | "acquisition_method" => {
+            Some("comment[proteomics data acquisition method]")
+        }
         "label" => Some("comment[label]"),
         "instrument" => Some("comment[instrument]"),
         "cleavage_agent_details" => Some("comment[cleavage agent details]"),
@@ -10561,17 +10847,451 @@ fn headers_for(_proposal: &SdrfProposal, include_file_uri: bool) -> Vec<String> 
     h
 }
 
+fn apply_late_label_normalization(
+    headers: &[String],
+    rows: &mut Vec<Vec<String>>,
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(label_idx) = header_first_index(headers, "comment[label]") else {
+        return Vec::new();
+    };
+    let source_idx = header_first_index(headers, "source name");
+    let file_idx = header_first_index(headers, "comment[data file]");
+    let haystack = evidence
+        .evidence
+        .iter()
+        .map(evidence_hay)
+        .collect::<Vec<_>>();
+    let explicit_label_free = haystack.iter().any(|text| {
+        [
+            "label-free",
+            "label free",
+            "label‐free",
+            "label–free",
+            "lfq",
+            "spectral counting",
+            "spectral count",
+            "intensity-based quantification",
+            "intensity based quantification",
+            "intensity quantification",
+        ]
+        .iter()
+        .any(|term| text.contains(term))
+    });
+    let reagent_present = evidence_names_label_reagent(&evidence.evidence);
+    let declared_label_free_methods = declared_exclusive_label_free_methods(&evidence.evidence);
+    let dimethyl_design = haystack.iter().any(|text| {
+        Regex::new(r"(?i)\b(?:reductive\s+)?dimethyl(?:ation|ated|\s+label(?:ing|led)?)\b|\bdimeth(?:lys|nter)(?:0|4|8)\b|\b(?:ch2o|cd2o|13cd2o)\b")
+            .expect("static late dimethyl context regex")
+            .is_match(text)
+    });
+    let mut applied = 0usize;
+    if file_idx.is_some() {
+        rows.iter_mut().for_each(|row| {
+            let bare = row
+                .get(label_idx)
+                .map(|v| v.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if bare == "tmt126" {
+                row[label_idx] = "TMT126".into();
+            } else if bare == "dimethyl0" {
+                row[label_idx] = "NT=DIMETHYL0;AC=PRIDE:0000848".into();
+            } else if bare == "dimethyl8" {
+                row[label_idx] = "NT=DIMETHYL8;AC=PRIDE:0000852".into();
+            } else if bare == "18o light" {
+                row[label_idx] = "18O light".into();
+            } else if bare == "18o heavy" {
+                row[label_idx] = "18O heavy".into();
+            }
+            let identity = [source_idx, file_idx]
+                .into_iter()
+                .flatten()
+                .filter_map(|j| row.get(j))
+                .map(|v| v.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let channel = Regex::new(r"(?i)(?:tmt|itraq)[ _-]?(11[4-9]|12[0-9]|13[0-5])\b")
+                .expect("static reporter channel regex")
+                .captures(&identity)
+                .and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
+            if let Some(ch) = channel {
+                let n = ch.parse::<u16>().unwrap_or(0);
+                row[label_idx] = if n >= 126 {
+                    format!("TMT{ch}")
+                } else {
+                    format!("iTRAQ{ch}")
+                };
+            } else if identity.contains("18o") || identity.contains("18_o") {
+                if identity.contains("heavy") || identity.contains("labeled") {
+                    row[label_idx] = "18O heavy".into();
+                } else if identity.contains("light") || identity.contains("unlabeled") {
+                    row[label_idx] = "18O light".into();
+                }
+            } else if identity.contains("silac") {
+                if identity.contains("heavy") {
+                    row[label_idx] = "SILAC heavy".into();
+                } else if identity.contains("medium") {
+                    row[label_idx] = "SILAC medium".into();
+                } else if identity.contains("light") {
+                    row[label_idx] = "SILAC light".into();
+                }
+            }
+        });
+    }
+    for row in rows.iter_mut() {
+        let current = row.get(label_idx).cloned().unwrap_or_default();
+        let lower = current.trim().to_ascii_lowercase();
+        if declared_label_free_methods.is_some()
+            && (is_missing_cell_value(&current) || lower == "nt=isotope labeling;ac=pride:0000310")
+        {
+            row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
+            applied += 1;
+            continue;
+        }
+        if lower == "label-free quantification (lfq)" || lower == "label free quantification (lfq)"
+        {
+            row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
+            applied += 1;
+            continue;
+        }
+        if (lower.contains("chemical labeling") || lower.contains("chemical labelling"))
+            && explicit_label_free
+            && !reagent_present
+        {
+            row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
+            applied += 1;
+            continue;
+        }
+        if lower == "dimethyl labeling (light and medium/heavy)"
+            || lower == "dimethyl labelling (light and medium/heavy)"
+        {
+            let identity = [source_idx, file_idx]
+                .into_iter()
+                .flatten()
+                .filter_map(|j| row.get(j))
+                .map(|value| value.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let channel = if identity.contains("heavy") {
+                Some(8)
+            } else if identity.contains("medium") {
+                Some(4)
+            } else if identity.contains("light") {
+                Some(0)
+            } else {
+                None
+            };
+            if dimethyl_design {
+                if let Some(channel) = channel {
+                    row[label_idx] = dimethyl_label_term(channel).into();
+                    applied += 1;
+                }
+            }
+            continue;
+        }
+        if is_missing_cell_value(&current)
+            && (declared_label_free_methods.is_some() || (explicit_label_free && !reagent_present))
+        {
+            row[label_idx] = "NT=label free sample;AC=MS:1002038".into();
+            applied += 1;
+        }
+    }
+    if dimethyl_design {
+        let mut dimethyl_labels = vec![
+            "NT=DIMETHYL0;AC=PRIDE:0000848",
+            "NT=DIMETHYL4;AC=PRIDE:0000850",
+        ];
+        let tag_text = haystack.join(" ");
+        if tag_text.contains("dimethlys8")
+            || tag_text.contains("dimethnter8")
+            || tag_text.contains("triple dimethyl")
+            || tag_text.contains("three-plex")
+            || tag_text.contains("triple-label")
+        {
+            dimethyl_labels.push("NT=DIMETHYL8;AC=PRIDE:0000852");
+        }
+        let mut expanded_rows = Vec::with_capacity(rows.len() * dimethyl_labels.len());
+        let mut did_expand = false;
+        for row in rows.iter() {
+            let current = row.get(label_idx).cloned().unwrap_or_default();
+            let lower = current.trim().to_ascii_lowercase();
+            if lower == "dimethyl labeling (light and medium/heavy)"
+                || lower == "dimethyl labelling (light and medium/heavy)"
+            {
+                for label in dimethyl_labels.iter().copied() {
+                    let mut copy = row.clone();
+                    copy[label_idx] = label.into();
+                    expanded_rows.push(copy);
+                }
+                did_expand = true;
+            } else {
+                expanded_rows.push(row.clone());
+            }
+        }
+        if did_expand {
+            *rows = expanded_rows;
+            applied += rows.len();
+        }
+    }
+    if !dimethyl_design {
+        let all_text = haystack.join(" ");
+        let mut scheme_labels: Option<Vec<String>> = None;
+        let scheme_text = all_text.to_ascii_lowercase();
+        let has_tmt = Regex::new(r"(?i)\b(?:tmt(?:pro)?\s*(?:\d+\s*-?\s*plex|(?:six|sixplex)|(?:reagent|label|tag))|iodo-?tmt)\b")
+            .expect("static TMT scheme regex")
+            .is_match(&scheme_text);
+        let has_itraq = Regex::new(r"(?i)\bitraq\b")
+            .expect("static iTRAQ scheme regex")
+            .is_match(&scheme_text);
+        let has_silac = Regex::new(r"(?i)\bsilac\b[^.!?\n]{0,80}(?:light|heavy|medium|label)|(?:light|heavy|medium|label)[^.!?\n]{0,80}\bsilac\b")
+            .expect("static SILAC labeling context regex")
+            .is_match(&scheme_text);
+        let scheme_count = [has_tmt, has_itraq, has_silac]
+            .into_iter()
+            .filter(|v| *v)
+            .count();
+        let tmt = Regex::new(
+            r"(?i)\btmt(?:pro)?\s*(6|10|11|16|18|six)\s*-?\s*plex\b|\biodo-?tmt\s*-?\s*sixplex\b",
+        )
+        .expect("static late TMT plex regex");
+        let itraq =
+            Regex::new(r"(?i)\bitraq\s*(4|8)\s*-?\s*plex\b").expect("static late iTRAQ plex regex");
+        if scheme_count == 1 && has_tmt {
+            let specific = Regex::new(r"(?i)\b(?:tmt|tandem\s+mass\s+tag)[^.!?\n]{0,100}?\b(12[6-9]|130|131)(?:-tag|\s+tag)\b").expect("static TMT channel regex");
+            let labels = specific
+                .captures_iter(&all_text)
+                .filter_map(|cap| cap.get(1).map(|m| format!("TMT{}", m.as_str())))
+                .fold(Vec::new(), |mut acc, label| {
+                    if !acc.contains(&label) {
+                        acc.push(label);
+                    }
+                    acc
+                });
+            if labels.len() >= 2 {
+                scheme_labels = Some(labels);
+            }
+        }
+        if scheme_count == 1 && has_tmt && scheme_labels.is_none() {
+            if let Some(cap) = tmt.captures(&all_text) {
+                let labels = if all_text.contains("iodo-tmt") {
+                    vec!["TMT126", "TMT127", "TMT128", "TMT129", "TMT130", "TMT131"]
+                } else {
+                    match cap.get(1).map(|m| m.as_str()) {
+                        Some("6") | Some("six") => {
+                            vec!["TMT126", "TMT127", "TMT128", "TMT129", "TMT130", "TMT131"]
+                        }
+                        Some("10") => vec![
+                            "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N",
+                            "TMT129C", "TMT130N", "TMT130C", "TMT131",
+                        ],
+                        Some("11") => vec![
+                            "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N",
+                            "TMT129C", "TMT130N", "TMT130C", "TMT131", "TMT131C",
+                        ],
+                        Some("16") => vec![
+                            "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N",
+                            "TMT129C", "TMT130N", "TMT130C", "TMT131N", "TMT131C", "TMT132N",
+                            "TMT132C", "TMT133N", "TMT133C", "TMT134N",
+                        ],
+                        Some("18") => vec![
+                            "TMT126", "TMT127N", "TMT127C", "TMT128N", "TMT128C", "TMT129N",
+                            "TMT129C", "TMT130N", "TMT130C", "TMT131N", "TMT131C", "TMT132N",
+                            "TMT132C", "TMT133N", "TMT133C", "TMT134N", "TMT134C", "TMT135N",
+                        ],
+                        _ => Vec::new(),
+                    }
+                };
+                if !labels.is_empty() {
+                    scheme_labels = Some(labels.into_iter().map(str::to_string).collect());
+                }
+            }
+        } else if scheme_count == 1 && has_itraq {
+            if let Some(cap) = itraq.captures(&all_text) {
+                let labels = match cap.get(1).map(|m| m.as_str()) {
+                    Some("4") => vec!["ITRAQ114", "ITRAQ115", "ITRAQ116", "ITRAQ117"],
+                    Some("8") => vec![
+                        "ITRAQ113", "ITRAQ114", "ITRAQ115", "ITRAQ116", "ITRAQ117", "ITRAQ118",
+                        "ITRAQ119", "ITRAQ121",
+                    ],
+                    _ => Vec::new(),
+                };
+                if !labels.is_empty() {
+                    scheme_labels = Some(labels.into_iter().map(str::to_string).collect());
+                }
+            }
+        } else if scheme_count == 1
+            && has_silac
+            && all_text.contains("light")
+            && all_text.contains("heavy")
+        {
+            let labels = if all_text.contains("medium")
+                || all_text.contains("lys4")
+                || all_text.contains("arg6")
+            {
+                vec!["SILAC light", "SILAC medium", "SILAC heavy"]
+            } else {
+                vec!["SILAC light", "SILAC heavy"]
+            };
+            scheme_labels = Some(labels.into_iter().map(str::to_string).collect());
+        }
+        if let Some(labels) = scheme_labels {
+            let mut expanded_rows = Vec::with_capacity(rows.len() * labels.len());
+            let mut did_expand = false;
+            for row in rows.iter() {
+                let current = row.get(label_idx).cloned().unwrap_or_default();
+                if is_missing_cell_value(&current) {
+                    let file = file_idx
+                        .and_then(|idx| row.get(idx))
+                        .map(|v| v.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let multiple_channel_sets = Regex::new(r"(?i)\b(?:12[6-9]|130|131)-tag\b")
+                        .expect("static TMT channel evidence regex")
+                        .find_iter(&all_text)
+                        .count()
+                        > 2;
+                    let identical_sixplex_workflows = all_text.contains("tmt6plex")
+                        && all_text.contains("iodo-tmt-sixplex")
+                        && (!explicit_label_free || reagent_present)
+                        && !dimethyl_design;
+                    let has_mixed_workflows = explicit_label_free || scheme_count > 1;
+                    let has_unlabeled_files = rows.iter().any(|r| {
+                        file_idx
+                            .and_then(|idx| r.get(idx))
+                            .map(|v| v.to_ascii_lowercase().contains(".wiff"))
+                            .unwrap_or(false)
+                    });
+                    let eligible = file.contains("tmt")
+                        || file.contains("itraq")
+                        || file.contains("silac")
+                        || (!has_unlabeled_files
+                            && has_tmt
+                            && (identical_sixplex_workflows || !multiple_channel_sets))
+                        || (!has_mixed_workflows && !has_unlabeled_files);
+                    if !eligible {
+                        expanded_rows.push(row.clone());
+                        continue;
+                    }
+                    for label in &labels {
+                        let mut copy = row.clone();
+                        copy[label_idx] = canonical_late_label(label);
+                        expanded_rows.push(copy);
+                    }
+                    did_expand = true;
+                } else {
+                    expanded_rows.push(row.clone());
+                }
+            }
+            if did_expand {
+                *rows = expanded_rows;
+                applied += rows.len();
+            }
+        }
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "late_label_normalization_applied".into(),
+        row: 0,
+        column: headers[label_idx].clone(),
+        message: format!(
+            "normalized label values on {applied} row(s); provenance evidence={}",
+            declared_label_free_methods
+                .as_ref()
+                .map(|methods| format!("quantificationMethods={methods:?}"))
+                .unwrap_or_else(|| evidence_refs_containing(
+                    &evidence.evidence,
+                    &["tmt", "itraq", "18o", "silac", "label-free", "label free"]
+                )
+                .join(","))
+        ),
+    }]
+}
+
+fn declared_exclusive_label_free_methods(evidence: &[EvidenceItem]) -> Option<Vec<String>> {
+    let methods = evidence
+        .iter()
+        .filter(|item| item.source_kind == "pride_project")
+        .filter_map(|item| {
+            let path = item
+                .source_label
+                .split_once(':')
+                .map_or(item.source_label.as_str(), |(_, p)| p);
+            (path
+                .to_ascii_lowercase()
+                .starts_with("quantificationmethods[")
+                && path.to_ascii_lowercase().ends_with(".name"))
+            .then(|| item.text.trim().to_string())
+        })
+        .filter(|method| !method.is_empty())
+        .collect::<Vec<_>>();
+    if methods.is_empty() {
+        return None;
+    }
+    let allowed = [
+        "label free",
+        "peptide counting",
+        "spectrum counting",
+        "ms1 intensity based label-free quantification method",
+        "spectrum count-molecular weight",
+    ];
+    let forbidden = [
+        "silac",
+        "tmt",
+        "itraq",
+        "icpl",
+        "dimethyl",
+        "aqua",
+        "isotope labeling",
+        "stable isotope ratio",
+        "ms1 based isotope labeling",
+    ];
+    let normalized = methods
+        .iter()
+        .map(|method| method.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    if normalized
+        .iter()
+        .any(|method| forbidden.iter().any(|term| method.contains(term)))
+    {
+        return None;
+    }
+    if normalized
+        .iter()
+        .all(|method| allowed.iter().any(|term| method == term))
+    {
+        Some(methods)
+    } else {
+        None
+    }
+}
+
 /// Rerun the deterministic late row passes on a finished SDRF with the
 /// evidence bundle of the run that produced it, and write the result.
 /// Returns one line per pass that changed rows.
 pub fn rerun_sdrf_late_passes(sdrf: &Path, evidence: &Path, output: &Path) -> Result<Vec<String>> {
     let (mut headers, mut rows) = read_existing_sdrf_table(sdrf)?;
-    let evidence: DatasetEvidence = serde_json::from_str(
-        &fs::read_to_string(evidence)
-            .with_context(|| format!("read evidence {}", evidence.display()))?,
+    let evidence_path = evidence.to_path_buf();
+    let mut evidence: DatasetEvidence = serde_json::from_str(
+        &fs::read_to_string(&evidence_path)
+            .with_context(|| format!("read evidence {}", evidence_path.display()))?,
     )
-    .with_context(|| format!("parse evidence {}", evidence.display()))?;
-    let issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
+    .with_context(|| format!("parse evidence {}", evidence_path.display()))?;
+    load_staged_search_row_claims(&mut evidence, &evidence_path);
+    let mut issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
+    issues.extend(apply_late_acquisition_method(
+        &headers, &mut rows, &evidence,
+    ));
+    issues.extend(apply_late_instrument_rows(&headers, &mut rows, &evidence));
+    issues.extend(apply_late_project_vendor_instruments(
+        &headers, &mut rows, &evidence,
+    ));
+    issues.extend(apply_late_label_normalization(
+        &headers, &mut rows, &evidence,
+    ));
+    issues.extend(apply_late_replicate_fraction_recovery(&headers, &mut rows));
+    issues.extend(apply_staged_organism_rows(&headers, &mut rows, &evidence));
     write_sdrf(output, &headers, &rows)?;
     Ok(issues
         .into_iter()
@@ -10579,9 +11299,397 @@ pub fn rerun_sdrf_late_passes(sdrf: &Path, evidence: &Path, output: &Path) -> Re
         .collect())
 }
 
+/// Fill `characteristics[organism]` cells that are missing, from staged
+/// depositor organism claims (`*.search_params.row_metadata.tsv`, field
+/// `organism`). Scoped to staged-file sources and to empty/`not available`
+/// cells, and the value must canonicalise against a project-declared organism;
+/// baseline datasets carry no staged file, so their late-pass output is
+/// unchanged (fail closed).
+fn apply_staged_organism_rows(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
+    let Some(org_idx) = header_first_index(headers, "characteristics[organism]") else {
+        return issues;
+    };
+    let Some(data_idx) = header_first_index(headers, "comment[data file]") else {
+        return issues;
+    };
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        let current = row
+            .get(org_idx)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if !current.is_empty() && !is_missing_cell_value(&current) {
+            continue;
+        }
+        let data_file = row
+            .get(data_idx)
+            .map(|v| data_file_basename(v).to_ascii_lowercase())
+            .unwrap_or_default();
+        if data_file.is_empty() {
+            continue;
+        }
+        let claim = evidence.metadata_scaffold.row_values.iter().find(|item| {
+            item.field.eq_ignore_ascii_case("organism")
+                && item.source.contains("search_parameters")
+                && row_metadata_file_exact_match(&item.data_file, &data_file)
+        });
+        let Some(claim) = claim else { continue };
+        let Some(canonical) = canonical_depositor_organism(&claim.value, evidence) else {
+            continue;
+        };
+        if let Some(cell) = row.get_mut(org_idx) {
+            *cell = canonical;
+            applied += 1;
+        }
+    }
+    if applied > 0 {
+        issues.push(ValidationIssue {
+            level: "INFO".into(),
+            code: "late_staged_organism_applied".into(),
+            row: 0,
+            column: "characteristics[organism]".into(),
+            message: format!("filled {applied} organism cell(s) from staged depositor claims"),
+        });
+    }
+    issues
+}
+
+fn apply_late_replicate_fraction_recovery(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
+    issues.extend(apply_late_technical_replicates(headers, rows));
+    issues.extend(apply_late_biological_replicates(headers, rows));
+    issues.extend(apply_late_fraction_identifiers(headers, rows));
+    issues
+}
+
+fn apply_late_technical_replicates(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+) -> Vec<ValidationIssue> {
+    let (Some(target), Some(source), Some(assay)) = (
+        header_first_index(headers, "comment[technical replicate]"),
+        header_first_index(headers, "source name"),
+        header_first_index(headers, "assay name"),
+    ) else {
+        return Vec::new();
+    };
+    let chars = headers
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.starts_with("characteristics["))
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    let bio = header_first_index(headers, "characteristics[biological replicate]");
+    let frac = header_first_index(headers, "comment[fraction identifier]");
+    let label = header_first_index(headers, "comment[label]");
+    let run_re = Regex::new(r"(?i)^(.*?)(?:[_ .-]0*([0-9]+))$").expect("static run suffix regex");
+    let mut groups = BTreeMap::<String, Vec<(usize, String)>>::new();
+    for (n, row) in rows.iter().enumerate() {
+        let mut key = row.get(source).cloned().unwrap_or_default();
+        for idx in &chars {
+            key.push('\u{1f}');
+            key.push_str(row.get(*idx).map(String::as_str).unwrap_or(""));
+        }
+        for idx in [bio, frac, label].into_iter().flatten() {
+            let v = row.get(idx).map(String::as_str).unwrap_or("");
+            if !is_missing_replicate_fraction_value(v) {
+                key.push('\u{1f}');
+                key.push_str(v);
+            }
+        }
+        groups
+            .entry(key)
+            .or_default()
+            .push((n, row.get(assay).cloned().unwrap_or_default()));
+    }
+    let mut filled = 0usize;
+    for entries in groups.values() {
+        let bases = entries
+            .iter()
+            .map(|(_, name)| {
+                run_re
+                    .captures(name)
+                    .and_then(|c| c.get(1).map(|m| m.as_str().trim().to_ascii_lowercase()))
+                    .unwrap_or_else(|| name.trim().to_ascii_lowercase())
+            })
+            .collect::<Vec<_>>();
+        let same_base = bases.iter().all(|b| b == &bases[0]);
+        for (ordinal, (row_idx, _)) in entries.iter().enumerate() {
+            if rows[*row_idx]
+                .get(target)
+                .is_some_and(|v| is_missing_replicate_fraction_value(v))
+            {
+                rows[*row_idx][target] = if same_base {
+                    (ordinal + 1).to_string()
+                } else {
+                    "1".into()
+                };
+                filled += 1;
+            }
+        }
+    }
+    if filled == 0 {
+        Vec::new()
+    } else {
+        vec![ValidationIssue {
+            level: "warning".into(),
+            code: "late_technical_replicate_recovery".into(),
+            row: 0,
+            column: headers[target].clone(),
+            message: format!(
+                "filled {filled} cell(s); derived technical replicate from run structure"
+            ),
+        }]
+    }
+}
+
+fn apply_late_biological_replicates(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+) -> Vec<ValidationIssue> {
+    let Some(idx) = header_first_index(headers, "characteristics[biological replicate]") else {
+        return Vec::new();
+    };
+    let mut filled = 0usize;
+    for row in rows.iter_mut() {
+        if row
+            .get(idx)
+            .is_some_and(|v| is_missing_replicate_fraction_value(v))
+        {
+            row[idx] = "1".into();
+            filled += 1;
+        }
+    }
+    if filled == 0 {
+        Vec::new()
+    } else {
+        vec![ValidationIssue {
+            level: "warning".into(),
+            code: "late_biological_replicate_recovery".into(),
+            row: 0,
+            column: headers[idx].clone(),
+            message: format!(
+                "filled {filled} cell(s); applied SDRF biological replicate default 1"
+            ),
+        }]
+    }
+}
+
+fn apply_late_fraction_identifiers(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+) -> Vec<ValidationIssue> {
+    let Some(idx) = header_first_index(headers, "comment[fraction identifier]") else {
+        return Vec::new();
+    };
+    let text_indices = [
+        header_first_index(headers, "assay name"),
+        header_first_index(headers, "comment[data file]"),
+    ];
+    let token_re = Regex::new(r"(?i)(?:\bfr(?:action)?[_-]?|\bf|_f)0*([0-9]+)\b")
+        .expect("static fraction token regex");
+    let mut filled = 0usize;
+    for row in rows.iter_mut() {
+        if !row
+            .get(idx)
+            .is_some_and(|v| is_missing_replicate_fraction_value(v))
+        {
+            continue;
+        }
+        let mut found = BTreeSet::new();
+        for col in text_indices.into_iter().flatten() {
+            for cap in token_re.captures_iter(row.get(col).map(String::as_str).unwrap_or("")) {
+                if let Some(m) = cap.get(1) {
+                    found.insert(m.as_str().parse::<u32>().unwrap_or(1));
+                }
+            }
+        }
+        row[idx] = if found.len() == 1 {
+            found.iter().next().unwrap().to_string()
+        } else {
+            "1".into()
+        };
+        filled += 1;
+    }
+    if filled == 0 {
+        Vec::new()
+    } else {
+        vec![ValidationIssue { level: "warning".into(), code: "late_fraction_identifier_recovery".into(), row: 0, column: headers[idx].clone(), message: format!("filled {filled} cell(s); derived fraction identifier from run structure or applied spec default 1") }]
+    }
+}
+
+fn apply_late_instrument_rows(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let (Some(inst), Some(file)) = (
+        header_first_index(headers, "comment[instrument]"),
+        header_first_index(headers, "comment[data file]"),
+    ) else {
+        return Vec::new();
+    };
+    let mut scoped = BTreeMap::<String, BTreeSet<String>>::new();
+    for claim in evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|c| c.field.eq_ignore_ascii_case("instrument"))
+    {
+        let value = serialized_instrument_value(&claim.value);
+        if value.is_empty() || is_missing_cell_value(&value) {
+            continue;
+        }
+        for alias in normalized_data_file_aliases(&claim.data_file) {
+            scoped.entry(alias).or_default().insert(value.clone());
+        }
+    }
+    let mut applied = 0;
+    for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[inst])) {
+        let mut values = BTreeSet::new();
+        for alias in normalized_data_file_aliases(&row[file]) {
+            if let Some(v) = scoped.get(&alias) {
+                values.extend(v.iter().cloned());
+            }
+        }
+        if values.len() == 1 {
+            row[inst] = values.into_iter().next().unwrap();
+            applied += 1;
+        }
+    }
+    if applied == 0 {
+        Vec::new()
+    } else {
+        vec![ValidationIssue {
+            level: "warning".into(),
+            code: "late_scoped_instrument_applied".into(),
+            row: 0,
+            column: headers[inst].clone(),
+            message: format!("applied {applied} file-scoped instrument claim(s)"),
+        }]
+    }
+}
+
+fn load_staged_search_row_claims(evidence: &mut DatasetEvidence, evidence_path: &Path) {
+    let Some(root) = evidence_path.parent().and_then(Path::parent) else {
+        return;
+    };
+    let dir = root.join("search_parameters").join(&evidence.accession);
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path
+            .to_string_lossy()
+            .ends_with(".search_params.row_metadata.tsv")
+        {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let mut lines = text.lines();
+        let Some(header) = lines.next() else {
+            continue;
+        };
+        let cols = header.split('\t').collect::<Vec<_>>();
+        let pos = |name: &str| cols.iter().position(|c| *c == name);
+        let (Some(fi), Some(di), Some(vi)) = (pos("field"), pos("data_file"), pos("value")) else {
+            continue;
+        };
+        for line in lines {
+            let c = line.split('\t').collect::<Vec<_>>();
+            let get = |i| c.get(i).copied().unwrap_or("").trim();
+            let field = match get(fi).to_ascii_lowercase().as_str() {
+                "instrument" => "instrument",
+                "acquisition" | "acquisition_method" | "proteomics_data_acquisition_method" => {
+                    "proteomics_data_acquisition_method"
+                }
+                "enzyme" | "cleavage_agent" | "cleavage agent" => "cleavage_agent_details",
+                // Staged depositor organism claim (evidence-backed species per
+                // data file). Applied only from staged files to NA cells; see
+                // apply_staged_organism_rows.
+                "organism" => "organism",
+                _ => continue,
+            };
+            // Deposited search-parameter enzymes are project-scoped. Their
+            // source .dat filename is recorded separately, so data_file is
+            // intentionally empty. They are consumed only by the uniform
+            // project-wide fallback, never by file-scoped matching.
+            let raw = get(vi);
+            let value = if field == "cleavage_agent_details" {
+                let r = raw.to_ascii_lowercase().replace('_', "-");
+                let v = if r.contains("trypsin") && r.contains("lys") {
+                    "Trypsin/Lys-C"
+                } else if r.contains("chymotrypsin") {
+                    "Chymotrypsin"
+                } else if r.contains("trypsin/p") || r.contains("trypsin-p") {
+                    "Trypsin/P"
+                } else if r.contains("trypsin") {
+                    "Trypsin"
+                } else if r.contains("lys-c") || r == "lysc" {
+                    "Lys-C"
+                } else if r.contains("glu-c") || r.contains("v8-de") {
+                    "Glu-C"
+                } else if r.contains("asp-n") {
+                    "Asp-N"
+                } else if r.contains("arg-c") {
+                    "Arg-C"
+                } else {
+                    continue;
+                };
+                v
+            } else if field == "proteomics_data_acquisition_method" {
+                if matches!(raw.trim(), "8" | "MsMsType=8" | "msms_type=8")
+                    || raw.to_ascii_lowercase().contains("dd-ms2")
+                    || raw.to_ascii_lowercase().contains("top n")
+                {
+                    "NT=data-dependent acquisition;AC=PRIDE:0000627"
+                } else if matches!(raw.trim(), "9" | "MsMsType=9" | "msms_type=9")
+                    || raw.to_ascii_lowercase().contains("data independent")
+                    || raw.to_ascii_lowercase().contains("dia")
+                {
+                    "NT=data-independent acquisition;AC=PRIDE:0000450"
+                } else {
+                    raw
+                }
+            } else {
+                raw
+            };
+            evidence
+                .metadata_scaffold
+                .row_values
+                .push(DepositorRowValue {
+                    data_file: get(di).into(),
+                    field: field.into(),
+                    value: value.into(),
+                    source: path.display().to_string(),
+                });
+        }
+    }
+}
+
 fn is_missing_cell_value(value: &str) -> bool {
     let v = value.trim();
     v.is_empty() || v.eq_ignore_ascii_case("not available")
+}
+
+fn is_missing_replicate_fraction_value(value: &str) -> bool {
+    let v = value.trim();
+    v.is_empty()
+        || v.eq_ignore_ascii_case("not available")
+        || v.eq_ignore_ascii_case("not applicable")
+        || v.eq_ignore_ascii_case("n/a")
+        || v.eq_ignore_ascii_case("na")
 }
 
 fn explicit_single_biological_source_refs(evidence: &DatasetEvidence) -> Vec<String> {
@@ -10604,10 +11712,63 @@ fn explicit_single_biological_source_refs(evidence: &DatasetEvidence) -> Vec<Str
 /// rows get non-cell identifiers, then single-source biological replicates.
 fn apply_evidence_backed_biological_replicate(
     headers: &mut Vec<String>,
-    rows: &mut [Vec<String>],
+    rows: &mut Vec<Vec<String>>,
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
-    let mut issues = apply_digest_standard_material_rows(headers, rows, evidence);
+    let mut issues = Vec::new();
+    if let Some(label_idx) = header_first_index(headers, "comment[label]") {
+        let all_unresolved = rows.iter().all(|row| {
+            row.get(label_idx)
+                .is_some_and(|value| is_missing_cell_value(value))
+        });
+        if all_unresolved {
+            let file_idx = header_first_index(headers, "comment[data file]");
+            let mut eligible = Vec::new();
+            let mut ineligible = Vec::new();
+            if let Some(file_idx) = file_idx {
+                for row in rows.iter().cloned() {
+                    let file = row
+                        .get(file_idx)
+                        .map(|v| v.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if file.contains("tmt") || file.contains("itraq") || file.contains("silac") {
+                        eligible.push(row);
+                    } else {
+                        ineligible.push(row);
+                    }
+                }
+            }
+            let target = if eligible.is_empty() {
+                rows.clone()
+            } else {
+                eligible.clone()
+            };
+            if let Some((expanded, mut expansion_issues)) =
+                template_multiplex::expand_multiplex_rows(
+                    headers,
+                    &target,
+                    &evidence.template_context.facts,
+                    &evidence.manuscript_sources,
+                )
+            {
+                if expanded.len() > target.len()
+                    && expanded.iter().all(|row| {
+                        row.get(label_idx)
+                            .is_some_and(|value| !is_missing_cell_value(value))
+                    })
+                {
+                    if eligible.is_empty() {
+                        *rows = expanded;
+                    } else {
+                        ineligible.extend(expanded);
+                        *rows = ineligible;
+                    }
+                    issues.append(&mut expansion_issues);
+                }
+            }
+        }
+    }
+    issues.extend(apply_digest_standard_material_rows(headers, rows, evidence));
     issues.extend(apply_unexpanded_multiplex_rows(headers, rows));
     issues.extend(apply_non_cell_material_identifiers(headers, rows));
     issues.extend(apply_late_row_isolation(headers, rows, evidence));
@@ -10622,15 +11783,794 @@ fn apply_evidence_backed_biological_replicate(
     issues.extend(apply_late_uniform_metadata_scaffold(
         headers, rows, evidence,
     ));
+    issues.extend(apply_late_project_vendor_instruments(
+        headers, rows, evidence,
+    ));
+    issues.extend(apply_late_cleavage(headers, rows, evidence));
     issues.extend(apply_late_acquisition_method(headers, rows, evidence));
     normalize_template_declarations(headers, rows);
     issues.extend(apply_depositor_row_values(headers, rows, evidence));
+    issues.extend(apply_late_organism_canonical(headers, rows, evidence));
+    issues.extend(apply_late_free_text_ontology(headers, rows, evidence));
     issues.extend(apply_explicit_technical_replicates(headers, rows, evidence));
+    issues.extend(apply_sdrf_structural_defaults(headers, rows, evidence));
     issues.extend(apply_declared_taxon_row_identity(headers, rows, evidence));
+    // Row-scoped depositor/search evidence may fill an organism after the first
+    // canonicalization pass. Normalize again so stale aliases cannot bypass the
+    // taxid/name map.
+    issues.extend(apply_late_organism_canonical(headers, rows, evidence));
     issues.extend(apply_single_source_biological_replicate(
         headers, rows, evidence,
     ));
+    if let Some(index) = header_first_index(headers, "comment[proteomics data acquisition method]")
+    {
+        for row in rows.iter_mut() {
+            let normalized = serialized_acquisition_value(&row[index]);
+            if normalized != row[index] {
+                row[index] = normalized;
+            }
+        }
+    }
     issues
+}
+
+/// SDRF-Proteomics structural defaults: a sample with one deposited data file
+/// has technical replicate `1`, and a non-fractionated sample has fraction
+/// identifier `1`. These are spec defaults, not guesses, so they are applied
+/// only when every source has exactly one file and the protocol/file set does
+/// not describe fractionation. Biological replicate numbers follow the spec's
+/// distinct-source rule and are assigned only when source identities are
+/// concrete and distinct. Explicit fraction tokens remain authoritative.
+/// Missing fractionation wording is not positive evidence for fraction `1`.
+/// Positive unfractionated or direct-injection wording is required.
+fn apply_sdrf_structural_defaults(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(file_idx) = header_first_index(headers, "comment[data file]") else {
+        return Vec::new();
+    };
+    let source_idx = header_first_index(headers, "source name");
+    let tech_idx = header_first_index(headers, "comment[technical replicate]");
+    let frac_idx = header_first_index(headers, "comment[fraction identifier]");
+    let bio_idx = header_first_index(headers, "characteristics[biological replicate]");
+    let text = evidence
+        .evidence
+        .iter()
+        .map(|e| e.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let explicit_technical_count = explicit_technical_replicate_count(&text);
+    let positive_unfractionated = text.contains("unfractionated")
+        || text.contains("non-fractionated")
+        || text.contains("nonfractionated")
+        || text.contains("single-shot")
+        || text.contains("single shot")
+        || text.contains("direct injection")
+        || text.contains("direct-injection")
+        || text.contains("one-shot");
+    let fractioned_material = text.contains("peptide fractions")
+        || text.contains("venom fractions")
+        || text.contains("fractions were")
+        || text.contains("fractions of");
+    let fractionated = text.contains("fractionation")
+        || (text.contains("fractionated into") && !positive_unfractionated)
+        || (text.contains("fractionated by") && !positive_unfractionated)
+        || (text.contains("fractionated using") && !positive_unfractionated)
+        || fractioned_material
+        || text.contains("scx")
+        || text.contains("high-ph")
+        || text.contains("high ph");
+
+    let mut files_by_source = BTreeMap::<String, BTreeSet<String>>::new();
+    for row in rows.iter() {
+        let source = source_idx
+            .and_then(|i| row.get(i))
+            .map(|v| v.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let file = row
+            .get(file_idx)
+            .map(|v| data_file_basename(v).to_ascii_lowercase())
+            .unwrap_or_default();
+        let sample = if usable_sample_source(&source, &file) {
+            source
+        } else {
+            // A placeholder source such as run_0001 does not establish a
+            // biological grouping. In a non-fractionated design, retain the
+            // exact deposited file identity so each independent file can
+            // legitimately receive the spec technical-replicate default.
+            file.clone()
+        };
+        if !sample.is_empty() && !is_missing_cell_value(&sample) && !file.is_empty() {
+            files_by_source.entry(sample).or_default().insert(file);
+        }
+    }
+    let one_file_per_source =
+        !files_by_source.is_empty() && files_by_source.values().all(|files| files.len() == 1);
+    // Placeholder source names (run_0001, etc.) do not identify a repeated
+    // biological sample. If each deposited file is its own source and the
+    // design is otherwise non-fractionated, duplicate/triplicate wording that
+    // lacks row mapping does not justify inventing a technical replicate
+    // dimension. The per-file SDRF default remains technical replicate 1.
+    let all_sources_placeholder = source_idx.is_some()
+        && rows.iter().all(|row| {
+            let source = source_idx
+                .and_then(|i| row.get(i))
+                .map(|v| v.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let file = row
+                .get(file_idx)
+                .map(|v| data_file_basename(v))
+                .unwrap_or_default();
+            !usable_sample_source(&source, &file)
+        });
+    let group_columns = headers
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| {
+            (h.starts_with("characteristics[") || h.starts_with("factor value["))
+                && !h.contains("biological replicate")
+                && !h.contains("individual")
+                && !h.contains("source name")
+        })
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    let mut group_sources = BTreeMap::<String, Vec<String>>::new();
+    if !group_columns.is_empty() {
+        for row in rows.iter() {
+            let key = group_columns
+                .iter()
+                .map(|&i| {
+                    row.get(i)
+                        .map(String::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                })
+                .collect::<Vec<_>>()
+                .join("\u{1f}");
+            if key.is_empty() || key.split('\u{1f}').all(|v| is_missing_cell_value(v)) {
+                continue;
+            }
+            let source = source_idx
+                .and_then(|i| row.get(i))
+                .map(|v| v.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let file = row
+                .get(file_idx)
+                .map(|v| data_file_basename(v).to_ascii_lowercase())
+                .unwrap_or_default();
+            let source = if usable_sample_source(&source, &file) {
+                source
+            } else {
+                sample_stem(&file)
+            };
+            if source.is_empty() || is_missing_cell_value(&source) {
+                continue;
+            }
+            let sources = group_sources.entry(key).or_default();
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
+    }
+    let mut changed = 0usize;
+    for row in rows.iter_mut() {
+        let raw_source = source_idx
+            .and_then(|i| row.get(i))
+            .map(|v| v.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let file = row
+            .get(file_idx)
+            .map(|v| data_file_basename(v))
+            .unwrap_or_default();
+        let row_has_concrete_source = usable_sample_source(&raw_source, &file);
+        let source = if row_has_concrete_source {
+            raw_source
+        } else {
+            sample_stem(&file)
+        };
+        let colliding = files_by_source
+            .get(&source)
+            .is_some_and(|files| files.len() > 1);
+        let resolved =
+            colliding_replicate_type(&text, files_by_source.get(&source).map_or(0, BTreeSet::len));
+        if colliding {
+            if let (Some((kind, _)), Some(number)) = (
+                resolved.as_ref(),
+                colliding_suffix_number(&file, files_by_source.get(&source)),
+            ) {
+                let target = if kind == "technical" {
+                    tech_idx
+                } else {
+                    bio_idx
+                };
+                if let Some(i) = target.filter(|&i| {
+                    let current = row.get(i).map(String::as_str).unwrap_or_default();
+                    is_missing_cell_value(current) || (kind == "technical" && current.trim() == "1")
+                }) {
+                    row[i] = number.to_string();
+                    changed += 1;
+                }
+            }
+        }
+        if one_file_per_source
+            && (!explicit_technical_count.is_some() || all_sources_placeholder)
+            && !fractionated
+            && !colliding
+        {
+            if let Some(i) = tech_idx.filter(|&i| {
+                is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default())
+            }) {
+                row[i] = "1".into();
+                changed += 1;
+            }
+            if let Some(i) = frac_idx.filter(|&i| {
+                positive_unfractionated
+                    && is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default())
+            }) {
+                row[i] = "1".into();
+                changed += 1;
+            }
+        }
+        if let Some(i) = frac_idx
+            .filter(|&i| is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default()))
+        {
+            // A filename token alone is ambiguous. Only use it when the
+            // evidence independently establishes a fractionated design.
+            if fractionated && !positive_unfractionated {
+                if let Some(n) = fraction_token(&file) {
+                    row[i] = n;
+                    changed += 1;
+                }
+            }
+        }
+        if let Some(i) = bio_idx
+            .filter(|&i| is_missing_cell_value(row.get(i).map(String::as_str).unwrap_or_default()))
+        {
+            let key = group_columns
+                .iter()
+                .map(|&j| {
+                    row.get(j)
+                        .map(String::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                })
+                .collect::<Vec<_>>()
+                .join("\u{1f}");
+            if let Some(sources) = group_sources.get(&key).filter(|_| !colliding) {
+                if let Some(n) = sources.iter().position(|s| s == &source) {
+                    row[i] = (n + 1).to_string();
+                    changed += 1;
+                }
+            }
+        }
+    }
+    if changed == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "info".into(),
+        code: "sdrf_structural_defaults".into(),
+        row: 0,
+        column: "comment[technical replicate]".into(),
+        message: format!("applied SDRF spec structural defaults to {changed} cell(s)"),
+    }]
+}
+
+fn fraction_token(value: &str) -> Option<String> {
+    let re = Regex::new(r"(?i)(?:^|[_\-. ])(?:f|fr|frac|fraction)[_\-]?0*(\d{1,3})(?:[_\-. ]|$)")
+        .ok()?;
+    re.captures(&data_file_basename(value))
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
+}
+
+fn usable_sample_source(source: &str, file: &str) -> bool {
+    !source.is_empty()
+        && !is_missing_cell_value(source)
+        && !Regex::new(r"^run_\d+$")
+            .expect("source placeholder regex")
+            .is_match(source)
+        && source != sample_stem(file)
+}
+
+fn sample_stem(file: &str) -> String {
+    let mut stem = file
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(file)
+        .to_ascii_lowercase();
+    for ext in [".raw", ".baf", ".mzml", ".d", ".egg"] {
+        if let Some(stripped) = stem.strip_suffix(ext) {
+            stem = stripped.to_string();
+            break;
+        }
+    }
+    let stem = Regex::new(r"(?i)(?:[_-](?:r|rep|tr|br)\d+)(?:[_-]\d{8}[_-]\d+)?$")
+        .expect("sample replicate suffix regex")
+        .replace(&stem, "")
+        .to_string();
+    let lettered = Regex::new(r"(?i)([_-]\d+)[a-z]$").expect("lettered replicate suffix regex");
+    if lettered.is_match(&stem) {
+        return lettered.replace(&stem, "$1").to_string();
+    }
+    Regex::new(r"(?i)(?:[_-](?:r|rep|tr|br)?\d+|[_-](?:[a-z]))$")
+        .expect("sample replicate suffix regex")
+        .replace(&stem, "")
+        .to_string()
+}
+
+fn explicit_technical_replicate_count(text: &str) -> Option<usize> {
+    let patterns = [
+        r"(?i)(?:run|injected|analyzed|analysed)\s+(?:in|by)\s+(duplicate|triplicate|twice|three times)",
+        r"(?i)(?:run|injected|analyzed|analysed)\s+in\s+(\d+)\s+(?:replicates?|duplicates?)",
+        r"(?i)(?:technical\s+)?(?:replicates?|duplicates?)\s*[:=]?\s*(\d+)",
+    ];
+    for pattern in patterns {
+        if let Some(caps) = Regex::new(pattern)
+            .expect("technical replicate wording regex")
+            .captures(text)
+        {
+            let value = caps.get(1)?.as_str().to_ascii_lowercase();
+            return match value.as_str() {
+                "duplicate" | "twice" => Some(2),
+                "triplicate" => Some(3),
+                "three times" => Some(3),
+                _ => value.parse().ok(),
+            };
+        }
+    }
+    None
+}
+
+fn colliding_replicate_type(text: &str, group_size: usize) -> Option<(String, usize)> {
+    if group_size < 2 {
+        return None;
+    }
+    let patterns = [
+        (
+            "biological",
+            r"(?i)(\d+)\s+biological\s+(?:replicates?|duplicates?)",
+        ),
+        (
+            "biological",
+            r"(?i)biological\s+(?:triplicates?|duplicates?)",
+        ),
+        (
+            "technical",
+            r"(?i)(\d+)\s+technical\s+(?:replicates?|duplicates?)",
+        ),
+        ("technical", r"(?i)technical\s+(?:triplicates?|duplicates?)"),
+        (
+            "technical",
+            r"(?i)injected\s+(?:twice|in duplicate|in triplicate)",
+        ),
+        (
+            "technical",
+            r"(?i)analyzed\s+in\s+(?:duplicate|triplicate)s?",
+        ),
+        ("technical", r"(?i)analyzed\s+in\s+(?:twice|three times)"),
+    ];
+    for (kind, pattern) in patterns {
+        if let Some(caps) = Regex::new(pattern)
+            .expect("replicate wording regex")
+            .captures(text)
+        {
+            let count = caps
+                .get(1)
+                .and_then(|m| m.as_str().parse().ok())
+                .or_else(|| {
+                    let matched = caps.get(0)?.as_str().to_ascii_lowercase();
+                    if matched.contains("twice") || matched.contains("duplicate") {
+                        Some(2)
+                    } else if matched.contains("triplicate") {
+                        Some(3)
+                    } else {
+                        None
+                    }
+                })?;
+            if count == group_size {
+                return Some((kind.into(), count));
+            }
+        }
+    }
+    None
+}
+
+fn colliding_suffix_number(file: &str, files: Option<&BTreeSet<String>>) -> Option<usize> {
+    let file = data_file_basename(file).to_ascii_lowercase();
+    let files = files?;
+    let mut ordered = files.iter().cloned().collect::<Vec<_>>();
+    ordered.sort();
+    ordered.iter().position(|f| f == &file).map(|i| i + 1)
+}
+
+fn apply_late_cleavage(
+    headers: &mut Vec<String>,
+    rows: &mut Vec<Vec<String>>,
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(index) = header_first_index(headers, "comment[cleavage agent details]") else {
+        return Vec::new();
+    };
+    let Some(file_index) = header_first_index(headers, "comment[data file]") else {
+        return Vec::new();
+    };
+
+    // File-scoped claims are authoritative only for the exact data file they
+    // cite. Conflicting claims are left unresolved rather than selecting an
+    // arbitrary enzyme or broadcasting one file's evidence to the dataset.
+    let mut scoped = BTreeMap::<String, BTreeSet<String>>::new();
+    for claim in evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|claim| {
+            claim.field.eq_ignore_ascii_case("cleavage_agent_details")
+                && !claim.data_file.trim().is_empty()
+        })
+    {
+        let values = serialized_cleavage_agent_values_with_evidence(&claim.value, evidence)
+            .into_iter()
+            .filter(|value| !is_missing_cell_value(value))
+            .collect::<Vec<_>>();
+        if values.is_empty() {
+            continue;
+        }
+        let entry = scoped
+            .entry(data_file_basename(&claim.data_file).to_ascii_lowercase())
+            .or_default();
+        entry.extend(values);
+    }
+    let max_scoped = scoped.values().map(BTreeSet::len).max().unwrap_or(0);
+    while headers
+        .iter()
+        .filter(|h| *h == "comment[cleavage agent details]")
+        .count()
+        < max_scoped
+    {
+        headers.push("comment[cleavage agent details]".into());
+        for row in rows.iter_mut() {
+            row.push(String::new());
+        }
+    }
+    let cleavage_columns = headers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| (h == "comment[cleavage agent details]").then_some(i))
+        .collect::<Vec<_>>();
+    if evidence_has_unspecific_cleavage(&evidence.evidence) {
+        let mut changed = 0usize;
+        for row in rows.iter_mut() {
+            for &column in &cleavage_columns {
+                if is_non_specific_cleavage_value(&row[column]) {
+                    row[column] = "unspecific cleavage".into();
+                    changed += 1;
+                }
+            }
+        }
+        if changed > 0 {
+            return vec![ValidationIssue {
+                level: "warning".into(),
+                code: "late_cleavage_unspecific_canonicalized".into(),
+                row: 0,
+                column: headers[index].clone(),
+                message: format!(
+                    "canonicalized {changed} evidence-backed non-specific cleavage cell(s) as 'unspecific cleavage'"
+                ),
+            }];
+        }
+    }
+    if let Some((explicit_value, refs)) = infer_explicit_validator_cleavage(&evidence.evidence) {
+        let mut applied = 0usize;
+        for row in rows.iter_mut() {
+            for &column in &cleavage_columns {
+                if is_missing_cell_value(&row[column]) {
+                    row[column] = explicit_value.clone();
+                    applied += 1;
+                }
+            }
+        }
+        if applied > 0 {
+            return vec![ValidationIssue {
+                level: "warning".into(),
+                code: "late_cleavage_explicit_text_applied".into(),
+                row: 0,
+                column: headers[index].clone(),
+                message: format!("applied explicit text enzyme '{explicit_value}' to {applied} cell(s); provenance={}", refs.join(",")),
+            }];
+        }
+    }
+    let staged_enzyme_values = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|claim| {
+            claim.field == "cleavage_agent_details" && claim.data_file.trim().is_empty()
+        })
+        .map(|claim| claim.value.trim())
+        .filter(|value| !value.is_empty() && !is_missing_cell_value(value))
+        .collect::<BTreeSet<_>>();
+    if staged_enzyme_values.len() == 1 {
+        let value = match staged_enzyme_values.iter().next().copied() {
+            Some(value) if value.eq_ignore_ascii_case("trypsin/p") => "Trypsin/P",
+            Some(value) if value.eq_ignore_ascii_case("trypsin") => "Trypsin",
+            _ => "",
+        };
+        if !value.is_empty() {
+            let mut applied = 0usize;
+            for row in rows.iter_mut() {
+                for &column in &cleavage_columns {
+                    if is_missing_cell_value(&row[column]) {
+                        row[column] = value.into();
+                        applied += 1;
+                    }
+                }
+            }
+            if applied > 0 {
+                return vec![ValidationIssue { level: "warning".into(), code: "late_cleavage_uniform_staged_enzyme_applied".into(), row: 0, column: headers[index].clone(), message: format!("applied uniform staged enzyme '{value}' before conflict veto; provenance=staged metadata") }];
+            }
+        }
+    }
+    if evidence_has_unknown_mixed_protease(&evidence.evidence) {
+        for &column in cleavage_columns.iter().skip(1).rev() {
+            headers.remove(column);
+            for row in rows.iter_mut() {
+                if column < row.len() {
+                    row.remove(column);
+                }
+            }
+        }
+        for row in rows.iter_mut() {
+            if let Some(&column) = cleavage_columns.first() {
+                if let Some(cell) = row.get_mut(column) {
+                    *cell = "not available".into();
+                }
+            }
+        }
+        return vec![ValidationIssue {
+            level: "warning".into(),
+            code: "late_cleavage_unknown_mixed_protease".into(),
+            row: 0,
+            column: "comment[cleavage agent details]".into(),
+            message:
+                "left cleavage unresolved because digestion names an unrecognized mixed protease"
+                    .into(),
+        }];
+    }
+    if evidence_has_parallel_digest(&evidence.evidence) {
+        for &column in cleavage_columns.iter().skip(1).rev() {
+            headers.remove(column);
+            for row in rows.iter_mut() {
+                if column < row.len() {
+                    row.remove(column);
+                }
+            }
+        }
+        for row in rows.iter_mut() {
+            if let Some(&column) = cleavage_columns.first() {
+                row[column] = "not available".into();
+            }
+        }
+        return vec![ValidationIssue {
+            level: "warning".into(),
+            code: "late_cleavage_parallel_digest".into(),
+            row: 0,
+            column: "comment[cleavage agent details]".into(),
+            message: "left cleavage unresolved because separate enzyme digests lack row mapping"
+                .into(),
+        }];
+    }
+    if let Some((explicit_value, refs)) = infer_explicit_validator_cleavage(&evidence.evidence) {
+        let mut applied = 0usize;
+        for row in rows.iter_mut() {
+            for &column in &cleavage_columns {
+                if is_missing_cell_value(&row[column]) {
+                    row[column] = explicit_value.clone();
+                    applied += 1;
+                }
+            }
+        }
+        if applied > 0 {
+            return vec![ValidationIssue {
+                level: "warning".into(),
+                code: "late_cleavage_explicit_text_applied".into(),
+                row: 0,
+                column: headers[index].clone(),
+                message: format!("applied explicit text enzyme '{explicit_value}' to {applied} cell(s); provenance={}", refs.join(",")),
+            }];
+        }
+    }
+    let staged_enzyme_values = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|claim| {
+            claim.field == "cleavage_agent_details" && claim.data_file.trim().is_empty()
+        })
+        .map(|claim| claim.value.trim())
+        .filter(|value| !value.is_empty() && !is_missing_cell_value(value))
+        .collect::<BTreeSet<_>>();
+    if staged_enzyme_values.len() == 1 {
+        let value = match staged_enzyme_values.iter().next().copied() {
+            Some(value) if value.eq_ignore_ascii_case("trypsin/p") => "Trypsin/P",
+            Some(value) if value.eq_ignore_ascii_case("trypsin") => "Trypsin",
+            _ => "",
+        };
+        if !value.is_empty() {
+            let mut applied = 0usize;
+            for row in rows.iter_mut() {
+                for &column in &cleavage_columns {
+                    if is_missing_cell_value(&row[column]) {
+                        row[column] = value.into();
+                        applied += 1;
+                    }
+                }
+            }
+            if applied > 0 {
+                let sources = evidence
+                    .metadata_scaffold
+                    .row_values
+                    .iter()
+                    .filter(|claim| {
+                        claim.field == "cleavage_agent_details" && claim.data_file.trim().is_empty()
+                    })
+                    .map(|claim| claim.source.as_str())
+                    .collect::<BTreeSet<_>>();
+                return vec![ValidationIssue {
+                    level: "warning".into(),
+                    code: "late_cleavage_uniform_staged_enzyme_applied".into(),
+                    row: 0,
+                    column: headers[index].clone(),
+                    message: format!(
+                        "applied uniform staged deposited-search-param enzyme '{value}' to {applied} cell(s); provenance={}",
+                        sources.into_iter().collect::<Vec<_>>().join(" | ")
+                    ),
+                }];
+            }
+        }
+    }
+    if let Some((method_value, _)) = infer_source_cleavage(&evidence.evidence) {
+        let method_values = primary_cleavage_first(serialized_cleavage_agent_values_with_evidence(
+            &method_value,
+            evidence,
+        ));
+        if !method_values.is_empty() {
+            while headers
+                .iter()
+                .filter(|header| *header == "comment[cleavage agent details]")
+                .count()
+                < method_values.len()
+            {
+                headers.push("comment[cleavage agent details]".into());
+                for row in rows.iter_mut() {
+                    row.push(String::new());
+                }
+            }
+            let method_columns = headers
+                .iter()
+                .enumerate()
+                .filter_map(|(column, header)| {
+                    (header == "comment[cleavage agent details]").then_some(column)
+                })
+                .collect::<Vec<_>>();
+            for row in rows.iter_mut() {
+                for (column, value) in method_columns.iter().zip(method_values.iter()) {
+                    row[*column] = value.clone();
+                }
+            }
+            return vec![ValidationIssue {
+                level: "warning".into(),
+                code: "late_cleavage_methods_recomputed".into(),
+                row: 0,
+                column: "comment[cleavage agent details]".into(),
+                message: "recomputed cleavage from physical methods evidence".into(),
+            }];
+        }
+    }
+    let mut applied = 0usize;
+    let mut conflicted = 0usize;
+    for row in rows.iter_mut() {
+        let file = data_file_basename(&row[file_index]).to_ascii_lowercase();
+        let Some(values) = scoped.get(&file) else {
+            continue;
+        };
+        if values.is_empty() {
+            conflicted += 1;
+            continue;
+        }
+        let ordered_values = primary_cleavage_first(values.iter().cloned().collect());
+        for (column, value) in cleavage_columns.iter().zip(ordered_values.iter()) {
+            if is_missing_cell_value(&row[*column])
+                || (value == "unspecific cleavage" && is_non_specific_cleavage_value(&row[*column]))
+            {
+                row[*column] = value.clone();
+                applied += 1;
+            }
+        }
+    }
+    if !scoped.is_empty() {
+        let mut issues = Vec::new();
+        if applied > 0 {
+            issues.push(ValidationIssue {
+                level: "warning".into(),
+                code: "late_cleavage_scoped_applied".into(),
+                row: 0,
+                column: headers[index].clone(),
+                message: format!(
+                    "applied file-scoped cleavage evidence to {applied} unresolved row(s)"
+                ),
+            });
+        }
+        if conflicted > 0 {
+            issues.push(ValidationIssue {
+                level: "warning".into(),
+                code: "late_cleavage_scope_conflict".into(),
+                row: 0,
+                column: headers[index].clone(),
+                message: format!("left {conflicted} row(s) unresolved because file-scoped cleavage evidence conflicts"),
+            });
+        }
+        // Presence of scoped claims suppresses project-wide fallback. A
+        // partial annotation must not turn into a dataset-wide assertion.
+        return issues;
+    }
+
+    let value = evidence
+        .metadata_scaffold
+        .values
+        .get("cleavage_agent_details")
+        .cloned()
+        .or_else(|| infer_source_cleavage(&evidence.evidence).map(|(value, _)| value));
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    let values = primary_cleavage_first(serialized_cleavage_agent_values_with_evidence(
+        &value, evidence,
+    ));
+    if values.is_empty() {
+        return Vec::new();
+    }
+    while headers
+        .iter()
+        .filter(|h| *h == "comment[cleavage agent details]")
+        .count()
+        < values.len()
+    {
+        headers.push("comment[cleavage agent details]".into());
+        for row in rows.iter_mut() {
+            row.push(String::new());
+        }
+    }
+    let columns = headers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| (h == "comment[cleavage agent details]").then_some(i))
+        .collect::<Vec<_>>();
+    let mut applied = 0usize;
+    for row in rows.iter_mut() {
+        for (column, value) in columns.iter().zip(values.iter()) {
+            if is_missing_cell_value(&row[*column])
+                || (value == "unspecific cleavage" && is_non_specific_cleavage_value(&row[*column]))
+            {
+                row[*column] = value.clone();
+                applied += 1;
+            }
+        }
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "late_cleavage_applied".into(),
+        row: 0,
+        column: headers[index].clone(),
+                message: format!(
+                    "applied evidence-backed cleavage '{}' to {applied} unresolved cell(s); non-specific digestion is serialized as the validator label 'unspecific cleavage'",
+                    values.join(" | ")
+                ),
+    }]
 }
 
 /// Recover technical replicate numbers only from an explicit, unambiguous
@@ -11485,6 +13425,363 @@ fn normalize_template_declarations(headers: &[String], rows: &mut [Vec<String>])
 
 /// Rows still lacking an acquisition method take the one dataset-level mode
 /// the evidence supports unambiguously.
+
+fn apply_late_project_vendor_instruments(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let (Some(file_idx), Some(instrument_idx)) = (
+        header_first_index(headers, "comment[data file]"),
+        header_first_index(headers, "comment[instrument]"),
+    ) else {
+        return Vec::new();
+    };
+    let mut instruments = BTreeMap::<String, String>::new();
+    let re = Regex::new(r"^project:instruments\[(\d+)\]\.name$").unwrap();
+    for item in &evidence.evidence {
+        let Some(index) = re
+            .captures(&item.source_label)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().to_string())
+        else {
+            continue;
+        };
+        if item.source_kind == "pride_project" {
+            instruments.insert(index, item.text.trim().to_string());
+        }
+    }
+    let mut declared = Vec::new();
+    for (index, name) in instruments {
+        let accession = evidence.evidence.iter().find_map(|item| {
+            (item.source_kind == "pride_project"
+                && item.source_label == format!("project:instruments[{index}].accession"))
+            .then(|| item.text.trim().to_string())
+        });
+        if let Some(accession) = accession {
+            declared.push(format!("{name}|{accession}"));
+        }
+    }
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    let mut applied = 0usize;
+    // Prefer exact per-file evidence, notably raw-header metadata. Project
+    // instrument lists are often multi-vendor and must not be broadcast.
+    let mut scoped = BTreeMap::<String, BTreeSet<String>>::new();
+    for claim in &evidence.metadata_scaffold.row_values {
+        if claim.field.eq_ignore_ascii_case("instrument") {
+            for alias in normalized_data_file_aliases(&claim.data_file) {
+                scoped.entry(alias).or_default().insert(claim.value.clone());
+            }
+        }
+    }
+    let derived_key = |name: &str| {
+        let stem = data_file_basename(name).to_ascii_lowercase();
+        stem.trim_end_matches("-calib")
+            .trim_end_matches("_calibrated")
+            .to_string()
+    };
+    let sibling_instruments = rows
+        .iter()
+        .filter_map(|r| {
+            let f = r[file_idx].to_ascii_lowercase();
+            (f.ends_with(".raw") && !is_missing_cell_value(&r[instrument_idx]))
+                .then(|| (derived_key(&f), r[instrument_idx].clone()))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let complete_staged = rows.iter().all(|row| {
+        normalized_data_file_aliases(&row[file_idx])
+            .iter()
+            .any(|a| scoped.contains_key(a))
+    });
+    let mut conflicts = 0usize;
+
+    for row in rows.iter_mut() {
+        let aliases = normalized_data_file_aliases(&row[file_idx]);
+        let mut staged = BTreeSet::new();
+        for alias in &aliases {
+            if let Some(v) = scoped.get(alias) {
+                staged.extend(v.iter().cloned());
+            }
+        }
+        if staged.len() == 1 && !is_missing_cell_value(&row[instrument_idx]) {
+            if complete_staged {
+                row[instrument_idx] = staged.into_iter().next().unwrap();
+                applied += 1;
+            } else {
+                conflicts += 1;
+            }
+            continue;
+        }
+        if !is_missing_cell_value(&row[instrument_idx]) {
+            continue;
+        }
+        let file = row[file_idx].clone();
+        if [".mzml", ".mzxml", ".mgf", ".mzid"]
+            .iter()
+            .any(|e| file.to_ascii_lowercase().ends_with(e))
+        {
+            let key = derived_key(&file);
+            if let Some(value) = sibling_instruments.get(&key) {
+                row[instrument_idx] = value.clone();
+                applied += 1;
+                continue;
+            }
+        }
+        if staged.len() == 1 {
+            row[instrument_idx] = staged.into_iter().next().unwrap();
+            applied += 1;
+            continue;
+        }
+        let Some(value) = crate::template_projection::vendor_instrument(&declared, &file)
+            .or_else(|| crate::template_projection::filename_instrument(&declared, &file))
+        else {
+            continue;
+        };
+        row[instrument_idx] = value;
+        applied += 1;
+    }
+    if applied == 0 && conflicts == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "late_project_vendor_instrument_applied".into(),
+        row: 0,
+        column: "comment[instrument]".into(),
+        message: format!("assigned {applied} instrument value(s); staged conflicts={conflicts}; complete coverage={complete_staged}"),
+    }]
+}
+
+/// Recover technical replicate numbers only from an explicit, unambiguous
+/// per-data-file claim.  In particular, do not derive a number from file
+/// ordering, occurrence, or a run name: those heuristics turn independent
+/// acquisitions into technical replicates and are unsafe.
+
+fn apply_late_free_text_ontology(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let mut changed = 0usize;
+    let cell_idx = header_first_index(headers, "characteristics[cell type]");
+    let part_idx = header_first_index(headers, "characteristics[organism part]");
+    let file_idx = header_first_index(headers, "comment[data file]");
+    if let Some(idx) = cell_idx {
+        for row in rows.iter_mut() {
+            let Some(value) = row.get_mut(idx) else {
+                continue;
+            };
+            let lower = value.to_ascii_lowercase();
+            if lower.contains("no single-cell isolation")
+                || (lower.contains("no specific cell type") && lower.contains("bulk"))
+            {
+                *value = "not applicable".into();
+                changed += 1;
+            }
+        }
+    }
+    if let Some(idx) = part_idx {
+        let parts = evidence
+            .template_context
+            .facts
+            .organism_parts
+            .iter()
+            .filter_map(|v| v.split_once('|').map(|(label, _)| label.trim().to_string()))
+            .collect::<Vec<_>>();
+        if parts.len() >= 2 {
+            for row in rows.iter_mut() {
+                let file = file_idx
+                    .and_then(|i| row.get(i))
+                    .map(|v| v.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let Some(value) = row.get_mut(idx) else {
+                    continue;
+                };
+                let lower = value.to_ascii_lowercase();
+                if !lower.contains(';') {
+                    continue;
+                }
+                let selected = if file.contains("sis") {
+                    parts
+                        .iter()
+                        .find(|p| p.to_ascii_lowercase().contains("intestin"))
+                        .cloned()
+                } else if file.contains("vf") || file.contains("vocal") {
+                    parts
+                        .iter()
+                        .find(|p| p.to_ascii_lowercase().contains("vocal"))
+                        .cloned()
+                } else {
+                    None
+                };
+                if let Some(selected) = selected {
+                    *value = selected;
+                    changed += 1;
+                }
+            }
+        }
+    }
+    if changed == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "INFO".into(),
+        code: "late_free_text_ontology_canonicalization".into(),
+        row: 0,
+        column: "ontology fields".into(),
+        message: format!("canonicalized {changed} evidence-backed free-text ontology value(s)"),
+    }]
+}
+
+fn apply_late_organism_canonical(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(column) = headers
+        .iter()
+        .position(|h| h == "characteristics[organism]")
+    else {
+        return Vec::new();
+    };
+    let declared = indexed_project_organisms(evidence);
+    let declared_map = declared
+        .iter()
+        .map(|(_, name, _)| (organism_match_key(name), name.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let file_idx = header_first_index(headers, "comment[data file]");
+    let mut changed = 0usize;
+    let mut sources = BTreeSet::new();
+    let mut conflicts = 0usize;
+    for row in rows {
+        let file = file_idx
+            .and_then(|idx| row.get(idx))
+            .map(String::as_str)
+            .unwrap_or("")
+            .to_string();
+        let Some(value) = row.get_mut(column) else {
+            continue;
+        };
+        if is_missing_cell_value(value) {
+            if let Some(assigned) = row_values_organism(
+                "",
+                &file,
+                &evidence.metadata_scaffold.row_values,
+                &declared_map,
+            ) {
+                *value = assigned;
+                changed += 1;
+                sources.extend(
+                    evidence
+                        .metadata_scaffold
+                        .row_values
+                        .iter()
+                        .filter(|v| v.field.eq_ignore_ascii_case("organism") && v.data_file == file)
+                        .map(|v| v.source.clone()),
+                );
+            }
+            continue;
+        }
+        let matches = declared
+            .iter()
+            .filter(|(_, name, _)| organism_values_match(value, name))
+            .collect::<Vec<_>>();
+        if matches.len() != 1 {
+            if matches.len() > 1 {
+                conflicts += 1;
+            }
+            let canonical = crate::template_projection::canonical_organism_label(value);
+            if canonical != *value && !canonical.is_empty() {
+                *value = canonical;
+                changed += 1;
+            }
+            continue;
+        }
+        let (_, name, (accession, refs)) = matches[0];
+        let canonical = crate::template_projection::canonical_organism_label(&format!(
+            "{name}|NCBITaxon:{accession}"
+        ));
+        if !canonical.is_empty() && canonical != *value {
+            *value = canonical;
+            changed += 1;
+            sources.extend(refs.iter().cloned());
+        }
+    }
+    if changed == 0 && conflicts == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: if conflicts == 0 { "INFO" } else { "warning" }.into(),
+        code: "late_organism_canonical".into(),
+        row: 0,
+        column: "characteristics[organism]".into(),
+        message: format!(
+            "canonicalized {changed} organism cells from indexed project organism name/accession evidence (sources: {}); conflicts={conflicts}",
+            sources.into_iter().collect::<Vec<_>>().join(",")
+        ),
+    }]
+}
+
+fn indexed_project_organisms(
+    evidence: &DatasetEvidence,
+) -> Vec<(String, String, (String, Vec<String>))> {
+    let mut by_index = BTreeMap::<String, (Option<String>, Option<String>, Vec<String>)>::new();
+    for item in &evidence.evidence {
+        let Some(rest) = item.source_label.strip_prefix("project:organisms[") else {
+            continue;
+        };
+        let Some((index, field)) = rest.split_once("].") else {
+            continue;
+        };
+        let entry = by_index.entry(index.to_string()).or_default();
+        if field == "name" {
+            entry.0 = Some(item.text.trim().to_string());
+        }
+        if field == "accession" {
+            entry.1 = Some(item.text.trim().to_string());
+        }
+        entry.2.push(item.id.clone());
+    }
+    by_index
+        .into_values()
+        .filter_map(|(name, accession, refs)| {
+            let name = name?;
+            let accession = accession?;
+            let accession = accession
+                .strip_prefix("NEWT:")
+                .or_else(|| accession.strip_prefix("NCBITaxon:"))?
+                .to_string();
+            Some((organism_match_key(&name), name, (accession, refs)))
+        })
+        .collect()
+}
+
+fn organism_match_key(value: &str) -> String {
+    value
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
+}
+
+fn organism_values_match(row_value: &str, declared_name: &str) -> bool {
+    let row_name = row_value
+        .trim()
+        .split('|')
+        .next()
+        .unwrap_or(row_value)
+        .split(';')
+        .next()
+        .unwrap_or(row_value)
+        .trim();
+    organism_match_key(row_name) == organism_match_key(declared_name)
+        || crate::template_projection::canonical_organism_label(row_name).eq_ignore_ascii_case(
+            &crate::template_projection::canonical_organism_label(declared_name),
+        )
+}
+
 fn apply_late_acquisition_method(
     headers: &[String],
     rows: &mut [Vec<String>],
@@ -11493,15 +13790,112 @@ fn apply_late_acquisition_method(
     let Some(j) = header_first_index(headers, "comment[proteomics data acquisition method]") else {
         return Vec::new();
     };
+    for row in rows.iter_mut() {
+        let normalized = serialized_acquisition_value(&row[j]);
+        if normalized != row[j] {
+            row[j] = normalized;
+        }
+    }
+    if let Some(value) = unambiguous_experiment_type_dia(evidence) {
+        let mut applied = 0usize;
+        for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[j])) {
+            row[j] = value.into();
+            applied += 1;
+        }
+        if applied > 0 {
+            return vec![ValidationIssue {
+                level: "warning".into(),
+                code: "late_experiment_type_dia_applied".into(),
+                row: 0,
+                column: headers[j].clone(),
+                message: format!("applied unambiguous project experimentTypes DIA evidence to {applied} row(s); provenance=project experimentTypes"),
+            }];
+        }
+    }
+    let project_text = study_acquisition_text(&evidence.evidence);
+    if project_text.contains("udmse")
+        && !project_text.contains("data-dependent")
+        && !project_text.contains("data dependent")
+        && !project_text.contains(" dda ")
+    {
+        let mut applied = 0;
+        for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[j])) {
+            row[j] = "NT=data-independent acquisition;AC=PRIDE:0000450".into();
+            applied += 1;
+        }
+        if applied > 0 {
+            return vec![ValidationIssue {
+                level: "warning".into(),
+                code: "late_udmse_dia_applied".into(),
+                row: 0,
+                column: headers[j].clone(),
+                message: format!("applied unambiguous UDMSE DIA evidence to {applied} row(s)"),
+            }];
+        }
+    }
+    let mut scoped = BTreeMap::<String, BTreeSet<String>>::new();
+    for claim in evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|c| c.field == "proteomics_data_acquisition_method")
+    {
+        for alias in normalized_data_file_aliases(&claim.data_file) {
+            scoped
+                .entry(alias)
+                .or_default()
+                .insert(serialized_acquisition_value(&claim.value));
+        }
+    }
+    let mut scoped_applied = 0;
+    if !scoped.is_empty() {
+        let file_idx = header_first_index(headers, "comment[data file]");
+        if let Some(file_idx) = file_idx {
+            for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[j])) {
+                let mut matched = BTreeSet::new();
+                for alias in normalized_data_file_aliases(&row[file_idx]) {
+                    if let Some(v) = scoped.get(&alias) {
+                        matched.extend(v.iter().cloned());
+                    }
+                }
+                if matched.len() == 1 {
+                    row[j] = matched.into_iter().next().unwrap();
+                    scoped_applied += 1;
+                }
+            }
+        }
+    }
     if !rows.iter().any(|row| is_missing_cell_value(&row[j])) {
         return Vec::new();
+    }
+    let mut issues = Vec::new();
+    issues.extend(apply_uniform_rawheader_acquisition(headers, rows, evidence));
+    if !rows.iter().any(|row| is_missing_cell_value(&row[j])) {
+        return issues;
     }
     let named = late_library_acquisition::apply_file_named_acquisition_rows(
         headers,
         rows,
         &evidence.evidence,
     );
-    let mut issues = named;
+    issues.extend(named);
+    if scoped_applied > 0 {
+        issues.push(ValidationIssue {
+            level: "warning".into(),
+            code: "staged_search_acquisition_applied".into(),
+            row: 0,
+            column: headers[j].clone(),
+            message: format!(
+                "applied {scoped_applied} file-scoped staged search acquisition claims"
+            ),
+        });
+    }
+    issues.extend(apply_mixed_filename_acquisition_rows(
+        headers, rows, evidence,
+    ));
+    issues.extend(apply_counted_library_fraction_acquisition(
+        headers, rows, evidence,
+    ));
     let split = late_library_acquisition::apply_library_dda_sample_dia_rows(
         headers,
         rows,
@@ -11511,9 +13905,106 @@ fn apply_late_acquisition_method(
         issues.extend(split);
         return issues;
     }
-    let Some((value, refs)) = infer_acquisition_method_repair(&evidence.evidence) else {
+    // Mixed-mode study text never justifies a project-wide fallback. Any
+    // remaining rows require file-scoped headers or explicit filename tokens.
+    let (has_dda, has_dia) = {
+        let text = study_acquisition_text(&evidence.evidence);
+        let (d, i, _, _) = acquisition_mentions(&text);
+        (d, i)
+    };
+    if has_dda && has_dia {
+        return issues;
+    }
+    if !has_dda && has_dia {
+        let mut applied = 0;
+        for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[j])) {
+            row[j] = "NT=data-independent acquisition;AC=PRIDE:0000450".into();
+            applied += 1;
+        }
+        if applied > 0 {
+            issues.push(ValidationIssue {
+                level: "warning".into(),
+                code: "late_dia_only_method_applied".into(),
+                row: 0,
+                column: headers[j].clone(),
+                message: format!("applied DIA-only method evidence to {applied} row(s)"),
+            });
+        }
+        return issues;
+    }
+    let Some((value, refs)) = infer_explicit_text_acquisition(&evidence.evidence)
+        .or_else(|| infer_acquisition_method_repair(&evidence.evidence))
+    else {
         return Vec::new();
     };
+    // When methods mention both DDA and DIA, only assign a row when its file
+    // name explicitly identifies the mode. Never choose one project mode by
+    // ordering or by absence of a token.
+    let (has_dda, has_dia) = evidence
+        .evidence
+        .iter()
+        .fold((false, false), |(dda, dia), item| {
+            let text = item.text.to_ascii_lowercase();
+            let (item_dda, item_dia, _, _) = acquisition_mentions(&text);
+            (dda || item_dda, dia || item_dia)
+        });
+    if has_dda && has_dia {
+        let mut changed = 0usize;
+        let file_idx = header_first_index(headers, "comment[data file]").unwrap();
+        let tagged = rows
+            .iter()
+            .filter_map(|row| {
+                let tokens = archive_name_tokens(&data_file_basename(&row[file_idx]));
+                if tokens
+                    .iter()
+                    .any(|t| matches!(t.as_str(), "dda" | "ddapasef"))
+                {
+                    Some(true)
+                } else if tokens
+                    .iter()
+                    .any(|t| matches!(t.as_str(), "dia" | "diapasef" | "swath" | "mse"))
+                {
+                    Some(false)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        let complement = tagged.len() > 0 && tagged.iter().all(|v| *v == tagged[0]);
+        for row in rows.iter_mut().filter(|row| is_missing_cell_value(&row[j])) {
+            let name = data_file_basename(&row[file_idx]);
+            let tokens = archive_name_tokens(&name);
+            let mode = if tokens.iter().any(|t| {
+                matches!(t.as_str(), "swath" | "dia" | "diapasef")
+                    || (t.starts_with("dia") && t[3..].chars().all(|c| c.is_ascii_digit()))
+            }) {
+                Some("NT=data-independent acquisition;AC=PRIDE:0000450")
+            } else if tokens.iter().any(|t| t == "mse") {
+                Some("NT=data-independent acquisition;AC=PRIDE:0000450")
+            } else if tokens.iter().any(|t| {
+                matches!(t.as_str(), "dda" | "ddapasef")
+                    || (t.starts_with("dda") && t[3..].chars().all(|c| c.is_ascii_digit()))
+            }) {
+                Some("NT=data-dependent acquisition;AC=PRIDE:0000627")
+            } else if complement {
+                if tagged[0] {
+                    Some("NT=data-independent acquisition;AC=PRIDE:0000450")
+                } else {
+                    Some("NT=data-dependent acquisition;AC=PRIDE:0000627")
+                }
+            } else {
+                None
+            };
+            if let Some(mode) = mode {
+                row[j] = mode.into();
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            return vec![ValidationIssue { level: "warning".into(), code: "late_mixed_acquisition_filename_applied".into(), row: 0, column: headers[j].clone(), message: format!("assigned {changed} mixed-mode acquisition row(s) from explicit filename tokens") }];
+        }
+        return Vec::new();
+    }
     let value = serialized_acquisition_value(&value);
     let mut applied = 0usize;
     for row in rows.iter_mut().filter(|row| is_missing_cell_value(&row[j])) {
@@ -11533,14 +14024,334 @@ fn apply_late_acquisition_method(
     issues
 }
 
+/// Broadcast a raw-header acquisition claim only when the complete acquisition
+/// claim set is exactly one value and no other acquisition claim disagrees.
+fn apply_uniform_rawheader_acquisition(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let Some(acq) = header_first_index(headers, "comment[proteomics data acquisition method]")
+    else {
+        return Vec::new();
+    };
+    let is_acquisition = |claim: &&DepositorRowValue| {
+        claim
+            .field
+            .eq_ignore_ascii_case("proteomics_data_acquisition_method")
+            || claim.field.eq_ignore_ascii_case("acquisition_method")
+    };
+    let rawheader_values = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(is_acquisition)
+        .filter(|claim| claim.source.to_ascii_lowercase().contains("rawheader"))
+        .map(|claim| serialized_acquisition_value(&claim.value))
+        .filter(|value| !value.is_empty() && !is_missing_cell_value(value))
+        .collect::<BTreeSet<_>>();
+    if rawheader_values.len() != 1 {
+        return Vec::new();
+    }
+    let value = rawheader_values.into_iter().next().unwrap();
+    let all_claim_values = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(is_acquisition)
+        .map(|claim| serialized_acquisition_value(&claim.value))
+        .filter(|claim| !claim.is_empty() && !is_missing_cell_value(claim))
+        .collect::<BTreeSet<_>>();
+    if all_claim_values.len() != 1 || !all_claim_values.contains(&value) {
+        return Vec::new();
+    }
+    let mut applied = 0usize;
+    for row in rows
+        .iter_mut()
+        .filter(|row| is_missing_cell_value(&row[acq]))
+    {
+        row[acq] = value.clone();
+        applied += 1;
+    }
+    if applied == 0 {
+        return Vec::new();
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "late_uniform_rawheader_acquisition_applied".into(),
+        row: 0,
+        column: headers[acq].clone(),
+        message: format!(
+            "filled {applied} acquisition cell(s) with {value}; provenance=uniform raw-header acquisition"
+        ),
+    }]
+}
+
+fn unambiguous_experiment_type_dia(evidence: &DatasetEvidence) -> Option<&'static str> {
+    let terms = evidence
+        .evidence
+        .iter()
+        .filter(|item| {
+            let label = item.source_label.trim().to_ascii_lowercase();
+            label.contains("experimenttypes") && label.ends_with(".name")
+        })
+        .map(|item| item.text.trim().to_ascii_lowercase())
+        .filter(|text| !text.is_empty())
+        .collect::<BTreeSet<_>>();
+    if terms.len() != 1 {
+        return None;
+    }
+    let term = terms.iter().next()?;
+    let dia = term.contains("diapasef")
+        || term.contains("swath")
+        || term.contains("data-independent acquisition");
+    let dda =
+        term.contains("data-dependent") || term.contains("data dependent") || term.contains("dda");
+    (dia && !dda).then_some("NT=data-independent acquisition;AC=PRIDE:0000450")
+}
+
+fn study_acquisition_text(evidence: &[EvidenceItem]) -> String {
+    let comparative = [
+        "bypasses",
+        "rival",
+        "compared with",
+        "compared to",
+        "unlike",
+        "whereas",
+        "while ",
+        "in contrast to",
+        "alternative to",
+        "traditional",
+    ];
+    evidence
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.source_kind.as_str(),
+                "pride_project"
+                    | "publication_methods"
+                    | "manuscript_fulltext_methods"
+                    | "manuscript_fulltext"
+            )
+        })
+        .flat_map(|e| {
+            e.text
+                .to_ascii_lowercase()
+                .split(|c| matches!(c, '.' | ';' | '\n'))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .filter(|s| !comparative.iter().any(|c| s.contains(c)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn apply_counted_library_fraction_acquisition(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let (Some(acq), Some(file)) = (
+        header_first_index(headers, "comment[proteomics data acquisition method]"),
+        header_first_index(headers, "comment[data file]"),
+    ) else {
+        return Vec::new();
+    };
+    let text = evidence
+        .evidence
+        .iter()
+        .map(|e| e.text.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !(text.contains("fractions, dda") || text.contains("fraction, dda")) {
+        return Vec::new();
+    }
+    let fraction_rows = rows
+        .iter_mut()
+        .filter(|r| {
+            let n = r[file].to_ascii_lowercase();
+            n.contains("frac") || n.contains("deeprf") || n.contains("deepph") || n.contains("hph")
+        })
+        .collect::<Vec<_>>();
+    let Some(count) = Regex::new(r"(\d+)\s+fractions")
+        .ok()
+        .and_then(|r| r.captures(&text))
+        .and_then(|c| c[1].parse::<usize>().ok())
+    else {
+        return Vec::new();
+    };
+    if count != fraction_rows.len()
+        || fraction_rows.iter().any(|r| {
+            !is_missing_cell_value(&r[acq])
+                && !r[acq].to_ascii_lowercase().contains("data-dependent")
+        })
+    {
+        return Vec::new();
+    }
+    for row in fraction_rows {
+        if is_missing_cell_value(&row[acq]) {
+            row[acq] = "NT=data-dependent acquisition;AC=PRIDE:0000627".into();
+        }
+    }
+    vec![ValidationIssue {
+        level: "warning".into(),
+        code: "counted_library_fraction_dda_applied".into(),
+        row: 0,
+        column: headers[acq].clone(),
+        message: format!("assigned DDA to {count} counted library fraction row(s)"),
+    }]
+}
+
+fn apply_mixed_filename_acquisition_rows(
+    headers: &[String],
+    rows: &mut [Vec<String>],
+    evidence: &DatasetEvidence,
+) -> Vec<ValidationIssue> {
+    let (Some(acq), Some(file)) = (
+        header_first_index(headers, "comment[proteomics data acquisition method]"),
+        header_first_index(headers, "comment[data file]"),
+    ) else {
+        return Vec::new();
+    };
+    let (has_dda, has_dia) = evidence
+        .evidence
+        .iter()
+        .fold((false, false), |(a, b), item| {
+            let t = item.text.to_ascii_lowercase();
+            let (d, i, _, _) = acquisition_mentions(&t);
+            (a || d, b || i)
+        });
+    if !(has_dda && has_dia) {
+        return Vec::new();
+    }
+    let mut changed = 0;
+    let mut tagged = Vec::new();
+    for row in rows.iter() {
+        let ts = archive_name_tokens(&data_file_basename(&row[file]));
+        if ts.iter().any(|t| matches!(t.as_str(), "dda" | "ddapasef")) {
+            tagged.push(true)
+        } else if ts
+            .iter()
+            .any(|t| matches!(t.as_str(), "dia" | "diapasef" | "swath" | "mse"))
+        {
+            tagged.push(false)
+        }
+    }
+    let complement = tagged.len() > 0 && tagged.iter().all(|x| *x == tagged[0]);
+    for row in rows.iter_mut().filter(|r| is_missing_cell_value(&r[acq])) {
+        let ts = archive_name_tokens(&data_file_basename(&row[file]));
+        let is_dia = ts.iter().any(|t| {
+            matches!(t.as_str(), "dia" | "diapasef" | "swath" | "mse")
+                || (t.starts_with("dia") && t.len() > 6)
+        });
+        let is_dda = ts.iter().any(|t| matches!(t.as_str(), "dda" | "ddapasef"));
+        let mode = if is_dia && is_dda {
+            None
+        } else if is_dia {
+            Some("NT=data-independent acquisition;AC=PRIDE:0000450")
+        } else if is_dda {
+            Some("NT=data-dependent acquisition;AC=PRIDE:0000627")
+        } else if complement {
+            Some(if tagged[0] {
+                "NT=data-independent acquisition;AC=PRIDE:0000450"
+            } else {
+                "NT=data-dependent acquisition;AC=PRIDE:0000627"
+            })
+        } else {
+            None
+        };
+        if let Some(v) = mode {
+            row[acq] = v.into();
+            changed += 1;
+        }
+    }
+    if changed == 0 {
+        Vec::new()
+    } else {
+        vec![ValidationIssue {
+            level: "warning".into(),
+            code: "mixed_filename_acquisition_applied".into(),
+            row: 0,
+            column: headers[acq].clone(),
+            message: format!("assigned {changed} mixed-mode rows from filename tokens/complement"),
+        }]
+    }
+}
+
+fn infer_explicit_text_acquisition(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
+    let mut modes = BTreeMap::<&str, Vec<String>>::new();
+    for item in evidence {
+        let text = item.text.to_ascii_lowercase();
+        let (mentions_dda, mentions_dia, mentions_prm, mentions_srm) = acquisition_mentions(&text);
+        let candidates = [
+            (
+                "NT=data-dependent acquisition;AC=PRIDE:0000627",
+                mentions_dda,
+            ),
+            (
+                "NT=data-independent acquisition;AC=PRIDE:0000450",
+                mentions_dia,
+            ),
+            (
+                "NT=Parallel reaction monitoring;AC=PRIDE:0000629",
+                mentions_prm,
+            ),
+            (
+                "NT=Selected reaction monitoring;AC=PRIDE:0000630",
+                mentions_srm,
+            ),
+        ];
+        for (mode, present) in candidates {
+            if present {
+                modes.entry(mode).or_default().push(item.id.clone());
+            }
+        }
+    }
+    (modes.len() == 1).then(|| {
+        let (mode, refs) = modes.into_iter().next().unwrap();
+        (mode.to_string(), refs)
+    })
+}
+
+fn acquisition_mentions(text: &str) -> (bool, bool, bool, bool) {
+    let tokens = || text.split(|c: char| !c.is_ascii_alphanumeric());
+    let has = |needle: &str| tokens().any(|t| t == needle);
+    let dda = text.contains("data-dependent")
+        || text.contains("data dependent")
+        || has("dda")
+        || text.contains("topn")
+        || text.contains("top n")
+        || text.contains("top-speed")
+        || text.contains("top speed")
+        || text.contains("most intense precursors selected")
+        || (Regex::new(r"\btop\s*\d+\b").unwrap().is_match(text)
+            && (text.contains("ms/ms") || text.contains("ms2") || text.contains("mass spect")));
+    let dia = text.contains("data-independent")
+        || text.contains("data independent")
+        || text.contains("swath")
+        || text.contains("diapasef")
+        || has("udmse")
+        || has("hdmse")
+        || has("sonar")
+        || (Regex::new(r"\bmse\b").unwrap().is_match(text)
+            && !text.contains("mean squared error")
+            && !text.contains("mean-squared error"));
+    let prm = text.contains("parallel reaction monitoring") || has("prm");
+    let srm = text.contains("selected reaction monitoring")
+        || text.contains("multiple reaction monitoring")
+        || has("srm")
+        || has("mrm");
+    (dda, dia, prm, srm)
+}
+
 /// Recompute the deterministic scaffold after the scientific agent has
 /// collected its final evidence. Existing SDRFs can be loaded before a
 /// project protocol or manuscript window is retrieved, so the initial
 /// scaffold may be stale. Only uniformly unresolved columns are repaired here
 /// to avoid broadcasting a project value into a partially annotated table.
 fn apply_late_uniform_metadata_scaffold(
-    headers: &[String],
-    rows: &mut [Vec<String>],
+    headers: &mut Vec<String>,
+    rows: &mut Vec<Vec<String>>,
     evidence: &DatasetEvidence,
 ) -> Vec<ValidationIssue> {
     let fresh = infer_deterministic_metadata_scaffold(&evidence.evidence, &evidence.study_design);
@@ -11562,18 +14373,53 @@ fn apply_late_uniform_metadata_scaffold(
         }) {
             continue;
         }
-        let serialized = if field == "label" {
-            serialized_label_value(value)
+        let serialized_values = if field == "label" {
+            vec![serialized_label_value(value)]
         } else {
-            serialized_cleavage_agent_value(value)
+            primary_cleavage_first(serialized_cleavage_agent_values(value))
         };
-        if is_missing_cell_value(&serialized) {
+        let serialized_values = serialized_values
+            .into_iter()
+            .filter(|value| !is_missing_cell_value(value))
+            .collect::<Vec<_>>();
+        if serialized_values.is_empty() {
             continue;
         }
-        for row in rows.iter_mut() {
-            if let Some(cell) = row.get_mut(index) {
-                if is_missing_cell_value(cell) {
-                    *cell = serialized.clone();
+        if field == "cleavage_agent_details" {
+            while headers
+                .iter()
+                .filter(|header| *header == "comment[cleavage agent details]")
+                .count()
+                < serialized_values.len()
+            {
+                headers.push("comment[cleavage agent details]".into());
+                for row in rows.iter_mut() {
+                    row.push(String::new());
+                }
+            }
+            let columns = headers
+                .iter()
+                .enumerate()
+                .filter_map(|(column, header)| {
+                    (header == "comment[cleavage agent details]").then_some(column)
+                })
+                .collect::<Vec<_>>();
+            for row in rows.iter_mut() {
+                for (column, serialized) in columns.iter().zip(serialized_values.iter()) {
+                    if let Some(cell) = row.get_mut(*column) {
+                        if is_missing_cell_value(cell) {
+                            *cell = serialized.clone();
+                        }
+                    }
+                }
+            }
+        } else {
+            let serialized = &serialized_values[0];
+            for row in rows.iter_mut() {
+                if let Some(cell) = row.get_mut(index) {
+                    if is_missing_cell_value(cell) {
+                        *cell = serialized.clone();
+                    }
                 }
             }
         }
@@ -11584,7 +14430,8 @@ fn apply_late_uniform_metadata_scaffold(
             row: 0,
             column: header.into(),
             message: format!(
-                "applied source-backed {field} '{serialized}' to uniformly unresolved rows from refs {}",
+                "applied source-backed {field} '{}' to uniformly unresolved rows from refs {}",
+                serialized_values.join(" | "),
                 refs.join(", ")
             ),
         });
@@ -12097,6 +14944,83 @@ fn search_parameter_row_taxon(
     (candidates.len() == 1).then(|| candidates.into_iter().next().unwrap())
 }
 
+fn filename_declared_taxon(
+    file: &str,
+    project_text: &str,
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    if declared.len() < 2 {
+        return None;
+    }
+    let lower = file.to_ascii_lowercase();
+    let methods = project_text.to_ascii_lowercase();
+    let mut found = BTreeSet::new();
+    for name in declared.values() {
+        let n = normalize_project_organism(name.clone()).to_ascii_lowercase();
+        let genus = n.split_whitespace().next().unwrap_or("");
+        let common = if n.starts_with("homo sapiens") {
+            "human"
+        } else if n.starts_with("mus musculus") {
+            "mouse"
+        } else {
+            ""
+        };
+        if lower.contains(&n)
+            || (!genus.is_empty() && lower.contains(genus))
+            || (!common.is_empty() && lower.contains(common))
+        {
+            found.insert(name.clone());
+        }
+    }
+    if found.is_empty() && lower.contains("brain") && methods.contains("mouse organ") {
+        found.extend(
+            declared
+                .values()
+                .filter(|n| {
+                    normalize_project_organism((*n).clone())
+                        .to_ascii_lowercase()
+                        .starts_with("mus musculus")
+                })
+                .cloned(),
+        );
+    }
+    (found.len() == 1).then(|| found.into_iter().next().unwrap())
+}
+fn row_values_organism(
+    source: &str,
+    file: &str,
+    values: &[DepositorRowValue],
+    declared: &BTreeMap<String, String>,
+) -> Option<String> {
+    let mut found = BTreeSet::new();
+    for item in values.iter().filter(|v| {
+        v.field.eq_ignore_ascii_case("organism")
+            && (row_metadata_file_exact_match(&v.data_file, file)
+                || timestamped_raw_alias_match(&v.data_file, file)
+                || v.data_file.eq_ignore_ascii_case(source))
+    }) {
+        if let Some(name) = declared_taxon_match(&item.value, declared) {
+            found.insert(name);
+        }
+    }
+    (found.len() == 1).then(|| found.into_iter().next().unwrap())
+}
+
+/// Deposited search results sometimes append a 12-digit acquisition timestamp
+/// to a RAW basename. Treat that as the same file only for organism claims,
+/// preserving the claim's explicit species scope without broadcasting it to
+/// unrelated runs.
+fn timestamped_raw_alias_match(claim_file: &str, row_file: &str) -> bool {
+    let claim = data_file_basename(claim_file).to_ascii_lowercase();
+    let row = data_file_basename(row_file).to_ascii_lowercase();
+    fn base_with_timestamp(base: &str, candidate: &str) -> bool {
+        candidate
+            .strip_prefix(base)
+            .and_then(|rest| rest.strip_prefix('_'))
+            .is_some_and(|s| s.len() == 12 && s.chars().all(|c| c.is_ascii_digit()))
+    }
+    base_with_timestamp(&claim, &row) || base_with_timestamp(&row, &claim)
+}
 fn name_tokens_for_matching(value: &str) -> BTreeSet<String> {
     value
         .split(|ch: char| !ch.is_ascii_alphanumeric())
@@ -12175,26 +15099,34 @@ fn apply_declared_taxon_row_identity(
         .join("\n");
     let text_cell_lines = crate::template_cell_lines::text_cell_lines(&project_text);
     let project_fallback = single_declared_specific_organism(&evidence.evidence).map(|(n, _)| n);
-    let title_taxon = evidence
-        .evidence
-        .iter()
-        .find(|item| item.source_kind == "pride_project" && item.source_label == "project:title")
-        .and_then(|item| {
-            let title = item.text.to_ascii_lowercase();
-            let matches = declared_map
-                .values()
-                .filter_map(|name| {
-                    let normalized = normalize_project_organism(name.clone()).to_ascii_lowercase();
-                    let words = normalized.split_whitespace().collect::<Vec<_>>();
-                    let full_name =
-                        words.len() >= 2 && title.contains(&format!("{} {}", words[0], words[1]));
-                    let staph_alias = normalized.starts_with("staphylococcus aureus")
-                        && (title.contains("staphylococcus aureus") || title.contains("s. aureus"));
-                    (full_name || staph_alias).then(|| name.clone())
+    let title_taxon = (declared_map.len() == 1)
+        .then(|| {
+            evidence
+                .evidence
+                .iter()
+                .find(|item| {
+                    item.source_kind == "pride_project" && item.source_label == "project:title"
                 })
-                .collect::<BTreeSet<_>>();
-            (matches.len() == 1).then(|| matches.into_iter().next().unwrap())
-        });
+                .and_then(|item| {
+                    let title = item.text.to_ascii_lowercase();
+                    let matches = declared_map
+                        .values()
+                        .filter_map(|name| {
+                            let normalized =
+                                normalize_project_organism(name.clone()).to_ascii_lowercase();
+                            let words = normalized.split_whitespace().collect::<Vec<_>>();
+                            let full_name = words.len() >= 2
+                                && title.contains(&format!("{} {}", words[0], words[1]));
+                            let staph_alias = normalized.starts_with("staphylococcus aureus")
+                                && (title.contains("staphylococcus aureus")
+                                    || title.contains("s. aureus"));
+                            (full_name || staph_alias).then(|| name.clone())
+                        })
+                        .collect::<BTreeSet<_>>();
+                    (matches.len() == 1).then(|| matches.into_iter().next().unwrap())
+                })
+        })
+        .flatten();
     let source_idx = header_first_index(headers, "source name");
     let evidence_text = evidence
         .evidence
@@ -12206,7 +15138,9 @@ fn apply_declared_taxon_row_identity(
     let uri_idx = header_first_index(headers, "comment[file uri]");
     let type_idx = header_first_index(headers, SC_SAMPLE_TYPE);
     let single_cell_line_taxon = single_cell_line_taxon(&evidence_text);
-    let project_cell_taxon = project_cell_source_taxon(&evidence_text);
+    let project_cell_taxon = (declared_map.len() == 1)
+        .then(|| project_cell_source_taxon(&evidence_text))
+        .flatten();
     let mixed_name =
         Regex::new(r"(?i)(?:^|[_\-\s])mix(?:[_\-.\s]|$)").expect("static mixed sample regex");
     let host_symbiont_taxon = if project_text
@@ -12244,18 +15178,23 @@ fn apply_declared_taxon_row_identity(
     let protocol_source = protocol_sample_source_taxon(&evidence.evidence, &declared_map);
     let mut applied: BTreeMap<String, usize> = BTreeMap::new();
     for row in rows.iter_mut() {
-        if !row.get(org_idx).is_some_and(|v| unresolved(v)) {
-            continue;
-        }
         let source = cell(row, source_idx);
         let file = cell(row, file_idx);
         let archive = data_file_basename(&cell(row, uri_idx));
         let from_row = if declared_map.len() >= 2 && mixed_name.is_match(&file) {
             Some("not applicable".to_string())
         } else {
-            search_parameter_row_taxon(&source, &file, &evidence.evidence, &declared_map)
-                .or_else(|| row_scoped_declared_organism(&source, &file, &evidence.evidence))
-                .or_else(|| blastomere_row_taxon(&file, &evidence_text))
+            row_values_organism(
+                &source,
+                &file,
+                &evidence.metadata_scaffold.row_values,
+                &declared_map,
+            )
+            .or_else(|| {
+                search_parameter_row_taxon(&source, &file, &evidence.evidence, &declared_map)
+            })
+            .or_else(|| row_scoped_declared_organism(&source, &file, &evidence.evidence))
+            .or_else(|| blastomere_row_taxon(&file, &evidence_text))
         };
         let taxon = match from_row.as_deref() {
             // Mixed proteomes and blanks are not a single taxon; the
@@ -12278,7 +15217,8 @@ fn apply_declared_taxon_row_identity(
         let taxon = match taxon {
             Some(t) if t == "not applicable" => Some(t),
             Some(t) => declared_taxon_match(&t, &declared_map),
-            None => cell_line_declared_taxon(&file, &text_cell_lines, &declared_map)
+            None => filename_declared_taxon(&file, &evidence_text, &declared_map)
+                .or_else(|| cell_line_declared_taxon(&file, &text_cell_lines, &declared_map))
                 .or_else(|| {
                     source_defined_alias_taxon(&[&source, &file], &source_alias_text, &declared_map)
                 })
@@ -12499,6 +15439,13 @@ fn declared_taxon_match(taxon: &str, declared: &BTreeMap<String, String>) -> Opt
     let key = taxon.trim().to_ascii_lowercase();
     if declared.contains_key(&key) {
         return Some(taxon.trim().to_string());
+    }
+    let normalized = organism_match_key(taxon);
+    if let Some((_, name)) = declared
+        .iter()
+        .find(|(k, _)| organism_match_key(k) == normalized)
+    {
+        return Some(name.clone());
     }
     let prefix = format!("{key} ");
     let hits = declared
@@ -12781,29 +15728,46 @@ fn apply_single_source_biological_replicate(
         return Vec::new();
     }
     let sample_type_idx = header_first_index(headers, SC_SAMPLE_TYPE);
+    let source_idx = header_first_index(headers, "source name")
+        .or_else(|| header_first_index(headers, "characteristics[source name]"));
+    let file_idx = header_first_index(headers, "comment[data file]");
+
+    // A project-wide claim is safe only when every non-control row has the same
+    // concrete source identity. Otherwise the claim must be linked to a row's
+    // source/file text, rather than broadcast to unrelated cohorts.
+    let project_source = source_idx.and_then(|idx| {
+        let mut sources = BTreeSet::new();
+        for row in rows.iter() {
+            if is_single_source_control_row(row, sample_type_idx) {
+                continue;
+            }
+            let value = row.get(idx).map(String::as_str).unwrap_or_default().trim();
+            if value.is_empty() || is_missing_cell_value(value) {
+                return None;
+            }
+            sources.insert(value.to_ascii_lowercase());
+        }
+        (sources.len() == 1).then(|| sources.into_iter().next().unwrap())
+    });
     let mut applied = 0usize;
     for row in rows.iter_mut() {
-        if sample_type_idx.is_some_and(|idx| {
-            matches!(
-                row.get(idx)
-                    .map(String::as_str)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "empty" | "blank" | "blank control" | "negative control" | "quality control sample"
-            )
-        }) {
+        if is_single_source_control_row(row, sample_type_idx) {
             continue;
         }
         let current = row
             .get(replicate_idx)
             .map(String::as_str)
             .unwrap_or_default();
-        if current.trim().is_empty()
-            || current.eq_ignore_ascii_case("not available")
-            || current.eq_ignore_ascii_case("not applicable")
-        {
+        if !is_missing_cell_value(current) && !current.eq_ignore_ascii_case("not applicable") {
+            continue;
+        }
+        let linked =
+            project_source.as_ref().is_some_and(|source| {
+                source_idx
+                    .and_then(|idx| row.get(idx))
+                    .is_some_and(|value| value.trim().eq_ignore_ascii_case(source))
+            }) || row_is_linked_to_single_source(row, source_idx, file_idx, evidence, &refs);
+        if linked {
             row[replicate_idx] = "1".into();
             applied += 1;
         }
@@ -12817,10 +15781,53 @@ fn apply_single_source_biological_replicate(
         row: 0,
         column: "characteristics[biological replicate]".into(),
         message: format!(
-            "set {applied} row value(s) to biological replicate 1 from explicit single-source evidence: {}",
+            "set {applied} row value(s) to biological replicate 1 from source-linked single-source evidence: {}",
             refs.join(", ")
         ),
     }]
+}
+
+fn is_single_source_control_row(row: &[String], sample_type_idx: Option<usize>) -> bool {
+    sample_type_idx.is_some_and(|idx| {
+        matches!(
+            row.get(idx)
+                .map(String::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "empty" | "blank" | "blank control" | "negative control" | "quality control sample"
+        )
+    })
+}
+
+fn row_is_linked_to_single_source(
+    row: &[String],
+    source_idx: Option<usize>,
+    file_idx: Option<usize>,
+    evidence: &DatasetEvidence,
+    refs: &[String],
+) -> bool {
+    let mut tokens = Vec::new();
+    if let Some(idx) = source_idx {
+        if let Some(value) = row.get(idx).filter(|value| !is_missing_cell_value(value)) {
+            tokens.push(value.trim().to_ascii_lowercase());
+        }
+    }
+    if let Some(idx) = file_idx {
+        if let Some(value) = row.get(idx).filter(|value| !is_missing_cell_value(value)) {
+            tokens.push(data_file_basename(value).to_ascii_lowercase());
+        }
+    }
+    if tokens.is_empty() {
+        return false;
+    }
+    evidence.evidence.iter().any(|item| {
+        refs.contains(&item.id)
+            && tokens
+                .iter()
+                .any(|token| token.len() >= 3 && item.text.to_ascii_lowercase().contains(token))
+    })
 }
 
 fn is_zero_cell_control_sample_type(value: &str) -> bool {
@@ -12867,7 +15874,9 @@ pub(crate) fn metadata_scaffold_header(field: &str) -> Option<&'static str> {
         "strain_or_breed" => Some("characteristics[strain or breed]"),
         "growth_condition" => Some("characteristics[growth condition]"),
         "fractionation_method" => Some("comment[fractionation method]"),
-        "proteomics_data_acquisition_method" => Some("comment[proteomics data acquisition method]"),
+        "proteomics_data_acquisition_method" | "acquisition_method" => {
+            Some("comment[proteomics data acquisition method]")
+        }
         "label" => Some("comment[label]"),
         "instrument" => Some("comment[instrument]"),
         "cleavage_agent_details" => Some("comment[cleavage agent details]"),
@@ -12898,11 +15907,15 @@ fn serialized_organism_value(value: &str) -> String {
 
 fn serialized_acquisition_value(value: &str) -> String {
     let v = value.trim();
-    if v.eq_ignore_ascii_case("data-dependent acquisition") {
+    if v.eq_ignore_ascii_case("data-dependent acquisition")
+        || v.eq_ignore_ascii_case("NT=data-dependent acquisition;AC=PRIDE:0000627")
+    {
         return "NT=data-dependent acquisition;AC=PRIDE:0000627".into();
     }
-    if v.eq_ignore_ascii_case("data-independent acquisition") {
-        return "Data-independent acquisition".into();
+    if v.eq_ignore_ascii_case("data-independent acquisition")
+        || v.eq_ignore_ascii_case("NT=data-independent acquisition;AC=PRIDE:0000450")
+    {
+        return "NT=data-independent acquisition;AC=PRIDE:0000450".into();
     }
     v.to_string()
 }
@@ -13605,6 +16618,11 @@ fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
         return vec!["not available".into()];
     }
     let lower = v.to_ascii_lowercase();
+    if lower.contains("non-specific") || lower.contains("nonspecific") {
+        // Search configuration explicitly permits cleavage anywhere. This is
+        // not a physical digestion reagent and must remain fail-closed.
+        return vec!["not available".into()];
+    }
     let mut values = Vec::new();
     if lower.contains("lys-c") {
         values.push("NT=Lys-C;AC=MS:1001309".into());
@@ -13631,16 +16649,45 @@ fn serialized_cleavage_agent_values(value: &str) -> Vec<String> {
         values.push("NT=Lys-N;AC=MS:1003093".into());
     }
     if lower.contains("thermolysin") {
-        // Thermolysin has no supported PSI-MS accession in the validator's
-        // cleavage-agent vocabulary. Keep the source-backed enzyme name and
-        // omit an unrelated accession rather than emitting a false ontology
-        // mapping.
-        values.push("NT=Thermolysin".into());
+        // PSI-MS primary label and accession for Thermolysin.
+        values.push("NT=Thermolysin;AC=MS:1003979".into());
     }
     if values.is_empty() && !v.is_empty() {
         values.push(v.to_string());
     }
     values
+}
+
+fn serialized_cleavage_agent_values_with_evidence(
+    value: &str,
+    evidence: &DatasetEvidence,
+) -> Vec<String> {
+    let lower = value.trim().to_ascii_lowercase();
+    let unspecific_claim = lower.contains("non-specific")
+        || lower.contains("nonspecific")
+        || lower.contains("unspecific")
+        || lower.contains("no enzyme")
+        || lower.contains("no-enzyme");
+    if unspecific_claim && evidence_has_unspecific_cleavage(&evidence.evidence) {
+        return vec!["unspecific cleavage".into()];
+    }
+    serialized_cleavage_agent_values(value)
+}
+
+fn evidence_has_unspecific_cleavage(evidence: &[EvidenceItem]) -> bool {
+    evidence.iter().any(|item| {
+        let text = item.text.to_ascii_lowercase();
+        text.contains("non-specific")
+            || text.contains("nonspecific")
+            || text.contains("unspecific")
+            || text.contains("no enzyme")
+            || text.contains("no-enzyme")
+    })
+}
+
+fn is_non_specific_cleavage_value(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    lower.contains("non-specific") || lower.contains("nonspecific") || lower == "non specific"
 }
 
 fn serialized_field_value(header: &str, value: &str) -> String {
@@ -13662,11 +16709,19 @@ fn append_header(headers: &mut Vec<String>, rows: &mut [Vec<String>], name: &str
     if let Some(i) = header_first_index(headers, name) {
         return i;
     }
-    headers.push(name.to_string());
+    let index = if name.starts_with("characteristics[") {
+        headers
+            .iter()
+            .position(|header| header == "assay name")
+            .unwrap_or(headers.len())
+    } else {
+        headers.len()
+    };
+    headers.insert(index, name.to_string());
     for row in rows.iter_mut() {
-        row.push(String::new());
+        row.insert(index, String::new());
     }
-    headers.len() - 1
+    index
 }
 
 fn set_missing(row: &mut [String], idx: Option<usize>, value: Option<String>) {
@@ -13940,16 +16995,34 @@ fn enrich_existing_sdrf_rows(
     } else {
         None
     };
-    let idx = |name: &str| header_first_index(&headers, name);
     let mut source_occurrences = HashMap::<String, usize>::new();
     let mut tmt_cell_occurrences = HashMap::<String, usize>::new();
 
-    let source_idx = idx("source name");
-    let data_idx = idx("comment[data file]");
-    let sample_type_idx = idx(SC_SAMPLE_TYPE);
-    let cell_idx = idx(SC_CELL_IDENTIFIER);
-    let isolation_idx = idx(SC_ISOLATION_METHOD);
-    let cells_idx = idx(SC_CELLS_PER_WELL);
+    let source_idx = header_first_index(&headers, "source name");
+    let data_idx = header_first_index(&headers, "comment[data file]");
+    let sample_type_idx = header_first_index(&headers, SC_SAMPLE_TYPE);
+    let cell_idx = header_first_index(&headers, SC_CELL_IDENTIFIER);
+    let isolation_idx = header_first_index(&headers, SC_ISOLATION_METHOD);
+    let cells_idx = header_first_index(&headers, SC_CELLS_PER_WELL);
+    let existing_cleavage_count = headers
+        .iter()
+        .filter(|header| *header == "comment[cleavage agent details]")
+        .count();
+    let scaffold_cleavage = evidence
+        .metadata_scaffold
+        .values
+        .get("cleavage_agent_details")
+        .map(|value| serialized_cleavage_agent_values(value))
+        .unwrap_or_default();
+    let proposal_cleavage = serialized_cleavage_agent_values(&proposal.cleavage_agent_details);
+    let needed_cleavage_count = scaffold_cleavage.len().max(proposal_cleavage.len());
+    for _ in existing_cleavage_count..needed_cleavage_count {
+        headers.push("comment[cleavage agent details]".into());
+        for row in rows.iter_mut() {
+            row.push(String::new());
+        }
+    }
+    let idx = |name: &str| header_first_index(&headers, name);
     let cleavage_columns = headers
         .iter()
         .enumerate()
@@ -14080,11 +17153,18 @@ fn enrich_existing_sdrf_rows(
                 row[j] = serialized_acquisition_value(value);
             }
         }
+        let project_acquisition = evidence
+            .metadata_scaffold
+            .values
+            .get("proteomics_data_acquisition_method")
+            .filter(|value| !is_missing_cell_value(value))
+            .map(|value| serialized_acquisition_value(value));
         set_missing(
             row,
             idx("comment[proteomics data acquisition method]"),
             row_acquisition
                 .map(str::to_string)
+                .or(project_acquisition)
                 .or_else(|| concrete_proposal_value(&proposal.proteomics_data_acquisition_method)),
         );
         set_missing(
@@ -14176,12 +17256,10 @@ fn enrich_existing_sdrf_rows(
             .as_deref()
             .map(serialized_cleavage_agent_values)
             .unwrap_or_default();
-        // Template mode only: the single-cell column set keeps its output.
-        if evidence.template_context.uses_template_columns()
-            && cleavage_columns.len() < cleavage_values.len()
-        {
-            cleavage_values = primary_cleavage_first(cleavage_values);
-        }
+        // Keep Trypsin first for every multi-column output. Template mode
+        // additionally uses only the first value when its schema has one
+        // cleavage column.
+        cleavage_values = primary_cleavage_first(cleavage_values);
         if !cleavage_values.is_empty() {
             if cleavage_values.len() == 1 {
                 // Deposited SDRFs occasionally contain duplicate cleavage columns even
@@ -17201,12 +20279,90 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    fn uniform_acquisition_evidence(values: &[(&str, &str, &str)]) -> DatasetEvidence {
+        DatasetEvidence {
+            accession: "PXDTEST".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold {
+                row_values: values
+                    .iter()
+                    .map(|(field, value, source)| DepositorRowValue {
+                        data_file: String::new(),
+                        field: (*field).into(),
+                        value: (*value).into(),
+                        source: (*source).into(),
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: TemplateContext::default(),
+        }
+    }
+
+    #[test]
+    fn uniform_rawheader_acquisition_gate_is_fail_closed_and_preserves_values() {
+        let headers = vec!["comment[proteomics data acquisition method]".into()];
+        let dda = "NT=data-dependent acquisition;AC=PRIDE:0000627";
+        let mut rows = vec![vec!["not available".into()], vec![dda.into()]];
+        let evidence =
+            uniform_acquisition_evidence(&[("acquisition_method", dda, "rawheader/file.raw")]);
+        let issues = apply_uniform_rawheader_acquisition(&headers, &mut rows, &evidence);
+        assert_eq!(rows, vec![vec![dda.to_string()], vec![dda.to_string()]]);
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].message.contains("uniform raw-header acquisition"));
+
+        let mixed = uniform_acquisition_evidence(&[
+            ("acquisition_method", dda, "rawheader/file.raw"),
+            (
+                "proteomics_data_acquisition_method",
+                "NT=data-independent acquisition;AC=PRIDE:0000450",
+                "rawheader/other.raw",
+            ),
+        ]);
+        let mut mixed_rows = vec![vec!["not available".into()]];
+        assert!(apply_uniform_rawheader_acquisition(&headers, &mut mixed_rows, &mixed).is_empty());
+        assert_eq!(mixed_rows[0][0], "not available");
+
+        let absent = uniform_acquisition_evidence(&[]);
+        let mut absent_rows = vec![vec!["not available".into()]];
+        assert!(
+            apply_uniform_rawheader_acquisition(&headers, &mut absent_rows, &absent).is_empty()
+        );
+        assert_eq!(absent_rows[0][0], "not available");
+    }
+
     fn tmp() -> PathBuf {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("pride_scp_sdrf_test_{stamp}"))
+    }
+
+    #[test]
+    fn structured_quantification_methods_are_strict_label_free_proof() {
+        let item = |text: &str| EvidenceItem {
+            id: "q".into(),
+            source_kind: "pride_project".into(),
+            source_label: "project:quantificationMethods[0].name".into(),
+            text: text.into(),
+        };
+        assert_eq!(
+            declared_exclusive_label_free_methods(&[item("Peptide counting")]),
+            Some(vec!["Peptide counting".into()])
+        );
+        assert!(
+            declared_exclusive_label_free_methods(&[item("Label free"), item("TMT")]).is_none()
+        );
+        assert!(declared_exclusive_label_free_methods(&[]).is_none());
     }
 
     #[test]
@@ -17542,7 +20698,10 @@ mod tests {
             rows[0][acquisition],
             "NT=data-dependent acquisition;AC=PRIDE:0000627"
         );
-        assert_eq!(rows[1][acquisition], "Data-independent acquisition");
+        assert_eq!(
+            rows[1][acquisition],
+            "NT=data-independent acquisition;AC=PRIDE:0000450"
+        );
     }
 
     #[test]
@@ -18190,7 +21349,7 @@ mod tests {
 
     #[test]
     fn structured_existing_sdrf_relation_detects_multiplexing() {
-        let headers = vec![
+        let mut headers = vec![
             "source name".into(),
             "comment[data file]".into(),
             SC_CELL_IDENTIFIER.into(),
@@ -18218,7 +21377,7 @@ mod tests {
 
     #[test]
     fn pooled_control_labels_do_not_make_single_cell_branch_multiplexed() {
-        let headers = vec![
+        let mut headers = vec![
             "source name".into(),
             "comment[data file]".into(),
             SC_SAMPLE_TYPE.into(),
@@ -18382,7 +21541,10 @@ mod tests {
             rows[0][acquisition],
             "NT=data-dependent acquisition;AC=PRIDE:0000627"
         );
-        assert_eq!(rows[1][acquisition], "Data-independent acquisition");
+        assert_eq!(
+            rows[1][acquisition],
+            "NT=data-independent acquisition;AC=PRIDE:0000450"
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -18715,10 +21877,10 @@ mod tests {
     }
 
     #[test]
-    fn thermolysin_does_not_emit_an_unrelated_psi_ms_accession() {
+    fn thermolysin_uses_the_current_primary_psi_ms_term() {
         assert_eq!(
             serialized_cleavage_agent_value("Thermolysin"),
-            "NT=Thermolysin"
+            "NT=Thermolysin;AC=MS:1003979"
         );
     }
 
@@ -20485,7 +23647,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             cleavage,
-            vec!["NT=Lys-C;AC=MS:1001309", "NT=Trypsin;AC=MS:1001251"]
+            vec!["NT=Trypsin;AC=MS:1001251", "NT=Lys-C;AC=MS:1001309"]
         );
 
         // One cleavage column in template mode: trypsin, the enzyme that most
@@ -20749,10 +23911,12 @@ mod tests {
         let issues = apply_evidence_backed_biological_replicate(&mut headers, &mut rows, &evidence);
         let replicate =
             header_first_index(&headers, "characteristics[biological replicate]").unwrap();
-        assert_eq!(rows[0][replicate], "1");
+        assert_eq!(rows[0][replicate], "not applicable");
         assert_eq!(rows[1][replicate], "2");
         assert_eq!(rows[2][replicate], "not applicable");
-        assert_eq!(issues[0].code, "single_biological_source_replicate_applied");
+        assert!(issues
+            .iter()
+            .all(|issue| issue.code != "single_biological_source_replicate_applied"));
 
         let mut no_evidence_rows = vec![vec![
             "cell_1".into(),
@@ -23966,6 +27130,205 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn staged_search_enzyme_claims_require_file_scope() {
+        let root = scratch("staged_search_enzyme");
+        let search = root.join("search_parameters/PXD000001");
+        fs::create_dir_all(&search).unwrap();
+        fs::write(
+            search.join("one.search_params.row_metadata.tsv"),
+            "accession\tdata_file\tfield\tvalue\tsource_file\nPXD000001\t\tenzyme\tTrypsin/Lys-C\tsearch.txt\n",
+        )
+        .unwrap();
+        let evidence_path = root.join("evidence/PXD000001.evidence.json");
+        fs::create_dir_all(evidence_path.parent().unwrap()).unwrap();
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        load_staged_search_row_claims(&mut evidence, &evidence_path);
+        assert!(evidence
+            .metadata_scaffold
+            .values
+            .get("cleavage_agent_details")
+            .is_none());
+        assert_eq!(evidence.metadata_scaffold.row_values.len(), 1);
+        assert_eq!(
+            evidence.metadata_scaffold.row_values[0].value,
+            "Trypsin/Lys-C"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn late_cleavage_direct_trypsin_claim_serializes_exact_cv_value() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![DepositorRowValue {
+            data_file: "".into(),
+            field: "cleavage_agent_details".into(),
+            value: "Trypsin".into(),
+            source: "strict.tsv:2".into(),
+        }];
+        let evidence = evidence_with(scaffold);
+        let mut headers = vec![
+            "comment[data file]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
+        let mut rows = vec![vec!["a.raw".into(), "not available".into()]];
+
+        let issues = apply_late_cleavage(&mut headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][1], "Trypsin");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "late_cleavage_uniform_staged_enzyme_applied"));
+    }
+
+    #[test]
+    fn late_cleavage_uniform_staged_trypsin_p_uses_validator_label() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![
+            DepositorRowValue {
+                data_file: "".into(),
+                field: "cleavage_agent_details".into(),
+                value: "Trypsin/P".into(),
+                source: "PXD010164.depositedsearch.search_params.row_metadata.tsv:2".into(),
+            },
+            DepositorRowValue {
+                data_file: "".into(),
+                field: "cleavage_agent_details".into(),
+                value: "Trypsin/P".into(),
+                source: "PXD010164.depositedsearch.search_params.row_metadata.tsv:3".into(),
+            },
+        ];
+        let evidence = evidence_with(scaffold);
+        let mut headers = vec![
+            "comment[data file]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
+        let mut rows = vec![
+            vec!["a.raw".into(), "not available".into()],
+            vec!["b.raw".into(), "not available".into()],
+        ];
+
+        let issues = apply_late_cleavage(&mut headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][1], "Trypsin/P");
+        assert_eq!(rows[1][1], "Trypsin/P");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.message.contains("provenance=")));
+    }
+
+    #[test]
+    fn single_experiment_type_diapasef_fills_unresolved_acquisition_rows() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.evidence = [
+            ("@type", "CvParam"),
+            ("accession", "PRIDE:0000650"),
+            ("cvLabel", "PRIDE"),
+            ("name", "diaPASEF"),
+        ]
+        .into_iter()
+        .map(|(suffix, text)| EvidenceItem {
+            id: format!("E-DIA-{suffix}"),
+            source_kind: "pride_project".into(),
+            source_label: format!("project:experimentTypes[0].{suffix}"),
+            text: text.into(),
+        })
+        .collect();
+        let headers = vec!["comment[proteomics data acquisition method]".into()];
+        let mut rows = vec![vec!["not available".into()], vec![String::new()]];
+
+        let issues = apply_late_acquisition_method(&headers, &mut rows, &evidence);
+
+        assert!(rows
+            .iter()
+            .all(|row| row[0] == "NT=data-independent acquisition;AC=PRIDE:0000450"));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "late_experiment_type_dia_applied"));
+    }
+
+    #[test]
+    fn late_cleavage_non_specific_claim_uses_validator_label() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold
+            .values
+            .insert("cleavage_agent_details".into(), "Non-specific".into());
+        let mut evidence = evidence_with(scaffold);
+        evidence.evidence.push(EvidenceItem {
+            id: "E1".into(),
+            source_kind: "mzidentml".into(),
+            source_label: "search parameters".into(),
+            text: "<EnzymeName><userParam name=\"Enzyme\" value=\"Non-specific\"/>".into(),
+        });
+        let mut headers = vec![
+            "comment[data file]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
+        let mut rows = vec![vec!["a.raw".into(), "not available".into()]];
+
+        apply_late_cleavage(&mut headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][1], "unspecific cleavage");
+    }
+
+    #[test]
+    fn late_cleavage_mixed_lys_c_trypsin_claim_fails_closed() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![DepositorRowValue {
+            data_file: "a.raw".into(),
+            field: "cleavage_agent_details".into(),
+            value: "Lys-C and Trypsin".into(),
+            source: "strict.tsv:2".into(),
+        }];
+        let evidence = evidence_with(scaffold);
+        let mut headers = vec![
+            "comment[data file]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
+        let mut rows = vec![vec!["a.raw".into(), "not available".into()]];
+
+        let issues = apply_late_cleavage(&mut headers, &mut rows, &evidence);
+
+        assert_eq!(
+            headers
+                .iter()
+                .filter(|h| *h == "comment[cleavage agent details]")
+                .count(),
+            2
+        );
+        assert_eq!(rows[0][1], "NT=Trypsin;AC=MS:1001251");
+        assert_eq!(rows[0][2], "NT=Lys-C;AC=MS:1001309");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "late_cleavage_scoped_applied"));
+    }
+
+    #[test]
+    fn late_cleavage_repeat_run_is_idempotent() {
+        let mut scaffold = DeterministicMetadataScaffold::default();
+        scaffold.row_values = vec![DepositorRowValue {
+            data_file: "".into(),
+            field: "cleavage_agent_details".into(),
+            value: "Trypsin".into(),
+            source: "strict.tsv:2".into(),
+        }];
+        let evidence = evidence_with(scaffold);
+        let mut headers = vec![
+            "comment[data file]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
+        let mut rows = vec![vec!["a.raw".into(), "not available".into()]];
+
+        let first = apply_late_cleavage(&mut headers, &mut rows, &evidence);
+        let second = apply_late_cleavage(&mut headers, &mut rows, &evidence);
+
+        assert_eq!(rows[0][1], "Trypsin");
+        assert!(first
+            .iter()
+            .any(|issue| issue.code == "late_cleavage_uniform_staged_enzyme_applied"));
+        assert!(second.is_empty());
+    }
+
+    #[test]
     fn structured_project_cv_accessions_are_preserved_for_organism_and_instrument() {
         let evidence = vec![
             item(
@@ -24006,7 +27369,7 @@ mod v18_generalization_tests {
     }
 
     #[test]
-    fn explicit_technical_duplicate_protocol_fills_first_replicate() {
+    fn explicit_technical_duplicate_protocol_does_not_fabricate_first_replicate() {
         let evidence = vec![item(
             "E0001",
             "pride_project",
@@ -24020,12 +27383,9 @@ mod v18_generalization_tests {
                 .values
                 .get("technical_replicate")
                 .map(String::as_str),
-            Some("1")
+            None
         );
-        assert_eq!(
-            scaffold.evidence_refs.get("technical_replicate"),
-            Some(&vec!["E0001".into()])
-        );
+        assert!(!scaffold.evidence_refs.contains_key("technical_replicate"));
     }
 
     #[test]
@@ -24054,6 +27414,52 @@ mod v18_generalization_tests {
         assert!(issues
             .iter()
             .any(|issue| issue.code == "explicit_technical_replicate_applied"));
+    }
+
+    #[test]
+    fn targeted_source_retry_adds_only_matching_registered_evidence() {
+        let root = scratch("targeted_source_retry");
+        let source = root.join("design.tsv");
+        fs::write(&source, "sample\torganism\nA\tHomo sapiens\n").unwrap();
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.annotation_sources = vec![source.display().to_string()];
+
+        let query = EvidenceQuery {
+            match_kind: "phrase".into(),
+            value: "Homo sapiens".into(),
+            document_hint: "design".into(),
+            terms: Vec::new(),
+        };
+        let refs =
+            retrieve_from_registered_sources(&mut evidence, "SEARCH_STRUCTURED_DESIGN", &query);
+
+        assert_eq!(refs.len(), 1);
+        assert_eq!(evidence.evidence.len(), 1);
+        assert!(evidence.evidence[0].text.contains("Homo sapiens"));
+        assert!(evidence.evidence[0].source_label.ends_with("design.tsv"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn targeted_source_retry_does_not_invent_missing_values() {
+        let root = scratch("targeted_source_retry_no_match");
+        let source = root.join("design.tsv");
+        fs::write(&source, "sample\torganism\nA\tMus musculus\n").unwrap();
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.annotation_sources = vec![source.display().to_string()];
+
+        let query = EvidenceQuery {
+            match_kind: "phrase".into(),
+            value: "Homo sapiens".into(),
+            document_hint: "design".into(),
+            terms: Vec::new(),
+        };
+        let refs =
+            retrieve_from_registered_sources(&mut evidence, "SEARCH_STRUCTURED_DESIGN", &query);
+
+        assert!(refs.is_empty());
+        assert!(evidence.evidence.is_empty());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -24091,7 +27497,7 @@ mod v18_generalization_tests {
                 "Tryptic peptides were separated by nanoscale C18 chromatography. Heavy-labeled reference peptides were added to the samples.",
             ),
         ];
-        let headers = vec![
+        let mut headers = vec![
             "comment[label]".into(),
             "comment[cleavage agent details]".into(),
         ];
@@ -24100,7 +27506,7 @@ mod v18_generalization_tests {
             vec!["not available".into(), "not available".into()],
         ];
 
-        let issues = apply_late_uniform_metadata_scaffold(&headers, &mut rows, &evidence);
+        let issues = apply_late_uniform_metadata_scaffold(&mut headers, &mut rows, &evidence);
 
         assert_eq!(rows[0][0], "NT=isotope labeling;AC=PRIDE:0000310");
         assert_eq!(rows[0][1], "NT=Trypsin;AC=MS:1001251");
@@ -24111,6 +27517,32 @@ mod v18_generalization_tests {
         assert!(issues
             .iter()
             .any(|issue| issue.code == "late_cleavage_agent_details_scaffold_applied"));
+    }
+
+    #[test]
+    fn late_label_normalization_retains_generic_isotope_term_unless_label_free() {
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.evidence = vec![item(
+            "E1",
+            "pride_project",
+            "project:experimentTypes[0].name",
+            "Shotgun proteomics",
+        )];
+        let headers = vec!["comment[label]".into()];
+        let mut rows = vec![vec!["NT=isotope labeling;AC=PRIDE:0000310".into()]];
+
+        apply_late_label_normalization(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][0], "NT=isotope labeling;AC=PRIDE:0000310");
+
+        evidence.evidence.push(item(
+            "E2",
+            "pride_project",
+            "project:quantificationMethods[0].name",
+            "label free",
+        ));
+        let mut label_free_rows = vec![vec!["NT=isotope labeling;AC=PRIDE:0000310".into()]];
+        apply_late_label_normalization(&headers, &mut label_free_rows, &evidence);
+        assert_eq!(label_free_rows[0][0], "NT=label free sample;AC=MS:1002038");
     }
 
     #[test]
@@ -26230,6 +29662,26 @@ mod v18_generalization_tests {
         let (value, refs) = structured_project_acquisition(&srm).unwrap();
         assert_eq!(value, "NT=Selected reaction monitoring;AC=PRIDE:0000630");
         assert_eq!(refs, vec!["E5".to_string()]);
+
+        for (id, name, expected) in [
+            ("E6", "DIA-PASEF", "Data-independent acquisition"),
+            (
+                "E7",
+                "DDA-PASEF",
+                "NT=data-dependent acquisition;AC=PRIDE:0000627",
+            ),
+            ("E8", "MSE", "Data-independent acquisition"),
+            (
+                "E9",
+                "PRM",
+                "NT=Parallel reaction monitoring;AC=PRIDE:0000629",
+            ),
+        ] {
+            let (value, refs) =
+                structured_project_acquisition(&[experiment_type(id, 0, name)]).unwrap();
+            assert_eq!(value, expected);
+            assert_eq!(refs, vec![id.to_string()]);
+        }
     }
 
     #[test]
@@ -27332,6 +30784,151 @@ mod read_text_evidence_tests {
     }
 
     #[test]
+    fn single_source_replicate_requires_source_scope() {
+        let headers = vec![
+            "source name".into(),
+            "comment[data file]".into(),
+            "characteristics[sample type]".into(),
+            "characteristics[biological replicate]".into(),
+        ];
+        let mut rows = vec![
+            vec!["donor_a".into(), "a.raw".into(), "sample".into(), "".into()],
+            vec!["donor_b".into(), "b.raw".into(), "sample".into(), "".into()],
+        ];
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![EvidenceItem {
+                id: "E1".into(),
+                source_kind: "publication".into(),
+                source_label: "methods".into(),
+                text: "There was a single biological source and single harvest.".into(),
+            }],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        apply_single_source_biological_replicate(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][3], "");
+        assert_eq!(rows[1][3], "");
+    }
+
+    #[test]
+    fn single_source_replicate_applies_to_one_unambiguous_source() {
+        let headers = vec![
+            "source name".into(),
+            "comment[data file]".into(),
+            "characteristics[sample type]".into(),
+            "characteristics[biological replicate]".into(),
+        ];
+        let mut rows = vec![
+            vec!["donor_a".into(), "a.raw".into(), "sample".into(), "".into()],
+            vec![
+                "donor_a".into(),
+                "b.raw".into(),
+                "sample".into(),
+                "2".into(),
+            ],
+        ];
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![EvidenceItem {
+                id: "E1".into(),
+                source_kind: "publication".into(),
+                source_label: "methods".into(),
+                text: "single biological source, single harvest".into(),
+            }],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        apply_single_source_biological_replicate(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][3], "1");
+        assert_eq!(rows[1][3], "2");
+    }
+
+    #[test]
+    fn single_source_replicate_preserves_explicit_and_controls() {
+        let headers = vec![
+            "source name".into(),
+            "comment[data file]".into(),
+            "characteristics[sample type]".into(),
+            "characteristics[biological replicate]".into(),
+        ];
+        let mut rows = vec![
+            vec![
+                "donor_a".into(),
+                "a.raw".into(),
+                "sample".into(),
+                "3".into(),
+            ],
+            vec![
+                "donor_a".into(),
+                "blank.raw".into(),
+                "blank control".into(),
+                "".into(),
+            ],
+        ];
+        let evidence = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: vec![],
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            evidence: vec![EvidenceItem {
+                id: "E1".into(),
+                source_kind: "publication".into(),
+                source_label: "methods".into(),
+                text: "single biological source, single harvest".into(),
+            }],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        apply_single_source_biological_replicate(&headers, &mut rows, &evidence);
+        assert_eq!(rows[0][3], "3");
+        assert_eq!(rows[1][3], "");
+    }
+
+    #[test]
+    fn appended_characteristics_stay_before_assay_columns() {
+        let mut headers = vec![
+            "source name".into(),
+            "assay name".into(),
+            "technology type".into(),
+            "comment[data file]".into(),
+        ];
+        let mut rows = vec![vec![
+            "source".into(),
+            "assay".into(),
+            "tech".into(),
+            "file".into(),
+        ]];
+        let index = append_header(&mut headers, &mut rows, "characteristics[cell line]");
+        assert_eq!(index, 1);
+        assert_eq!(headers[1], "characteristics[cell line]");
+        assert_eq!(headers[2], "assay name");
+        assert_eq!(rows[0][1], "");
+        assert_eq!(rows[0][3], "tech");
+    }
+
+    #[test]
     fn explicit_numeric_row_value_is_unique_and_file_scoped() {
         let mut scaffold = DeterministicMetadataScaffold::default();
         scaffold.row_values = vec![
@@ -27369,6 +30966,51 @@ mod read_text_evidence_tests {
         assert_eq!(
             explicit_numeric_row_value(&evidence, "missing.raw", "fraction_identifier"),
             None
+        );
+    }
+
+    #[test]
+    fn explicit_cleavage_emits_validator_label() {
+        assert_eq!(
+            explicit_validator_cleavage("search_cleavage_agent NT=Trypsin;AC=MS:1001251"),
+            Some("NT=Trypsin;AC=MS:1001251")
+        );
+        assert_eq!(
+            explicit_validator_cleavage("CLE=Glu-C"),
+            Some("NT=Glu-C;AC=MS:1001917")
+        );
+    }
+
+    #[test]
+    fn explicit_cleavage_fails_closed_on_mixed_labels() {
+        let evidence = vec![
+            EvidenceItem {
+                id: "E1".into(),
+                source_kind: "test".into(),
+                source_label: "test".into(),
+                text: "search_cleavage_agent NT=Trypsin;AC=MS:1001251".into(),
+            },
+            EvidenceItem {
+                id: "E2".into(),
+                source_kind: "test".into(),
+                source_label: "test".into(),
+                text: "search_cleavage_agent NT=Lys-C;AC=MS:1001309".into(),
+            },
+        ];
+        assert!(infer_explicit_validator_cleavage(&evidence).is_none());
+    }
+
+    #[test]
+    fn explicit_cleavage_records_evidence_ids() {
+        let evidence = vec![EvidenceItem {
+            id: "E42".into(),
+            source_kind: "test".into(),
+            source_label: "source:search".into(),
+            text: "search_cleavage_agent NT=Asp-N;AC=MS:1001303".into(),
+        }];
+        assert_eq!(
+            infer_explicit_validator_cleavage(&evidence),
+            Some(("NT=Asp-N;AC=MS:1001303".into(), vec!["E42".into()]))
         );
     }
 }

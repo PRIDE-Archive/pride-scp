@@ -11624,6 +11624,10 @@ fn external_validator_field(message: &str) -> Option<&'static str> {
             "single cell isolation protocol",
             "single_cell_isolation_method",
         ),
+        (
+            "single cell isolation method",
+            "single_cell_isolation_method",
+        ),
         ("cleavage agent", "cleavage_agent_details"),
         ("acquisition method", "proteomics_data_acquisition_method"),
         (
@@ -11641,6 +11645,32 @@ fn external_validator_field(message: &str) -> Option<&'static str> {
         .find_map(|(needle, field)| value.contains(needle).then_some(*field))
 }
 
+fn external_validator_reason(message: &str) -> &'static str {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("not available") || lower.contains("not applicable") {
+        "unresolved_reserved_value"
+    } else if lower.contains("ontology")
+        || lower.contains("controlled vocabulary")
+        || lower.contains("not a valid term")
+    {
+        "unknown_ontology_term"
+    } else if lower.contains("required") || lower.contains("missing") {
+        "missing_required_value"
+    } else if lower.contains("integer") || lower.contains("number") {
+        "invalid_scalar"
+    } else {
+        "validator_constraint"
+    }
+}
+
+pub(crate) fn external_validator_retry_safe(message: &str, field: Option<&str>) -> bool {
+    field.is_some()
+        && matches!(
+            external_validator_reason(message),
+            "unresolved_reserved_value" | "unknown_ontology_term" | "missing_required_value"
+        )
+}
+
 fn external_validator_issue(message: &str, row: usize) -> ValidationIssue {
     let level = if message.trim_start().starts_with("WARNING") {
         "warning"
@@ -11648,6 +11678,7 @@ fn external_validator_issue(message: &str, row: usize) -> ValidationIssue {
         "error"
     };
     let field = external_validator_field(message);
+    let reason = external_validator_reason(message);
     let code = field
         .map(|field| format!("external_validator_{field}"))
         .unwrap_or_else(|| "external_validator_failure".into());
@@ -11658,7 +11689,7 @@ fn external_validator_issue(message: &str, row: usize) -> ValidationIssue {
         column: field
             .map(|field| field_existing_header(field).unwrap_or(field).into())
             .unwrap_or_else(|| "external_validator".into()),
-        message: message.trim().to_string(),
+        message: format!("[{reason}] {}", message.trim()),
     }
 }
 
@@ -11918,6 +11949,226 @@ fn validation_cycle(cycle: usize, issues: &[ValidationIssue]) -> AgentValidation
             ..Default::default()
         },
     )
+}
+
+fn validator_recovery_terms(field: &str) -> &'static [&'static str] {
+    match field {
+        "cleavage_agent_details" => &["enzyme", "cleavage", "digestion", "protease", "trypsin"],
+        "organism" => &["organism", "species", "taxon", "sample", "fasta"],
+        "instrument" => &[
+            "instrument",
+            "mass spectrometer",
+            "model",
+            "orbitrap",
+            "q exactive",
+        ],
+        "label" => &[
+            "label", "tmt", "tmtpro", "silac", "dimethyl", "isobaric", "reporter",
+        ],
+        "proteomics_data_acquisition_method" => &[
+            "acquisition",
+            "dda",
+            "dia",
+            "swath",
+            "pasef",
+            "data-dependent",
+            "data-independent",
+        ],
+        "biological_replicate" | "technical_replicate" | "fraction_identifier" => &[
+            "replicate",
+            "fraction",
+            "sample",
+            "run",
+            "technical",
+            "biological",
+        ],
+        "cell_identifier" | "sample_type" | "single_cell_isolation_method" => {
+            &["sample", "cell", "isolation", "condition", "control"]
+        }
+        _ => &[],
+    }
+}
+
+fn quoted_validator_terms(message: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    let mut quote = None;
+    let mut start = 0;
+    for (index, ch) in message.char_indices() {
+        if matches!(ch, '\'' | '"') {
+            if let Some(open) = quote.take() {
+                if open == ch {
+                    let value = message[start..index].trim();
+                    if value.len() >= 3
+                        && !value.eq_ignore_ascii_case("not available")
+                        && !value.eq_ignore_ascii_case("not applicable")
+                    {
+                        terms.push(value.to_string());
+                    }
+                }
+            } else {
+                quote = Some(ch);
+                start = index + ch.len_utf8();
+            }
+        }
+    }
+    terms
+}
+
+fn validator_feedback_actions(
+    evidence: &DatasetEvidence,
+    issues: &[ValidationIssue],
+) -> Vec<AgentEvidenceAction> {
+    let mut fields = BTreeSet::new();
+    let mut observed_terms = BTreeMap::<String, Vec<String>>::new();
+    for issue in issues.iter().filter(|issue| issue.level == "error") {
+        let field = external_validator_field(&issue.message);
+        if !external_validator_retry_safe(&issue.message, field) {
+            continue;
+        }
+        let Some(field) = field else { continue };
+        fields.insert(field.to_string());
+        observed_terms
+            .entry(field.to_string())
+            .or_default()
+            .extend(quoted_validator_terms(&issue.message));
+    }
+
+    let mut actions = Vec::new();
+    let search_candidate = search_source_candidate_present(evidence);
+    for field in fields {
+        let base_terms = validator_recovery_terms(&field);
+        if base_terms.is_empty() {
+            continue;
+        }
+        let mut terms = base_terms
+            .iter()
+            .map(|term| (*term).to_string())
+            .collect::<Vec<_>>();
+        if let Some(extra) = observed_terms.get(&field) {
+            terms.extend(extra.iter().take(2).cloned());
+        }
+        terms.sort_by_key(|term| term.to_ascii_lowercase());
+        terms.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+
+        let mut add_action = |action: &str, document_hint: &str, reason: &str| {
+            actions.push(AgentEvidenceAction {
+                action: action.into(),
+                reason: format!(
+                    "validator feedback requested bounded evidence recovery for {field}: {reason}"
+                ),
+                target_concepts: vec![field.clone()],
+                queries: vec![EvidenceQuery {
+                    match_kind: "terms_any".into(),
+                    terms: terms.clone(),
+                    document_hint: document_hint.into(),
+                    ..Default::default()
+                }],
+                evidence_refs: Vec::new(),
+            });
+        };
+
+        if search_candidate {
+            add_action(
+                "MATERIALIZE_SEARCH_SOURCES",
+                "search",
+                "repository inventory contains search or evidence files that can supply source-backed values",
+            );
+        }
+        match field.as_str() {
+            "instrument" => add_action(
+                "SEARCH_RAW_HEADERS",
+                "raw header",
+                "recover exact instrument names from registered acquisition headers",
+            ),
+            "biological_replicate"
+            | "technical_replicate"
+            | "fraction_identifier"
+            | "cell_identifier"
+            | "sample_type" => add_action(
+                "SEARCH_SAMPLE_INFORMATION",
+                "sample information",
+                "recover row-scoped sample, replicate, fraction, or cell evidence",
+            ),
+            "cleavage_agent_details" | "label" => add_action(
+                "SEARCH_SEARCH_PARAMETERS",
+                "search parameters",
+                "recover structured enzyme, labeling, and search-method evidence",
+            ),
+            "organism" => add_action(
+                "SEARCH_SAMPLE_INFORMATION",
+                "sample information",
+                "recover sample-level organism evidence before ontology normalization",
+            ),
+            "proteomics_data_acquisition_method" => add_action(
+                "SEARCH_REPOSITORY_METADATA",
+                "repository metadata",
+                "recover acquisition mode from repository metadata and file records",
+            ),
+            "single_cell_isolation_method" => add_action(
+                "SEARCH_STRUCTURED_DESIGN",
+                "structured design",
+                "recover source-backed isolation protocol evidence",
+            ),
+            _ => add_action(
+                "SEARCH_STRUCTURED_DESIGN",
+                "structured design",
+                "recover source-backed field evidence",
+            ),
+        }
+        add_action(
+            "SEARCH_STRUCTURED_DESIGN",
+            "structured design",
+            "use depositor and supplementary design tables as a second independent source family",
+        );
+    }
+    actions.truncate(8);
+    actions
+}
+
+fn recovery_field_column(field: &str) -> Option<&'static str> {
+    match field {
+        "biological_replicate" => Some("characteristics[biological replicate]"),
+        "technical_replicate" => Some("comment[technical replicate]"),
+        "fraction_identifier" => Some("comment[fraction identifier]"),
+        "organism" => Some("characteristics[organism]"),
+        "instrument" => Some("comment[instrument]"),
+        "label" => Some("comment[label]"),
+        "cleavage_agent_details" => Some("comment[cleavage agent details]"),
+        "proteomics_data_acquisition_method" => Some("comment[proteomics data acquisition method]"),
+        _ => None,
+    }
+}
+
+fn recovery_candidate_improves_targeted_fields(
+    previous: &[ValidationIssue],
+    recovered: &[ValidationIssue],
+    targeted_fields: &[String],
+) -> bool {
+    let count = |issues: &[ValidationIssue], column: &str| {
+        issues
+            .iter()
+            .filter(|issue| issue.level == "error" && issue.column == column)
+            .count()
+    };
+    let targets = targeted_fields
+        .iter()
+        .filter_map(|field| recovery_field_column(field))
+        .collect::<BTreeSet<_>>();
+    if targets.is_empty() {
+        return false;
+    }
+    let targeted_improved = targets
+        .iter()
+        .any(|column| count(recovered, column) < count(previous, column));
+    let unrelated_regressed = previous
+        .iter()
+        .chain(recovered.iter())
+        .map(|issue| issue.column.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|column| !targets.contains(column))
+        .any(|column| count(recovered, column) > count(previous, column));
+    targeted_improved && !unrelated_regressed
 }
 
 fn validation_cycle_with_external(
@@ -12463,7 +12714,7 @@ async fn run_one_scientific_agent(
         records: baseline.adjudications.clone(),
     });
     write_sdrf(&draft_path, &baseline.headers, &baseline.rows)?;
-    let baseline_external = run_external_validation(
+    let mut baseline_external = run_external_validation(
         opts,
         &validator_templates(opts, &evidence, &baseline.headers, &baseline.rows),
         &draft_path,
@@ -12477,8 +12728,109 @@ async fn run_one_scientific_agent(
     write_validation_review(&review_path, &baseline.issues)?;
     trace.validator_cycles_completed = 1;
     let baseline_cycle = validation_cycle_with_external(1, &baseline.issues, &baseline_external);
-    let baseline_errors = baseline_cycle.validation_errors;
+    let mut baseline_errors = baseline_cycle.validation_errors;
     trace.validation_history.push(baseline_cycle);
+    // Validation feedback is itself an evidence request. Before spending a
+    // model turn on an unresolved field, use the validator's field and reason
+    // to select a bounded, source-backed retrieval path. This is deliberately
+    // one pass: it can enrich the evidence bundle, but it never invents a
+    // value or loops indefinitely on an unchanged candidate.
+    let recovery_actions = validator_feedback_actions(&evidence, &baseline_external.issues);
+    let remaining_actions = max_actions.saturating_sub(trace.tool_actions_completed);
+    let recovery_actions = trim_actions_to_budget(&recovery_actions, remaining_actions.min(6));
+    if !recovery_actions.is_empty() {
+        let previous_baseline = baseline.clone();
+        let previous_errors = baseline_errors;
+        let evidence_count_before = evidence.evidence.len();
+        let recovery_results = execute_scientific_agent_actions(
+            &mut evidence,
+            &recovery_actions,
+            0,
+            &mut attempted,
+            Some(&opts.annotations_dir),
+        );
+        trace.tool_actions_completed += evidence_action_count(&recovery_results);
+        trace
+            .evidence_action_results
+            .extend(recovery_results.clone());
+        let produced_new_evidence = evidence.evidence.len() > evidence_count_before;
+        if produced_new_evidence && trace.validator_cycles_completed < max_validator_cycles {
+            fs::write(&evidence_path, serde_json::to_string_pretty(&evidence)?)?;
+            baseline = compile_workspace_with_trusted_partial_sdrf(
+                &evidence,
+                &state,
+                &explicit_mappings,
+                trusted_partial_sdrf.as_deref(),
+            )?;
+            write_sdrf(&draft_path, &baseline.headers, &baseline.rows)?;
+            baseline_external = run_external_validation(
+                opts,
+                &validator_templates(opts, &evidence, &baseline.headers, &baseline.rows),
+                &draft_path,
+            )
+            .await;
+            let recovery_external = baseline_external.clone();
+            baseline.issues.extend(baseline_external.issues.clone());
+            trace.validator_cycles_completed += 1;
+            baseline_errors = baseline
+                .issues
+                .iter()
+                .filter(|issue| issue.level == "error")
+                .count();
+            trace
+                .validation_history
+                .push(validation_cycle_with_external(
+                    trace.validator_cycles_completed,
+                    &baseline.issues,
+                    &baseline_external,
+                ));
+            let targeted_fields = recovery_actions
+                .iter()
+                .flat_map(|action| action.target_concepts.iter().cloned())
+                .collect::<Vec<_>>();
+            let recovery_improved = baseline_errors < previous_errors
+                || recovery_candidate_improves_targeted_fields(
+                    &previous_baseline.issues,
+                    &baseline.issues,
+                    &targeted_fields,
+                );
+            if !recovery_improved {
+                baseline = previous_baseline;
+                baseline_errors = previous_errors;
+                push_harness_feedback(
+                    &mut trace.harness_feedback,
+                    &mut pending_harness_feedback,
+                    "validator feedback recovery found no strict reduction in errors; retained the prior candidate and kept newly retrieved evidence available for the model".into(),
+                );
+            }
+            fs::write(
+                workspace_dir.join(format!(
+                    "external_validation.turn{:02}.json",
+                    trace.validator_cycles_completed - 1
+                )),
+                serde_json::to_string_pretty(&recovery_external)?,
+            )?;
+            write_validation_review(&review_path, &baseline.issues)?;
+            trace.adjudication_history.push(AdjudicationSnapshot {
+                turn: 0,
+                phase: "validator_feedback_recovery".into(),
+                evidence_items: evidence.evidence.len(),
+                records: baseline.adjudications.clone(),
+            });
+            push_harness_feedback(
+                &mut trace.harness_feedback,
+                &mut pending_harness_feedback,
+                format!(
+                    "deterministic validator feedback recovery added source-backed evidence before model turn 1; validation errors now={baseline_errors}"
+                ),
+            );
+        }
+        fs::write(&evidence_path, serde_json::to_string_pretty(&evidence)?)?;
+        fs::write(
+            workspace_dir.join("action_history.json"),
+            serde_json::to_string_pretty(&trace.evidence_action_results)?,
+        )?;
+    }
     refresh_scientific_tasks(&evidence, &mut state, &baseline.issues);
     let mut readiness_tasks = load_readiness_tasks(&evidence, accession)?;
     readiness_tasks.extend(automatic_readiness_tasks(&evidence, &baseline));
@@ -18727,6 +19079,75 @@ mod tests {
     }
 
     #[test]
+    fn external_validator_feedback_classifies_unknown_ontology_terms() {
+        let message = "ERROR: Column 'characteristics[organism]' contains an unknown ontology term";
+        let issue = external_validator_issue(message, 0);
+        assert_eq!(external_validator_reason(message), "unknown_ontology_term");
+        assert!(external_validator_retry_safe(
+            message,
+            external_validator_field(message)
+        ));
+        assert_eq!(issue.code, "external_validator_organism");
+        assert!(issue.message.starts_with("[unknown_ontology_term]"));
+    }
+
+    #[test]
+    fn unresolved_reserved_feedback_is_bounded_and_unknown_fields_fail_closed() {
+        let message = "ERROR: Column 'comment[instrument]' contains 'not available' values";
+        assert_eq!(
+            external_validator_reason(message),
+            "unresolved_reserved_value"
+        );
+        assert!(external_validator_retry_safe(
+            message,
+            external_validator_field(message)
+        ));
+        assert!(!external_validator_retry_safe(
+            "ERROR: validator could not parse candidate",
+            external_validator_field("ERROR: validator could not parse candidate")
+        ));
+    }
+
+    #[test]
+    fn validator_feedback_selects_source_recovery_for_unknown_organism() {
+        let root = std::env::temp_dir().join(format!(
+            "pride_scp_validator_recovery_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let inventory = root.join("files.json");
+        fs::write(&inventory, r#"[{"fileName":"search-results.mzid.gz"}]"#).unwrap();
+        let mut evidence = evidence_with(Vec::new(), vec!["run.raw"]);
+        evidence.files_json_path = inventory.display().to_string();
+        let issue = external_validator_issue(
+            "ERROR: Column 'characteristics[organism]' contains an unknown ontology term 'Canis familiaris'",
+            1,
+        );
+        let actions = validator_feedback_actions(&evidence, &[issue]);
+        assert!(actions
+            .iter()
+            .any(|action| action.action == "MATERIALIZE_SEARCH_SOURCES"));
+        assert!(actions.iter().any(|action| {
+            action.action == "SEARCH_SAMPLE_INFORMATION"
+                && action.target_concepts == vec!["organism"]
+                && action
+                    .queries
+                    .first()
+                    .is_some_and(|query| query.terms.iter().any(|term| term == "organism"))
+        }));
+        assert!(actions.len() <= 8);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn validator_feedback_ignores_unclassified_failures() {
+        let evidence = evidence_with(Vec::new(), vec!["run.raw"]);
+        let issue = external_validator_issue("ERROR: validator could not parse candidate", 0);
+        assert!(validator_feedback_actions(&evidence, &[issue]).is_empty());
+    }
+
+    #[test]
     fn external_validation_cycle_is_not_locally_valid_when_external_gate_fails() {
         let external = ExternalValidationReport {
             passed: false,
@@ -21177,5 +21598,44 @@ mod tests {
         assert_eq!(active_task_command_permissions(&state), (false, true));
         state.tasks[0].search_followup_available = false;
         assert_eq!(active_task_command_permissions(&state), (false, false));
+    }
+
+    fn recovery_issue(column: &str) -> ValidationIssue {
+        ValidationIssue {
+            level: "error".into(),
+            code: "test_error".into(),
+            row: 1,
+            column: column.into(),
+            message: "test".into(),
+        }
+    }
+
+    #[test]
+    fn recovery_accepts_target_field_improvement_without_total_reduction() {
+        let previous = vec![
+            recovery_issue("comment[technical replicate]"),
+            recovery_issue("comment[technical replicate]"),
+            recovery_issue("comment[label]"),
+        ];
+        let recovered = vec![recovery_issue("comment[label]")];
+        assert!(recovery_candidate_improves_targeted_fields(
+            &previous,
+            &recovered,
+            &["technical_replicate".into()]
+        ));
+    }
+
+    #[test]
+    fn recovery_rejects_unrelated_field_regression() {
+        let previous = vec![recovery_issue("comment[technical replicate]")];
+        let recovered = vec![
+            recovery_issue("comment[label]"),
+            recovery_issue("comment[label]"),
+        ];
+        assert!(!recovery_candidate_improves_targeted_fields(
+            &previous,
+            &recovered,
+            &["technical_replicate".into()]
+        ));
     }
 }

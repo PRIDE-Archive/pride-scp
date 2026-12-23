@@ -224,6 +224,20 @@ pub(crate) fn apply_library_dda_sample_dia_rows(
 mod tests {
     use super::*;
 
+    #[test]
+    fn diabetes_filename_is_not_dia_token() {
+        let tokens = archive_name_tokens("Diabetes_patient_01.raw");
+        assert!(!tokens.iter().any(|t| {
+            matches!(t.as_str(), "dia" | "diapasef")
+                || (t.starts_with("dia") && t[3..].chars().all(|c| c.is_ascii_digit()))
+        }));
+    }
+
+    #[test]
+    fn mean_squared_error_mse_is_not_dia_evidence() {
+        assert!(!crate::acquisition_mentions("mean squared error (MSE)").1);
+    }
+
     fn item(id: &str, text: &str) -> EvidenceItem {
         EvidenceItem {
             id: id.into(),
@@ -309,8 +323,14 @@ mod tests {
         ]);
         let issues = apply_library_dda_sample_dia_rows(&headers, &mut rows, &[item("E1", SPLIT)]);
         assert_eq!(issues.len(), 1);
-        assert_eq!(rows[0][0], "Data-independent acquisition");
-        assert_eq!(rows[1][0], "Data-independent acquisition");
+        assert_eq!(
+            rows[0][0],
+            "NT=data-independent acquisition;AC=PRIDE:0000450"
+        );
+        assert_eq!(
+            rows[1][0],
+            "NT=data-independent acquisition;AC=PRIDE:0000450"
+        );
         assert_eq!(rows[2][0], "NT=data-dependent acquisition;AC=PRIDE:0000627");
     }
 
@@ -347,9 +367,11 @@ mod tests {
             apply_library_dda_sample_dia_rows(&h, &mut rows, &[item("E1", SPLIT)]).len(),
             1
         );
-        assert_eq!(rows[0][0], "Data-independent acquisition");
+        assert_eq!(
+            rows[0][0],
+            "NT=data-independent acquisition;AC=PRIDE:0000450"
+        );
         assert_eq!(rows[1][0], "NT=data-dependent acquisition;AC=PRIDE:0000627");
-        // An explicit mode token remains visible when the basename contains dots.
         let (h, mut rows) = table(&["sample.1_DDA.raw", "sample.1_library.raw"]);
         assert!(apply_library_dda_sample_dia_rows(&h, &mut rows, &[item("E1", SPLIT)]).is_empty());
         // Concrete values are never overwritten.

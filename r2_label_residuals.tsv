@@ -1,0 +1,88 @@
+accession	error_type	current_values	evidence_terms	validator_error
+PXD000302	not available	not available		Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD000302	not available	not available		Column 'comment[label]' contains 'not available' values but requires actual values
+PXD001624	not available	not available	light;heavy	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD001624	not available	not available	light;heavy	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD001689	not available	not available	dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD001689	not available	not available	dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD002096	not available	not available	light	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD002096	not available	not available	light	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD002373	not available	not available	light	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD002373	not available	not available	light	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD004449	TMT/iTRAQ channel mismatch	Chemical cross-linking using the Protein Interaction Reporter (PIR) crosslinker	light	Term: Chemical cross-linking using the Protein Interaction Reporter (PIR) crosslinker in column 'comment[label]', is not found in the given ontology list pride
+PXD004685	not available	not available	tmt;itraq	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD004685	not available	not available	tmt;itraq	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD004860	not available	not available		Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD004860	not available	not available		Column 'comment[label]' contains 'not available' values but requires actual values
+PXD004945	not available	not available	silac;light;dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD004945	not available	not available	silac;light;dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD005253	not available	not available	dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD005253	not available	not available	dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD007800	not available	not available	itraq;silac;label-free;lfq;dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD007800	not available	not available	itraq;silac;label-free;lfq;dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD008099	not available	not available		Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD008099	not available	not available		Column 'comment[label]' contains 'not available' values but requires actual values
+PXD011886	not available	not available		Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD011886	not available	not available		Column 'comment[label]' contains 'not available' values but requires actual values
+PXD012202	not available	not available	light;heavy	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD012202	not available	not available	light;heavy	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD012246	not available	not available	tmt;lfq;dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD012246	not available	not available	tmt;lfq;dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD013620	not available	not available	silac;label-free	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD013620	not available	not available	silac;label-free	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD015940	TMT/iTRAQ channel mismatch	Chemical labeling with N-hydroxysuccinimidyl acetate (NHS-Acetate) and diethylpyrocarbonate (DEPC)	lfq	Term: Chemical labeling with N-hydroxysuccinimidyl acetate (NHS-Acetate) and diethylpyrocarbonate (DEPC) in column 'comment[label]', is not found in the given ontology list pride
+PXD016151	not available	not available		Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD016151	not available	not available		Column 'comment[label]' contains 'not available' values but requires actual values
+PXD016595	not available	not available		Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD016595	not available	not available		Column 'comment[label]' contains 'not available' values but requires actual values
+PXD017382	not available	not available	light;dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD017382	not available	not available	light;dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD019667	not available	not available	tmt;itraq;lfq;dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD019667	not available	not available	tmt;itraq;lfq;dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD019736	not available	not available	tmt;itraq;dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD019736	not available	not available	tmt;itraq;dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD020805	TMT/iTRAQ channel mismatch	Dimethyl labeling (light and medium/heavy)	light;heavy;lfq;dimethyl	Term: Dimethyl labeling (light and medium/heavy) in column 'comment[label]', is not found in the given ontology list pride
+PXD021828	not available	not available	tmt;itraq;light;label-free;lfq;dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD021828	not available	not available	tmt;itraq;light;label-free;lfq;dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD023809	not available	not available	light;label-free;dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD023809	not available	not available	light;label-free;dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD024091	not available	not available	dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD024091	not available	not available	dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD024729	not available	not available	tmt;itraq;lfq;dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD024729	not available	not available	tmt;itraq;lfq;dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD026887	not available	not available	tmt;itraq	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD026887	not available	not available	tmt;itraq	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD029364	not available	not available		Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD029364	not available	not available		Column 'comment[label]' contains 'not available' values but requires actual values
+PXD031889	not available	not available	itraq;light	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD031889	not available	not available	itraq;light	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD032815	not available	not available	tmt;itraq;lfq	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD032815	not available	not available	tmt;itraq;lfq	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD032830	not available	not available	tmt;silac;label-free;lfq	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD032830	not available	not available	tmt;silac;label-free;lfq	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD034050	not available	not available	tmt;silac;light;heavy;lfq;dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD034050	not available	not available	tmt;silac;light;heavy;lfq;dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD036678	not available	not available	tmt;itraq;lfq	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD036678	not available	not available	tmt;itraq;lfq	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD036828	not available	not available	itraq	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD036828	not available	not available	itraq	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD042600	not available	not available	tmt;itraq;light	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD042600	not available	not available	tmt;itraq;light	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD049049	not available	not available	lfq	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD049049	not available	not available	lfq	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD051332	not available	not available	light;heavy;dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD051332	not available	not available	light;heavy;dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD051399	not available	not available	light;heavy;dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD051399	not available	not available	light;heavy;dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD051761	not available	not available	light;dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD051761	not available	not available	light;dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD054682	not available	not available	tmt;light;label-free	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD054682	not available	not available	tmt;light;label-free	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD057226	not available	not available	itraq	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD057226	not available	not available	itraq	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD061990	not available	not available	tmt;light;lfq;dimethyl	Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD061990	not available	not available	tmt;light;lfq;dimethyl	Column 'comment[label]' contains 'not available' values but requires actual values
+PXD062328	not available	not available		Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD062328	not available	not available		Column 'comment[label]' contains 'not available' values but requires actual values
+PXD062382	not available	not available		Term: not available in column 'comment[label]', is not found in the given ontology list pride
+PXD062382	not available	not available		Column 'comment[label]' contains 'not available' values but requires actual values

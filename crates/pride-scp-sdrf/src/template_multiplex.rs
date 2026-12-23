@@ -16,17 +16,126 @@ fn source_text(facts: &ProjectFacts) -> String {
 }
 
 fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
+    let text = text.to_ascii_lowercase();
+    let dimethyl_context = Regex::new(
+        r"(?i)\b(?:reductive\s+)?dimethyl(?:ation|ated|\s+label(?:ing|led)?|\s+labeling)\b|\bdimeth(?:lys|nter)(?:0|4|8)\b|\b(?:ch2o|cd2o|13cd2o)\b",
+    )
+    .expect("static dimethyl labeling context regex");
+    if dimethyl_context.is_match(&text) {
+        let mut values = BTreeSet::new();
+        let tag_re =
+            Regex::new(r"(?i)dimeth(?:lys|nter)(0|4|8)").expect("static dimethyl tag regex");
+        for cap in tag_re.captures_iter(&text) {
+            if let Some(value) = cap.get(1) {
+                values.insert(value.as_str().to_string());
+            }
+        }
+        if values.len() >= 2 {
+            return Some((
+                "dimethyl",
+                values.into_iter().map(|n| format!("dimethyl{n}")).collect(),
+            ));
+        }
+        if Regex::new(r"(?i)\b(?:triple\s+dimethyl|three-plex|triple[- ]label(?:ing|ed)?)\b")
+            .expect("static dimethyl plex regex")
+            .is_match(&text)
+        {
+            return Some((
+                "dimethyl",
+                vec!["dimethyl0".into(), "dimethyl4".into(), "dimethyl8".into()],
+            ));
+        }
+    }
+    // is a dimethyl duplex even when the depositor does not spell out a
+    // numeric plex in the quantification method. Do not trigger on a bare
+    // filename or on generic dimethylated search modifications.
+    if text.contains("light")
+        && text.contains("heavy")
+        && text.contains("dimethyl")
+        && text.contains("+28")
+        && text.contains("+36")
+        && text.contains("pooled")
+    {
+        return Some(("dimethyl", vec!["dimethyl0".into(), "dimethyl8".into()]));
+    }
+    // 18O is a two-state pooled internal-standard design only when the
+    // protocol explicitly says individual unlabeled peptides were mixed with
+    // an 18O-labeled internal standard. This excludes 18O ATP/reagent prose.
+    if text.contains("18o-labeled internal standard")
+        && text.contains("mixed with")
+        && text.contains("unlabeled")
+    {
+        return Some(("18O", vec!["18o light".into(), "18o heavy".into()]));
+    }
     let tmt =
         Regex::new(r"(?i)\btmt(?:pro)?\s*(2|6|10|11|16|18)\s*-?\s*plex\b|\btmtpro\s*(16|18)\b")
             .ok()?;
     let itraq = Regex::new(r"(?i)\bitraq\s*(4|8)\s*-?\s*plex\b|\bitraq\s*(4|8)\b").ok()?;
+    let icpl =
+        Regex::new(r"(?i)\bicpl\s*(4|4plex)\b|\bicpl[_ -]?(0|4|6|10)(?:[_ -](0|4|6|10)){1,3}\b")
+            .ok()?;
+    if let Some(c) = icpl.captures(&text) {
+        let whole = c.get(0)?.as_str();
+        let mut values = whole
+            .split(|ch: char| !ch.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<u8>().ok())
+            .collect::<Vec<_>>();
+        values.sort_unstable();
+        values.dedup();
+        let labels = if values.len() >= 2 {
+            values.into_iter().map(|n| format!("ICPL{n}")).collect()
+        } else if whole.to_ascii_lowercase().contains("4plex") || whole.ends_with('4') {
+            vec![
+                "ICPL0".into(),
+                "ICPL4".into(),
+                "ICPL6".into(),
+                "ICPL10".into(),
+            ]
+        } else {
+            return None;
+        };
+        return Some(("ICPL", labels));
+    }
+    let oxygen18 =
+        Regex::new(r"(?i)\b18o\b.*\b(?:light|heavy)\b|\b(?:light|heavy)\b.*\b18o\b").ok()?;
+    if oxygen18.is_match(&text) {
+        let mut labels = Vec::new();
+        if text.contains("light") {
+            labels.push("18o light".into());
+        }
+        if text.contains("heavy") {
+            labels.push("18o heavy".into());
+        }
+        if labels.len() == 2 {
+            return Some(("18O", labels));
+        }
+    }
+    let dimethyl =
+        Regex::new(r"(?i)\bdimethyl[_ -]?(0|2|4|6|8)(?:[_ -](0|2|4|6|8)){1,4}\b").ok()?;
     // "medium" alone is too generic ("culture medium", "medium confidence");
     // it counts only next to a SILAC/isotope-state word.
+    if let Some(c) = dimethyl.captures(&text) {
+        let whole = c.get(0)?.as_str();
+        let mut values = whole
+            .split(|ch: char| !ch.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<u8>().ok())
+            .collect::<Vec<_>>();
+        values.sort_unstable();
+        values.dedup();
+        if values.len() >= 2 {
+            return Some((
+                "dimethyl",
+                values.into_iter().map(|n| format!("dimethyl{n}")).collect(),
+            ));
+        }
+    }
     let silac_medium = Regex::new(
         r"(?i)\bsilac[\s-]+medium\b|\bmedium\s*\([a-z]\)|\bmedium[\s-]+(?:silac|label\w*|isotop\w*|state|channel|heavy|and\s+heavy|\(?(?:lys|arg|k\d|r\d))|\b(?:light|heavy)\s*(?:,|/|and)\s*medium\b|\blys-?4\b|\barg-?6\b",
     )
     .ok()?;
-    let medium = silac_medium.is_match(text);
+    let medium = silac_medium.is_match(&text);
     let silac = text.contains("silac")
         && (text.contains("light")
             || medium
@@ -36,11 +145,11 @@ fn channels(text: &str) -> Option<(&'static str, Vec<String>)> {
             || text.contains("lys4")
             || text.contains("arg6"));
     let mut found: Vec<(&str, usize)> = Vec::new();
-    if let Some(c) = tmt.captures(text) {
+    if let Some(c) = tmt.captures(&text) {
         let n = c.get(1).or_else(|| c.get(2))?.as_str().parse().ok()?;
         found.push(("TMT", n));
     }
-    if let Some(c) = itraq.captures(text) {
+    if let Some(c) = itraq.captures(&text) {
         let n = c.get(1).or_else(|| c.get(2))?.as_str().parse().ok()?;
         found.push(("iTRAQ", n));
     }
@@ -316,6 +425,14 @@ pub(crate) fn expand_multiplex_rows(
                 .map(|(channel, sample)| {
                     let label = if source.starts_with("iTRAQ") {
                         format!("ITRAQ{channel}")
+                    } else if source == "dimethyl" {
+                        match channel.as_str() {
+                            "dimethyl0" => "NT=DIMETHYL0;AC=PRIDE:0000848".into(),
+                            "dimethyl4" => "NT=DIMETHYL4;AC=PRIDE:0000850".into(),
+                            _ => "NT=DIMETHYL8;AC=PRIDE:0000852".into(),
+                        }
+                    } else if source == "ICPL" {
+                        channel.clone()
                     } else {
                         format!("TMT{channel}")
                     };
@@ -380,6 +497,27 @@ fn file_name_channels(rows: &[Vec<String>], data_i: usize) -> Option<(&'static s
 mod tests {
     use super::*;
     #[test]
+    fn dimethyl_detection_rejects_drugs_and_tripletof() {
+        assert!(channels("2-chloro-4-((2,5-dimethyl-1-phenyl)-1H-imidazol)").is_none());
+        assert!(channels("TripleTOF 6600 was used for acquisition").is_none());
+        assert!(channels("Triple TOF 5600 label-free SWATH").is_none());
+    }
+
+    #[test]
+    fn explicit_plex_channel_sets_are_complete() {
+        let (_, tmt) = channels("methods used TMT10plex").unwrap();
+        assert_eq!(tmt.len(), 10);
+        assert_eq!(tmt[0], "TMT126");
+        let (_, silac) = channels("heavy and light SILAC").unwrap();
+        assert_eq!(silac, vec!["SILAC light", "SILAC heavy"]);
+        let (_, dimethyl) = channels(
+            "light and heavy dimethyl labeling DimethLys0 DimethNter0 DimethLys4 DimethNter4",
+        )
+        .unwrap();
+        assert_eq!(dimethyl, vec!["dimethyl0", "dimethyl4"]);
+    }
+
+    #[test]
     fn file_names_give_the_plex_only_when_all_runs_agree() {
         let row = |f: &str| vec![f.to_string()];
         let rows = vec![
@@ -393,6 +531,25 @@ mod tests {
         assert!(file_name_channels(&mixed, 0).is_none());
         // A bare `TMT10` token can be a sample number; it names no plex.
         assert!(file_name_channels(&[row("WT_TMT10_1.raw")], 0).is_none());
+    }
+
+    #[test]
+    fn explicit_pooled_dimethyl_pair_is_two_channel() {
+        assert_eq!(
+            channels("DMSO-treated peptides were light dimethylated (+28 Da) and trametinib-treated peptides were heavy dimethylated (+36 Da); samples were pooled"),
+            Some(("dimethyl", vec!["dimethyl0".into(), "dimethyl8".into()]))
+        );
+    }
+
+    #[test]
+    fn pooled_18o_internal_standard_is_two_channel_but_atp_is_not() {
+        assert_eq!(
+            channels(
+                "10 ug of unlabeled peptides was mixed with 10 ug 18O-labeled internal standard"
+            ),
+            Some(("18O", vec!["18o light".into(), "18o heavy".into()]))
+        );
+        assert!(channels("18O-labeled ATP was added to the reaction").is_none());
     }
     #[test]
     fn numeric_sample_ids_do_not_infer_a_kit() {
@@ -492,6 +649,24 @@ mod tests {
         assert!(!labels.iter().any(|l| l.contains("120")));
         let (_, labels) = channels("itraq 4plex").unwrap();
         assert_eq!(labels, ["ITRAQ114", "ITRAQ115", "ITRAQ116", "ITRAQ117"]);
+    }
+    #[test]
+    fn icpl_channel_sets_use_canonical_pride_labels() {
+        let (source, labels) = channels("ICPL4plex labeling").unwrap();
+        assert_eq!(source, "ICPL");
+        assert_eq!(labels, ["ICPL0", "ICPL4", "ICPL6", "ICPL10"]);
+    }
+    #[test]
+    fn dimethyl_channel_sets_use_canonical_pride_labels() {
+        let (source, labels) = channels("reductive dimethyl labeling dimethyl_0_4_8").unwrap();
+        assert_eq!(source, "dimethyl");
+        assert_eq!(labels, ["dimethyl0", "dimethyl4", "dimethyl8"]);
+    }
+    #[test]
+    fn oxygen18_channels_use_canonical_pride_labels() {
+        let (source, labels) = channels("18O labeling with light and heavy channels").unwrap();
+        assert_eq!(source, "18O");
+        assert_eq!(labels, ["18o light", "18o heavy"]);
     }
     #[test]
     fn silac_medium_needs_isotope_context() {
