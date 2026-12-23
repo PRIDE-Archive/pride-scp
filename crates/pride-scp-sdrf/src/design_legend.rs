@@ -105,6 +105,7 @@ pub(crate) const LEGEND_COLUMNS: &[&str] = &[
     "characteristics[age]",
     "characteristics[developmental stage]",
     "characteristics[biological replicate]",
+    "comment[label]",
     "comment[technical replicate]",
     "comment[fraction identifier]",
 ];
@@ -929,6 +930,23 @@ fn numbers_supported(value: &str, label: &str, quote: &str) -> bool {
     number_tokens(value).is_subset(&have)
 }
 
+fn acquisition_label_supported(value: &str) -> bool {
+    let v = value.trim().to_ascii_uppercase();
+    [
+        "TMT",
+        "ITRAQ",
+        "SILAC",
+        "DIMETHYL",
+        "LABEL FREE",
+        "LABEL-FREE",
+    ]
+    .iter()
+    .any(|prefix| {
+        (prefix == &"LABEL FREE" || prefix == &"LABEL-FREE") && v == *prefix
+            || v.starts_with(prefix) && v.len() > prefix.len()
+    })
+}
+
 fn special_value_supported(column: &str, value: &str, support: &str) -> bool {
     let v = normalize(value);
     let has = |w: &str| support.contains(&format!(" {w} "));
@@ -1089,7 +1107,7 @@ fn organism_names(fact: &str) -> Vec<String> {
             names.push(label[open + 2..close].to_string());
         }
     }
-    let common: &[&str] = match normalize(&scientific).as_str() {
+    let common: &[&str] = match organism_key(fact).as_str() {
         "homo sapiens" => &["human", "humans", "patient", "patients"],
         "mus musculus" => &["mouse", "mice", "murine"],
         "rattus norvegicus" => &["rat", "rats"],
@@ -1555,6 +1573,11 @@ pub(crate) fn resolve_legend(
                         break;
                     }
                     value
+                } else if column == "comment[label]" && !acquisition_label_supported(&value) {
+                    rejected.push(format!(
+                        "{column}={value}: not a chemistry or channel acquisition label"
+                    ));
+                    break;
                 } else if !numbers_supported(&value, &label, &quote) {
                     rejected.push(format!(
                         "{column}={value}: a number of the value is not in the label or quote"
@@ -1923,6 +1946,13 @@ mod tests {
     }
 
     #[test]
+    fn numeric_taxonomy_suffix_keeps_common_organism_aliases() {
+        let names = organism_names("Mus musculus 10090|NEWT:10090");
+        assert!(names.iter().any(|name| name == "mouse"));
+        assert!(names.iter().any(|name| name == "murine"));
+    }
+
+    #[test]
     fn legend_gates() {
         let col = "design.txt||Experiment".to_string();
         let l = labels(&[
@@ -2046,6 +2076,65 @@ mod tests {
         );
         assert_eq!(rows, before);
         assert_eq!(issues[0].code, "design_legend_model_failed");
+    }
+
+    #[test]
+    fn depositor_label_and_replicates_project_to_sdrf_columns() {
+        let column = "design.tsv||Run label".to_string();
+        let labels = labels(&[
+            ("a.raw", &column, "TMT126_rep1"),
+            ("b.raw", &column, "TMT127_rep2"),
+        ]);
+        let legend = DesignLegend {
+            columns: vec![column],
+            text: "TMT126 and TMT127 are reporter labels; rep1 and rep2 are technical replicates."
+                .into(),
+            rules: vec![
+                rule(
+                    "C1",
+                    "token",
+                    "",
+                    "TMT126",
+                    0,
+                    "comment[label]",
+                    "TMT126",
+                    "TMT126 and TMT127 are reporter labels",
+                ),
+                rule(
+                    "C1",
+                    "token",
+                    "",
+                    "TMT127",
+                    0,
+                    "comment[label]",
+                    "TMT127",
+                    "TMT126 and TMT127 are reporter labels",
+                ),
+                rule(
+                    "C1",
+                    "position",
+                    "",
+                    "",
+                    1,
+                    "comment[technical replicate]",
+                    "{number}",
+                    "rep1 and rep2 are technical replicates",
+                ),
+            ],
+            ..Default::default()
+        };
+        let (values, rejected) = resolve_legend(
+            &legend,
+            &labels,
+            &["a.raw".into(), "b.raw".into()],
+            &ProjectFacts::default(),
+            None,
+        );
+        assert_eq!(values["a.raw"]["comment[label]"], "TMT126");
+        assert_eq!(values["b.raw"]["comment[label]"], "TMT127");
+        assert_eq!(values["a.raw"]["comment[technical replicate]"], "1");
+        assert_eq!(values["b.raw"]["comment[technical replicate]"], "2");
+        assert!(rejected.is_empty(), "{rejected:?}");
     }
 
     #[test]
@@ -2582,5 +2671,58 @@ mod tests {
         assert!(!is_method_value("rapamycin"));
         assert!(numbers_supported("12 hours", "IFN_12hr_1", "a few hours"));
         assert!(!numbers_supported("24 hours", "IFN_12hr_1", "a few hours"));
+    }
+    #[allow(non_snake_case)]
+    #[test]
+    fn cr_7GWlnm_legend_prefix_gate_through_projection() {
+        let mut ctx = TemplateContext::default();
+        ctx.design_legend = Some(DesignLegend {
+            text: "Control samples were measured.".into(),
+            columns: vec!["C1".into()],
+            rules: vec![LegendRule {
+                column_key: "C1".into(),
+                match_kind: "exact".into(),
+                label: "Control".into(),
+                sdrf_column: "comment[label]".into(),
+                value: "Control".into(),
+                quote: "Control samples were measured.".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        ctx.run_labels = vec![RunLabel {
+            data_file: "control.raw".into(),
+            column: "C1".into(),
+            value: "Control".into(),
+        }];
+        let mut headers = vec!["comment[data file]".into(), "comment[label]".into()];
+        let mut rows = vec![vec!["control.raw".into(), "not available".into()]];
+        let mut issues = Vec::new();
+        apply_design_legend_with(
+            &mut headers,
+            &mut rows,
+            &BTreeSet::new(),
+            &ctx,
+            &mut issues,
+            None,
+        );
+        assert_eq!(rows[0][1], "not available");
+        assert!(issues.iter().any(|issue| {
+            issue.code == "design_legend_rule_rejected"
+                && issue
+                    .message
+                    .contains("not a chemistry or channel acquisition label")
+        }));
+    }
+
+    #[allow(non_snake_case)]
+    #[test]
+    fn cr_7IGpNy_accepts_exact_label_free_aliases() {
+        let aliases = ["label free", "label-free"];
+        for alias in aliases {
+            assert!(acquisition_label_supported(alias));
+        }
+        assert!(!acquisition_label_supported("Control"));
+        assert!(acquisition_label_supported("TMT126"));
     }
 }

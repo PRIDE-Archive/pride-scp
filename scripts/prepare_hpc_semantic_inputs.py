@@ -329,6 +329,53 @@ def copy_annotations(
     return counts
 
 
+def copy_design_discovery(
+    accessions: Iterable[str],
+    design_root: Path | None,
+    out: Path,
+) -> dict[str, int]:
+    """Copy accession-scoped design-discovery caches into the portable bundle.
+
+    The SDRF agent already consumes ``--design-discovery-dir`` and treats its
+    recovered publication text as manuscript evidence.  Keeping that cache in
+    the HPC bundle makes the evidence path reproducible instead of relying on a
+    workstation-only directory that is absent on the compute node.
+    """
+    counts = {
+        "accessions_with_design_discovery": 0,
+        "accessions_without_design_discovery": 0,
+        "files_copied": 0,
+        "bytes_copied": 0,
+    }
+    accessions = list(accessions)
+    if design_root is None:
+        counts["accessions_without_design_discovery"] = len(accessions)
+        return counts
+    root = design_root.resolve()
+    destination_root = out / "design_discovery"
+    for accession in accessions:
+        source = root / accession
+        if not source.is_dir():
+            counts["accessions_without_design_discovery"] += 1
+            continue
+        copied_for_accession = 0
+        for path in sorted(source.rglob("*")):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(source)
+            destination = destination_root / accession / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, destination)
+            counts["files_copied"] += 1
+            counts["bytes_copied"] += path.stat().st_size
+            copied_for_accession += 1
+        if copied_for_accession:
+            counts["accessions_with_design_discovery"] += 1
+        else:
+            counts["accessions_without_design_discovery"] += 1
+    return counts
+
+
 def run(args: argparse.Namespace) -> int:
     accessions = read_accessions(args.accessions_file)
     if not accessions:
@@ -343,6 +390,11 @@ def run(args: argparse.Namespace) -> int:
     annotation_counts = copy_annotations(
         accessions,
         args.annotations_root.resolve() if args.annotations_root else None,
+        out,
+    )
+    design_discovery_counts = copy_design_discovery(
+        accessions,
+        args.design_discovery_root,
         out,
     )
     v053_files = copy_v053(args.v053_audit.resolve() if args.v053_audit else None, out)
@@ -364,6 +416,7 @@ def run(args: argparse.Namespace) -> int:
         "snapshot": snapshot_counts,
         "publication_manifest": manifest_counts,
         "annotations": annotation_counts,
+        "design_discovery": design_discovery_counts,
         "v053_files": v053_files,
         "explicit_row_mapping_manifest": explicit_mapping_manifest,
         "seed_graph": seed_graph,
@@ -398,6 +451,7 @@ def self_test() -> None:
             publication_manifest=manifest,
             output=root / "bundle",
             annotations_root=None,
+            design_discovery_root=None,
             seed_graph=None,
             v053_audit=None,
             explicit_row_mapping_manifest=None,
@@ -420,6 +474,16 @@ def self_test() -> None:
         rows = list(csv.DictReader((root / "bundle" / "publication_manifest.tsv").open(), delimiter="\t"))
         rel = Path(rows[0]["publication_content_text_path"])
         assert (root / "bundle" / rel).is_file()
+        design_root = root / "design"
+        design_accession = design_root / acc
+        design_accession.mkdir(parents=True)
+        (design_accession / "publication_fulltext.txt").write_text(
+            "Proteins were digested with trypsin."
+        )
+        args.design_discovery_root = design_root
+        run(args)
+        copied_design = root / "bundle" / "design_discovery" / acc / "publication_fulltext.txt"
+        assert copied_design.read_text() == "Proteins were digested with trypsin."
         mismatch = root / "mismatch.txt"
         mismatch.write_text("unrelated manuscript")
         manifest.write_text(
@@ -459,6 +523,7 @@ def main() -> int:
     p.add_argument("--publication-manifest", type=Path)
     p.add_argument("--output", type=Path)
     p.add_argument("--annotations-root", type=Path)
+    p.add_argument("--design-discovery-root", type=Path)
     p.add_argument("--seed-graph", type=Path)
     p.add_argument("--v053-audit", type=Path)
     p.add_argument("--explicit-row-mapping-manifest", type=Path)

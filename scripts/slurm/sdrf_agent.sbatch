@@ -14,9 +14,13 @@
 #   EXTRA_BINDS       space-separated host directories to bind (for example for PARSE_SDRF)
 #   RESOLVED_SDRF_DIR, DESIGN_DISCOVERY_DIR, PRIDEQC_WORK_DIR,
 #   BASE_MODEL (default qwen3.6:27b), MODEL (default qwen3.6:27b-t0),
-#   VALIDATOR_TEMPLATE (parse_sdrf template, default single-cell; for example ms-proteomics),
-#   TEMPLATES (sdrf-agent --templates: single-cell (default), auto, or a list),
+#   VALIDATOR_TEMPLATE (parse_sdrf template, default ms-proteomics; auto mode uses
+#   each accession's declared templates),
+#   TEMPLATES (sdrf-agent --templates: auto (default), single-cell, or a list),
 #   SINGULARITY_MODULE (module to load, for example singularityce/4.1.0),
+#   PRIDE_SCP_TOOLS_DIR (optional staged Python source-materialization tools),
+#   SOURCE_MATERIALIZATION=1 (run depositor/search/header materializers before
+#   the agent; requires PRIDE_SCP_TOOLS_DIR),
 #   DESIGN_LEGEND=1 (run the design legend step), ONTOLOGY_LABELS (label TSV from
 #   tools/export_ontology_labels.py, for the legend's ontology gate)
 #
@@ -35,8 +39,14 @@ set -euo pipefail
 PARSE_SDRF=${PARSE_SDRF:-parse_sdrf}
 BASE_MODEL=${BASE_MODEL:-qwen3.6:27b}
 MODEL=${MODEL:-qwen3.6:27b-t0}
-VALIDATOR_TEMPLATE=${VALIDATOR_TEMPLATE:-single-cell}
-TEMPLATES=${TEMPLATES:-single-cell}
+VALIDATOR_TEMPLATE=${VALIDATOR_TEMPLATE:-ms-proteomics}
+TEMPLATES=${TEMPLATES:-auto}
+# Bundles produced by prepare_hpc_semantic_inputs.py may contain the optional
+# accession-scoped manuscript cache. Use it unless the caller supplied a
+# different design-discovery directory explicitly.
+if [ -z "${DESIGN_DISCOVERY_DIR:-}" ] && [ -d "$INPUT_BUNDLE/design_discovery" ]; then
+  DESIGN_DISCOVERY_DIR="$INPUT_BUNDLE/design_discovery"
+fi
 if [ -n "${SINGULARITY_MODULE:-}" ]; then module load "$SINGULARITY_MODULE"; fi
 if command -v apptainer >/dev/null 2>&1; then
   CONTAINER_BIN=apptainer
@@ -50,6 +60,29 @@ command -v ss >/dev/null 2>&1 || { echo "ERROR: ss (iproute2) is required to ver
 
 LOGS=$OUT/logs
 mkdir -p "$OUT" "$LOGS"
+ANNOTATIONS=$INPUT_BUNDLE/annotations
+if [ "${SOURCE_MATERIALIZATION:-}" = 1 ] && [ -n "${PRIDE_SCP_TOOLS_DIR:-}" ]; then
+  ANNOTATIONS=$OUT/annotations
+  mkdir -p "$ANNOTATIONS"
+  if [ -d "$INPUT_BUNDLE/annotations" ]; then
+    cp -a "$INPUT_BUNDLE/annotations/." "$ANNOTATIONS/"
+  fi
+  python3 "$PRIDE_SCP_TOOLS_DIR/fetch_depositor_sources.py" \
+    --snapshot "$INPUT_BUNDLE/snapshot" \
+    --accessions-file "$ACCESSIONS" \
+    --annotations-dir "$ANNOTATIONS" \
+    --reuse > "$LOGS/depositor_sources.log" 2>&1
+  python3 "$PRIDE_SCP_TOOLS_DIR/fetch_search_parameters.py" \
+    --snapshot "$INPUT_BUNDLE/snapshot" \
+    --accessions-file "$ACCESSIONS" \
+    --annotations-dir "$ANNOTATIONS" \
+    --reuse > "$LOGS/search_parameters.log" 2>&1
+  python3 "$PRIDE_SCP_TOOLS_DIR/raw_header_instruments.py" \
+    --snapshot "$INPUT_BUNDLE/snapshot" \
+    --accessions-file "$ACCESSIONS" \
+    --annotations-dir "$ANNOTATIONS" \
+    --workers "${SOURCE_MATERIALIZATION_WORKERS:-8}" > "$LOGS/raw_header_instruments.log" 2>&1
+fi
 TEMP=$(mktemp -d "${SLURM_TMPDIR:-${TMPDIR:-/tmp}}/pride-scp-sdrf-XXXXXX")
 SERVER_PID=
 cleanup() {
@@ -71,10 +104,11 @@ BINDS=()
 declare -A BOUND=()
 BIN_DIR=
 if [ -f "$PRIDE_SCP_BIN" ]; then BIN_DIR=$(dirname "$PRIDE_SCP_BIN"); fi
-for d in "$INPUT_BUNDLE" "$OUT" "$(dirname "$ACCESSIONS")" "$TEMP" \
+if [ -n "${PRIDE_SCP_TOOLS_DIR:-}" ]; then PRIDE_SCP_TOOLS_DIR=$(cd "$PRIDE_SCP_TOOLS_DIR" && pwd -P); fi
+for d in "$INPUT_BUNDLE" "$OUT" "$ANNOTATIONS" "$(dirname "$ACCESSIONS")" "$TEMP" \
          ${RESOLVED_SDRF_DIR:+"$RESOLVED_SDRF_DIR"} ${DESIGN_DISCOVERY_DIR:+"$DESIGN_DISCOVERY_DIR"} \
          ${PRIDEQC_WORK_DIR:+"$PRIDEQC_WORK_DIR"} ${ONTOLOGY_LABELS:+"$(dirname "$ONTOLOGY_LABELS")"} \
-         ${BIN_DIR:+"$BIN_DIR"} ${EXTRA_BINDS:-}; do
+         ${PRIDE_SCP_TOOLS_DIR:+"$PRIDE_SCP_TOOLS_DIR"} ${BIN_DIR:+"$BIN_DIR"} ${EXTRA_BINDS:-}; do
   [ -n "${BOUND[$d]:-}" ] && continue
   BOUND[$d]=1
   BINDS+=(--bind "$d:$d")
@@ -82,6 +116,7 @@ done
 AGENT_ENV=()
 [ "${DESIGN_LEGEND:-}" = 1 ] && AGENT_ENV+=("PRIDE_SCP_DESIGN_LEGEND=1")
 [ -n "${ONTOLOGY_LABELS:-}" ] && AGENT_ENV+=("PRIDE_SCP_ONTOLOGY_LABELS=$ONTOLOGY_LABELS")
+[ -n "${PRIDE_SCP_TOOLS_DIR:-}" ] && AGENT_ENV+=("PRIDE_SCP_TOOLS_DIR=$PRIDE_SCP_TOOLS_DIR")
 CLI=("$CONTAINER_BIN" exec --cleanenv "${BINDS[@]}" "$PRIDE_SCP_SIF" /usr/bin/env "HOME=$TEMP/home" "${AGENT_ENV[@]}")
 
 # The validator must run inside the container, so check it there.
@@ -144,7 +179,7 @@ set +e
   --accessions-file "$ACCESSIONS" \
   --snapshot "$INPUT_BUNDLE/snapshot" \
   --publication-manifest "$INPUT_BUNDLE/publication_manifest.tsv" \
-  --annotations-dir "$INPUT_BUNDLE/annotations" \
+  --annotations-dir "$ANNOTATIONS" \
   "${OPTIONAL[@]}" \
   --output "$OUT" \
   --model "$MODEL" --ollama-url "http://$HOST/api/generate" --timeout 1200 \

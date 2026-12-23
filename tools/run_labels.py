@@ -68,6 +68,7 @@ def blocks(rows: list[list[str]]) -> list[list[list[str]]]:
 LABEL_HEADER = re.compile(
     r"(?i)(?:^|[ ._])(?:condition|experiment|replicate|sample|group|label|treatment|fraction|tissue|genotype)(?:$|[ ._])"
 )
+TREATMENT_HEADER = re.compile(r"(?i)(?:antibiotic|drug|treatment|tetracyclin|medium)")
 
 
 def acquisitions(known: dict[str, str]) -> set[str]:
@@ -86,6 +87,14 @@ def repository_view(known: dict[str, str]) -> dict[str, str]:
     return {low: name for low, name in known.items() if f"{low}.zip" not in known}
 
 
+def short_token_only(value: str, known: dict[str, str], stems: dict[str, str]) -> bool:
+    """True when a value resolves only through a short sample token."""
+    return (
+        rows_tool.resolve_explicit(value, known, stems) is None
+        and rows_tool.resolve_short_token(value, stems) is not None
+    )
+
+
 def resolve(value: str, known: dict[str, str], stems: dict[str, str]) -> str | None:
     found = rows_tool.resolve(value, known, stems)
     if found:
@@ -98,8 +107,9 @@ def acquisition_file_column(
     rows: list[list[str]], known: dict[str, str], stems: dict[str, str], runs: set[str]
 ) -> tuple[int, int] | None:
     """(header row, column) of the column that names the most run files (at
-    least three, and at least half of its values)."""
-    best, best_hits = None, 0
+    least three, and at least half of its values). Explicit filename matches
+    outrank short sample-token matches."""
+    best, best_hits = None, (0, 0)
     width = max((len(r) for r in rows[:2000]), default=0)
     for col in range(width):
         first = next(
@@ -109,9 +119,13 @@ def acquisition_file_column(
         if first is None:
             continue
         values = [r[col] for r in rows[first:first + 2000] if col < len(r) and r[col].strip()]
-        hits = sum(1 for v in values if resolve(v, known, stems) in runs)
-        if hits >= 3 and hits * 2 >= len(values) and hits > best_hits:
-            best, best_hits = (first - 1, col), hits
+        explicit, hits = rows_tool.column_file_hits(
+            values,
+            lambda v: resolve(v, known, stems) in runs,
+            lambda v: resolve(v, known, stems) in runs and not short_token_only(v, known, stems),
+        )
+        if hits >= 3 and hits * 2 >= len(values) and (explicit, hits) > best_hits:
+            best, best_hits = (first - 1, col), (explicit, hits)
     return best
 
 
@@ -159,7 +173,10 @@ def table_labels(rows: list[list[str]], known: dict[str, str], stems: dict[str, 
             if len(values) != 1:
                 continue
             value = next(iter(values))
-            if value.lower() in BLANK or len(value) > MAX_VALUE_CHARS:
+            blank = value.lower() in BLANK and not (
+                value == "-" and TREATMENT_HEADER.search(header[c])
+            )
+            if blank or len(value) > MAX_VALUE_CHARS:
                 continue
             out.append((data_file, header[c], value, first_row[data_file]))
     # A column that varies within a file for most files is not a run label.
@@ -176,7 +193,7 @@ def table_labels(rows: list[list[str]], known: dict[str, str], stems: dict[str, 
         # numbers are measurements (MaxQuant summary.txt), not labels.
         # Numbers mean something only under a label header (replicate,
         # fraction, sample); other number columns are search statistics.
-        numeric = all(NUMBER.fullmatch(v) for v in values)
+        numeric = all(NUMBER.fullmatch(v) for v in values if v != "-")
         if len(values) < 2 or (numeric and (len(values) > MAX_NUMERIC_LABELS or not LABEL_HEADER.search(name))):
             bad.add(name)
     return [t for t in out if t[1] not in bad]

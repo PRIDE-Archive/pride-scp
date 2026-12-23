@@ -97,13 +97,25 @@ pub(crate) fn apply_file_named_acquisition_rows(
         protocol
             .iter()
             .filter(|item| {
-                let hay = item.text.to_ascii_lowercase();
+                let hay = item.text.to_ascii_lowercase().replace('_', " ");
                 terms.iter().any(|term| hay.contains(term))
             })
             .map(|item| item.id.clone())
             .collect::<Vec<_>>()
     };
     let normalized_text = text.replace('_', " ");
+    let prm_refs = || {
+        protocol
+            .iter()
+            .filter(|item| {
+                let normalized = item.text.replace('_', " ");
+                Regex::new(r"(?i)\bprm\b|parallel[- ]reaction monitoring")
+                    .is_ok_and(|re| re.is_match(&normalized))
+            })
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>()
+    };
+
     let dia_pasef = normalized_text.contains("dia-pasef")
         && (normalized_text.contains("py diaid") || normalized_text.contains("pydiaid"));
     let dda_pasef = normalized_text.contains("dda-pasef");
@@ -112,6 +124,9 @@ pub(crate) fn apply_file_named_acquisition_rows(
     let swath_file =
         Regex::new(r"(?i)(?:^|[_\-.])sw(?:[_\-.]|$)").expect("static SW filename token regex");
     let swath = normalized_text.contains("swath") && normalized_text.contains("srm");
+    let prm = Regex::new(r"(?i)\bprm\b|parallel[- ]reaction monitoring")
+        .expect("static PRM protocol regex")
+        .is_match(&normalized_text);
     let mut applied = 0usize;
     let mut sources = BTreeSet::new();
     for row in rows.iter_mut() {
@@ -133,6 +148,14 @@ pub(crate) fn apply_file_named_acquisition_rows(
             )
         } else if swath && swath_file.is_match(&name) {
             ("Data-independent acquisition", refs(&["swath", "srm"]))
+        } else if prm
+            && Regex::new(r"(?i)(^|[^a-z0-9])prm(?:r+)?([^a-z0-9]|$)")
+                .is_ok_and(|re| re.is_match(&name))
+        {
+            (
+                "NT=Parallel reaction monitoring;AC=PRIDE:0000629",
+                prm_refs(),
+            )
         } else {
             continue;
         };
@@ -257,6 +280,27 @@ mod tests {
     }
 
     #[test]
+    fn file_names_with_prm_tokens_use_matching_protocol_evidence() {
+        let headers = vec![
+            "comment[proteomics data acquisition method]".into(),
+            "comment[data file]".into(),
+        ];
+        let mut rows = vec![
+            vec!["not available".into(), "000_Full_PRM_C18.raw".into()],
+            vec!["not available".into(), "000_Full_PRMr_C18.raw".into()],
+            vec!["not available".into(), "000_Full_PRMrr_C18.raw".into()],
+        ];
+        let evidence = vec![item(
+            "P",
+            "Peptides were specifically monitored using LC-MS and parallel-reaction monitoring.",
+        )];
+        let issues = apply_file_named_acquisition_rows(&headers, &mut rows, &evidence);
+        assert_eq!(issues.len(), 1);
+        assert!(rows
+            .iter()
+            .all(|row| { row[0] == "NT=Parallel reaction monitoring;AC=PRIDE:0000629" }));
+    }
+    #[test]
     fn file_names_without_protocol_are_left_unresolved() {
         let headers = vec![
             "comment[proteomics data acquisition method]".into(),
@@ -324,5 +368,61 @@ mod tests {
         rows[0][0] = "Data-independent acquisition".into();
         rows[1][0] = "Data-independent acquisition".into();
         assert!(apply_library_dda_sample_dia_rows(&h, &mut rows, &[item("E1", SPLIT)]).is_empty());
+    }
+    #[allow(non_snake_case)]
+    #[test]
+    fn cr_7GWlnz_prm_filename_boundary() {
+        let headers = vec![
+            "comment[proteomics data acquisition method]".into(),
+            "comment[data file]".into(),
+        ];
+        let mut rows = vec![
+            vec!["not available".into(), "000_Full_PRM_C18.raw".into()],
+            vec!["not available".into(), "000_Full_PRMT5_C18.raw".into()],
+            vec!["not available".into(), "000_Full_PRMrr_C18.raw".into()],
+        ];
+        let evidence = vec![
+            EvidenceItem {
+                id: "PRM-EVIDENCE".into(),
+                source_kind: "pride_project".into(),
+                source_label: "sampleProcessingProtocol".into(),
+                text: "Peptides were specifically monitored using parallel-reaction monitoring."
+                    .into(),
+            },
+            EvidenceItem {
+                id: "PRMT5-EVIDENCE".into(),
+                source_kind: "pride_project".into(),
+                source_label: "dataProcessingProtocol".into(),
+                text: "PRMT5 kinase abundance was measured in the processed data.".into(),
+            },
+        ];
+        let issues = apply_file_named_acquisition_rows(&headers, &mut rows, &evidence);
+        assert_eq!(issues.len(), 1);
+        assert!(rows[0][0].contains("Parallel reaction monitoring"));
+        assert_eq!(rows[1][0], "not available");
+        assert!(rows[2][0].contains("Parallel reaction monitoring"));
+        assert!(issues[0].message.contains("PRM-EVIDENCE"));
+        assert!(!issues[0].message.contains("PRMT5-EVIDENCE"));
+    }
+
+    #[allow(non_snake_case)]
+    #[test]
+    fn cr_7IGpOA_normalizes_underscores_for_each_prm_item() {
+        let headers = vec![
+            "comment[proteomics data acquisition method]".into(),
+            "comment[data file]".into(),
+        ];
+        let mut rows = vec![
+            vec!["not available".into(), "run_PRM_1.raw".into()],
+            vec!["not available".into(), "run_PRMT5_1.raw".into()],
+        ];
+        let evidence = vec![item("P", "Acquisition used LC_PRM_MS.")];
+        let issues = apply_file_named_acquisition_rows(&headers, &mut rows, &evidence);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(
+            rows[0][0],
+            "NT=Parallel reaction monitoring;AC=PRIDE:0000629"
+        );
+        assert_eq!(rows[1][0], "not available");
     }
 }

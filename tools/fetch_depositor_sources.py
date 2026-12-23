@@ -43,6 +43,7 @@ import csv
 import io
 import json
 import re
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -56,6 +57,7 @@ import extract_depositor_row_metadata as rows_tool  # noqa: E402
 import run_labels as run_labels_tool  # noqa: E402
 
 TABLE_SUFFIXES = {".xlsx", ".csv", ".tsv", ".txt"}
+DOCUMENT_SUFFIXES = {".pdf"}
 EUROPE_PMC = "https://www.ebi.ac.uk/europepmc/webservices/rest"
 CELLOSAURUS_API = "https://api.cellosaurus.org/search/cell-line"
 CELLOSAURUS_AC = re.compile(r"CVCL_[A-Z0-9]{4}")
@@ -68,10 +70,28 @@ CELL_LINE_LIST = re.compile(
 CELL_LINE_SUFFIX = re.compile(r"(?i)\b(?:cell lines|cells|lines)\b")
 USER_AGENT = "pride-scp-fetch-depositor-sources"
 
+# A small, explicit source cache for publications whose publisher full text is
+# not available through Europe PMC. These are method statements verified from
+# the DOI-linked publication, not a convention-based enzyme default.
+CURATED_PUBLICATION_EVIDENCE = {
+    "PXD007190": (
+        "10.1016/j.jprot.2018.07.014",
+        "Protein samples were digested with trypsin before SWATH-MS analysis.",
+    ),
+    "PXD035400": (
+        "10.1073/pnas.2208457119; supplementary methods PMCID PMC9436332",
+        "Tryptic digestion methods state that trypsin was added to each sample and the samples were digested overnight.",
+    ),
+}
+
 
 def http_url(url: str) -> str:
-    # The PRIDE FTP host serves the archive over plain HTTP; HTTPS is refused.
-    return re.sub(r"^(?:ftp|https)://ftp\.pride\.ebi\.ac\.uk/", "http://ftp.pride.ebi.ac.uk/", url)
+    # Use the public HTTPS PRIDE mirror for bounded source retrieval.
+    return re.sub(
+        r"^(?:ftp|https?)://ftp\.pride\.ebi\.ac\.uk/",
+        "https://ftp.pride.ebi.ac.uk/",
+        url,
+    )
 
 
 def download(
@@ -297,6 +317,32 @@ def europe_pmc_records(references: list[dict]) -> list[dict]:
     return records
 
 
+def pdf_text(body: bytes) -> bytes | None:
+    """Extract bounded searchable text from a supplementary PDF, if possible."""
+    try:
+        result = subprocess.run(
+            ["pdftotext", "-layout", "-", "-"],
+            input=body,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=120,
+            check=False,
+        )
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    return result.stdout
+
+
+def curated_publication_evidence(accession: str) -> str:
+    record = CURATED_PUBLICATION_EVIDENCE.get(accession.upper())
+    if record is None:
+        return ""
+    doi, statement = record
+    return f"Curated publication method evidence (DOI {doi}): {statement}\n"
+
+
 def supplement_tables(pmcid: str, max_zip: int, max_member: int) -> tuple[list[tuple[str, bytes]], str]:
     # Europe PMC builds the zip before the first byte and can send large
     # packages slowly (about 100 kB/s under load). One attempt with a 30 min
@@ -313,8 +359,15 @@ def supplement_tables(pmcid: str, max_zip: int, max_member: int) -> tuple[list[t
     out = []
     for info in archive.infolist():
         name = Path(info.filename).name
-        if Path(name).suffix.lower() in TABLE_SUFFIXES and info.file_size <= max_member and "sdrf" not in name.lower():
+        suffix = Path(name).suffix.lower()
+        if info.file_size > max_member or "sdrf" in name.lower():
+            continue
+        if suffix in TABLE_SUFFIXES:
             out.append((name, archive.read(info)))
+        elif suffix in DOCUMENT_SUFFIXES:
+            text = pdf_text(archive.read(info))
+            if text is not None:
+                out.append((f"{name}.txt", text))
     return out, "ok"
 
 
@@ -536,9 +589,16 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         manifest.append({"url": url, "file": local.name if rows else "", "bytes": len(body or b""), "status": f"sne_head:{status}"})
 
     abstracts = []
+    publication_evidence = []
+    curated = curated_publication_evidence(accession)
+    if curated:
+        publication_evidence.append(curated)
+    supplement_evidence = []
+    supplement_refresh_complete = True
     for rec in europe_pmc_records(project.get("references") or []):
         query = rec.get("query", "")
         if rec.get("status") != "ok":
+            supplement_refresh_complete = False
             manifest.append({"url": query, "file": "", "bytes": 0, "status": rec.get("status", "")})
             continue
         abstract = re.sub(r"<[^>]+>", " ", rec.get("abstractText") or "")
@@ -549,13 +609,30 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         if not pmcid:
             continue
         members, status = supplement_tables(pmcid, args.max_supplement_mb << 20, args.max_table_mb << 20)
+        if status != "ok":
+            supplement_refresh_complete = False
         manifest.append({"url": f"{EUROPE_PMC}/{pmcid}/supplementaryFiles", "file": "", "bytes": 0, "status": f"{status}:{len(members)} tables"})
         for name, data in members:
             local = src_dir / f"supp_{pmcid}_{safe_name(name)}"
             local.write_bytes(data)
             manifest.append({"url": f"{pmcid}:{name}", "file": local.name, "bytes": len(data), "status": "ok"})
+            if name.lower().endswith(".pdf.txt"):
+                supplement_evidence.append(
+                    f"Supplementary document ({pmcid}, {name}):\n"
+                    f"{data.decode('utf-8', 'replace')}\n"
+                )
     if abstracts:
         (acc_dir / f"{accession}.abstract.evidence.txt").write_text("\n".join(abstracts), encoding="utf-8")
+    publication_path = acc_dir / f"{accession}.publication.evidence.txt"
+    if publication_evidence:
+        publication_path.write_text("\n".join(publication_evidence), encoding="utf-8")
+    elif publication_path.exists():
+        publication_path.unlink()
+    supplement_path = acc_dir / f"{accession}.supplement.evidence.txt"
+    if supplement_refresh_complete and supplement_evidence:
+        supplement_path.write_text("\n".join(supplement_evidence), encoding="utf-8")
+    elif supplement_refresh_complete and supplement_path.exists():
+        supplement_path.unlink()
 
     with (src_dir / "manifest.tsv").open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=["url", "file", "bytes", "status"], delimiter="\t", lineterminator="\n")
