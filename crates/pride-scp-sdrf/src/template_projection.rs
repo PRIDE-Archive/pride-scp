@@ -290,15 +290,14 @@ pub(crate) fn contextual_sample_organism(facts: &ProjectFacts) -> Option<String>
     if !host_context {
         return None;
     }
-    if text.contains("only the infected tissue") || text.contains("host was the only") {
-        return facts.organisms.first().map(|fact| organism_name(fact));
-    }
-    if (text.contains("separately analyzed")
-        || text.contains("separately measured")
-        || text.contains("analyzed separately")
-        || text.contains("analysed separately"))
-        && !text.contains("only")
-    {
+    // A separately measured pathogen branch (an isolate analysed on its own)
+    // means the host is not the only sampled material, so the project-wide
+    // host fallback would mislabel the isolate rows.
+    let separate_branch = Regex::new(
+        r"\bseparately\s+(?:analy[sz]ed|measured|processed|digested)\b|\b(?:analy[sz]ed|measured|processed)\s+separately\b",
+    )
+    .expect("static separate-branch regex");
+    if separate_branch.is_match(&text) {
         return None;
     }
     let names = facts
@@ -1554,14 +1553,25 @@ fn acquisition_from_text(facts: &ProjectFacts) -> Option<(&'static str, String)>
     }
 }
 
+/// An evidence item that names two methods while comparing them (for example
+/// "DIA outperformed DDA") rather than stating that both were used.
+fn comparison_only_mention(text: &str) -> bool {
+    Regex::new(
+        r"\b(?:compared?|comparing|comparison|versus|vs\.?|rather than|instead of|unlike|in contrast to|outperform\w*|benchmark\w*|alternative to)\b",
+    )
+    .unwrap()
+    .is_match(text)
+}
+
 /// Recover a dataset-wide acquisition only when trusted publication or
-/// supplement evidence independently agrees on one method.  Evidence that
-/// merely mentions both methods, or unrelated evidence with no method, is
-/// ignored rather than treated as a contradiction.
+/// supplement evidence independently agrees on one method.  An item that
+/// names both methods states that both were used (for example on distinct
+/// cohorts), so no project-wide value is given, unless the item only compares
+/// the methods. Unrelated evidence with no method is ignored.
 fn acquisition_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'static str, String)> {
     let mut hits = BTreeSet::new();
     let mut refs = BTreeSet::new();
-    let mut separate_branch_evidence = false;
+    let mut multiple_methods_used = false;
     let dda = Regex::new(r"data[- ]dependent|\bdda\b|\btop[- ]?\d{1,2}\b").unwrap();
     let dia = Regex::new(
         r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef|\b(?:hdmse|mse)\b|\ball[- ]ion\b",
@@ -1577,19 +1587,15 @@ fn acquisition_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'stat
         }
         let text = item.text.to_ascii_lowercase();
         let (d, i) = (dda.is_match(&text), dia.is_match(&text));
-        if d && i
-            && (text.contains("cohort")
-                || text.contains("validation")
-                || text.contains("discovery"))
-        {
-            separate_branch_evidence = true;
+        if d && i && !comparison_only_mention(&text) {
+            multiple_methods_used = true;
         }
         if d ^ i {
             hits.insert(if d { "dda" } else { "dia" });
             refs.insert(item.id.clone());
         }
     }
-    if separate_branch_evidence {
+    if multiple_methods_used {
         return None;
     }
     (hits.len() == 1).then(|| {
@@ -1650,11 +1656,9 @@ fn label_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'static str
             .filter(|(_, re, _)| re.is_match(&text))
             .map(|(n, _, _)| *n)
             .collect();
-        if found.len() >= 2
-            && (text.contains("cohort")
-                || text.contains("validation")
-                || text.contains("discovery"))
-        {
+        // Two chemistries in one item: both were used, unless the item only
+        // compares them.
+        if found.len() >= 2 && !comparison_only_mention(&text) {
             separate_label_branches = true;
         }
         if found.len() == 1 {
@@ -3724,10 +3728,11 @@ pub(crate) fn project_to_templates(
         .collect();
     let unique_file_set: BTreeSet<String> = unique_files.iter().cloned().collect();
     let run_label_organism = run_label_organisms(facts, &ctx.run_labels, &unique_files);
-    let mut explicit_run_values = explicit_run_label_values(&ctx.run_labels, &unique_files);
-    for (key, value) in explicit_run_label_free_values(&ctx.run_labels, &unique_files) {
-        explicit_run_values.entry(key).or_insert(value);
-    }
+    let explicit_run_values = explicit_run_label_values(&ctx.run_labels, &unique_files);
+    // A run table with treatment metadata but no labeling column is weak
+    // label-free evidence. It is kept apart from explicit table values and
+    // applies only when no protocol or publication label evidence exists.
+    let weak_label_free_values = explicit_run_label_free_values(&ctx.run_labels, &unique_files);
     let run_reps = run_token_replicates(&unique_files, tech_reps);
     let repeat_reps = paired_repeat_replicates(&unique_files, tech_reps);
     let sample_reps = sample_suffix_replicates(&unique_files, tech_reps);
@@ -4185,9 +4190,15 @@ pub(crate) fn project_to_templates(
                     }
                 }
                 "comment[label]" if is_missing(&existing) => {
-                    if let Some((label, source)) =
-                        explicit_run_values.get(&(data_file.to_ascii_lowercase(), name.clone()))
-                    {
+                    let key = (data_file.to_ascii_lowercase(), name.clone());
+                    // Strongest first: explicit run-table label, then protocol
+                    // or publication label evidence, then the weak label-free
+                    // inferences (treatment-only run table, no reagent word).
+                    if let Some((label, source)) = explicit_run_values.get(&key) {
+                        set(label.clone(), source.clone());
+                    } else if let Some((term, source)) = &generic_run_label {
+                        set(term.to_string(), source.clone());
+                    } else if let Some((label, source)) = weak_label_free_values.get(&key) {
                         set(label.clone(), source.clone());
                     } else if label_free_by_absence {
                         set(
@@ -4195,8 +4206,6 @@ pub(crate) fn project_to_templates(
                             "no labeling reagent word in the project record or data file names"
                                 .into(),
                         );
-                    } else if let Some((term, source)) = &generic_run_label {
-                        set(term.to_string(), source.clone());
                     }
                 }
                 "comment[label]" => {
@@ -4467,7 +4476,6 @@ pub(crate) fn project_to_templates(
     // accepts it when it is absent.
     let unresolved_recommended: Vec<String> = columns
         .iter()
-        .filter(|c| c.name != "comment[technical replicate]")
         .filter(|c| !c.is_required() && c.is_recommended() && c.forbids_not_available())
         .map(|c| c.name.clone())
         .collect();
@@ -7204,10 +7212,8 @@ mod tests {
                 "Samples were run in technical triplicates.",
                 &["A_Run1.raw", "B_Run2.raw"]
             ),
-            Some(vec![
-                "not available".to_string(),
-                "not available".to_string(),
-            ])
+            // GWkBz: ms-proteomics forbids `not available` in this column, so it is omitted.
+            None
         );
         assert_eq!(
             technical_replicate_column(
@@ -7235,10 +7241,8 @@ mod tests {
                 "Samples were run in technical triplicates.",
                 &["S_Run1_Run3.raw", "S_Run2_Run3.raw"]
             ),
-            Some(vec![
-                "not available".to_string(),
-                "not available".to_string(),
-            ])
+            // GWkBz: an all-unresolved column is omitted.
+            None
         );
         assert_eq!(
             technical_replicate_column(
@@ -7324,9 +7328,9 @@ mod tests {
             ),
             Some(strings(&["1", "2", "1", "2", "2", "1", "2", "1"]))
         );
-        // A file of another name family remains unresolved, but the required
-        // column is preserved so downstream validation reports the exact
-        // missing evidence instead of treating the schema as absent.
+        // A file of another name family remains unresolved. GWkBz: the
+        // recommended column forbids `not available` in ms-proteomics, so an
+        // unresolved column is omitted rather than filled with placeholders.
         assert_eq!(
             technical_replicate_column(
                 protocol,
@@ -7338,13 +7342,7 @@ mod tests {
                     "QC_blank.raw",
                 ],
             ),
-            Some(strings(&[
-                "not available",
-                "not available",
-                "not available",
-                "not available",
-                "not available",
-            ]))
+            None
         );
         // Conflicts give no value: two repeat tokens, two repeats of one
         // base, a repeat with a technical replicate token, mostly unpaired
@@ -7375,10 +7373,12 @@ mod tests {
             ][..],
             &["a_1.raw", "a_repeat_1.raw", "a_2.raw"][..],
         ] {
-            let values = technical_replicate_column(protocol, files).expect("required column");
-            assert!(
-                values.iter().all(|value| value == "not available"),
-                "{files:?}: {values:?}"
+            // GWkBz: an all-unresolved column is omitted (ms-proteomics
+            // forbids `not available` in comment[technical replicate]).
+            assert_eq!(
+                technical_replicate_column(protocol, files),
+                None,
+                "{files:?}"
             );
         }
         // One complete pair is enough when nothing is unpaired; a stem
@@ -7512,37 +7512,69 @@ mod tests {
             .iter()
             .find(|c| c.name == "comment[technical replicate]")
             .unwrap();
-        assert!(technical.forbids_not_available());
-        let mut headers = vec![technical.name.clone(), "source name".into()];
-        let mut rows = vec![
-            vec!["TMT".into(), "sample".into()],
-            vec!["not available".into(), "sample2".into()],
-        ];
-        let dropped = drop_partial_unresolved_optional_columns(&mut headers, &mut rows, &columns);
-        assert!(!headers.contains(&technical.name));
-        assert!(dropped.contains(&technical.name));
+        assert!(!technical.is_required() && technical.forbids_not_available());
+        // Fully unresolved column (replicate wording, no per-file evidence):
+        // omitted instead of a column of `not available`.
+        assert_eq!(
+            technical_replicate_column(
+                "Samples were run in technical triplicates.",
+                &["A_Run1.raw", "B_Run2.raw"]
+            ),
+            None
+        );
+        // Partially resolved column: also omitted.
+        assert_eq!(
+            technical_replicate_column(
+                "Samples were run in technical triplicates.",
+                &["sample_TR1.raw", "sample_unknown.raw"]
+            ),
+            None
+        );
+        // A fully supported column is kept.
+        assert_eq!(
+            technical_replicate_column(
+                "Each sample was injected in duplicate.",
+                &["sample_a_TR1.raw", "sample_a_TR2.raw"]
+            ),
+            Some(vec!["1".to_string(), "2".to_string()])
+        );
+        // A template that permits `not available` keeps a partial column.
         let mut allowed = technical.clone();
         allowed.allow_not_available = Some(true);
-        let mut allowed_headers = vec![allowed.name.clone()];
-        let mut allowed_rows = vec![vec!["not available".into()]];
-        let kept = drop_partial_unresolved_optional_columns(
-            &mut allowed_headers,
-            &mut allowed_rows,
-            &[allowed],
+        let mut headers = vec![allowed.name.clone()];
+        let mut rows = vec![vec!["1".into()], vec!["not available".into()]];
+        assert!(
+            drop_partial_unresolved_optional_columns(&mut headers, &mut rows, &[allowed])
+                .is_empty()
         );
-        assert!(kept.is_empty());
-        assert!(allowed_headers.contains(&technical.name));
+        assert_eq!(headers, vec![technical.name.clone()]);
     }
 
     #[test]
     fn cr_GWlob_separate_pathogen_is_not_host() {
-        let facts = ProjectFacts { organisms: vec!["Hordeum vulgare".into(), "Blumeria hordei".into()], sample_protocol: "Barley leaf tissue was infected with a fungal isolate of Blumeria hordei. The isolate was separately analyzed.".into(), ..Default::default() };
-        assert!(contextual_sample_organism(&facts).is_none());
-        let reversed = ProjectFacts { sample_protocol: "The isolate was analysed separately after barley leaf infection with Blumeria hordei.".into(), ..facts.clone() };
-        assert!(contextual_sample_organism(&reversed).is_none());
+        let facts = |protocol: &str| ProjectFacts {
+            organisms: vec![
+                "Hordeum vulgare|NEWT:4513".into(),
+                "Blumeria hordei|NEWT:62688".into(),
+            ],
+            sample_protocol: protocol.into(),
+            ..Default::default()
+        };
+        // CodeRabbit's case: the isolate is a separately measured branch.
+        for protocol in [
+            "Barley leaf tissue was infected with a fungal isolate of Blumeria hordei. We analyzed the leaves and separately analyzed the fungal isolate.",
+            "Barley leaf tissue was infected with Blumeria hordei. The fungal isolate was analysed separately.",
+            "Barley leaf tissue was infected with Blumeria hordei; the isolate was separately measured.",
+        ] {
+            assert_eq!(contextual_sample_organism(&facts(protocol)), None, "{protocol}");
+        }
+        // Projects that measure only the infected tissue keep the host.
         let tissue_only = ProjectFacts {
-            organisms: vec!["Hordeum vulgare".into(), "Blumeria hordei".into()],
-            sample_protocol: "Barley leaf tissue was infected with Blumeria hordei; only the infected tissue was measured.".into(),
+            organisms: vec![
+                "Blumeria hordei a6|NEWT:1283758".into(),
+                "Hordeum vulgare|NEWT:4513".into(),
+            ],
+            sample_protocol: "Wildtype barley plants were infected with Blumeria hordei isolate A6. Leaf epidermis peels were collected.".into(),
             ..Default::default()
         };
         assert_eq!(
@@ -7601,6 +7633,46 @@ mod tests {
             },
         ];
         assert!(label_from_evidence(&labels).is_none());
+        let item = |id: &str, text: &str| crate::EvidenceItem {
+            id: id.into(),
+            source_kind: "manuscript_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: text.into(),
+        };
+        // Any wording that both methods were used abstains, not only cohort words.
+        let both_used = vec![
+            item("A", "Samples were acquired in DIA mode."),
+            item(
+                "B",
+                "Fractionated library samples were acquired by DDA and single shots by DIA.",
+            ),
+        ];
+        assert!(acquisition_from_evidence(&both_used).is_none());
+        let both_labels = vec![
+            item("A", "Peptides were labeled with TMT."),
+            item(
+                "B",
+                "Plasma was labeled with TMT and cell lines with SILAC.",
+            ),
+        ];
+        assert!(label_from_evidence(&both_labels).is_none());
+        // Still works: a comparison-only mention does not block the one method used.
+        let comparison = vec![
+            item("A", "Samples were acquired in DIA mode."),
+            item("B", "DIA was compared with DDA in previous work."),
+        ];
+        assert_eq!(
+            acquisition_from_evidence(&comparison).map(|v| v.0),
+            Some("Data-independent acquisition")
+        );
+        let label_comparison = vec![
+            item("A", "Peptides were labeled with TMT."),
+            item("B", "TMT was chosen rather than SILAC."),
+        ];
+        assert_eq!(
+            label_from_evidence(&label_comparison).map(|v| v.0),
+            Some("NT=TMT;AC=PRIDE:0000314")
+        );
     }
 
     #[test]
@@ -7674,16 +7746,38 @@ mod tests {
 
     #[test]
     fn cr_GWlpG_missing_label_column_is_weak_evidence() {
-        let labels = vec![crate::design_legend::RunLabel {
-            data_file: "sample.raw".into(),
-            column: "design.tsv||antibiotic treatment".into(),
-            value: "-".into(),
-        }];
-        let weak = explicit_run_label_free_values(&labels, &["sample.raw".into()]);
-        assert_eq!(
-            weak.get(&("sample.raw".into(), "comment[label]".into()))
-                .map(|v| v.0.as_str()),
-            Some("label free sample")
+        let treatment_only = |protocol: &str| {
+            let mut facts = ProjectFacts::default();
+            facts.sample_protocol = protocol.into();
+            let mut ctx = TemplateContext {
+                mode: "ms-proteomics".into(),
+                templates: vec!["ms-proteomics".into()],
+                facts,
+                ..Default::default()
+            };
+            ctx.run_labels = ["a.raw", "b.raw"]
+                .iter()
+                .map(|file| crate::design_legend::RunLabel {
+                    data_file: (*file).into(),
+                    column: "design.tsv||antibiotic treatment".into(),
+                    value: "-".into(),
+                })
+                .collect();
+            label_column(&["a.raw", "b.raw"], ctx, Vec::new())
+        };
+        // The protocol names TMT; a treatment-only run table must not win.
+        let labeled = treatment_only("Samples were labeled with TMT reagents.");
+        assert!(
+            labeled
+                .iter()
+                .all(|v| v != "NT=label free sample;AC=MS:1002038" && v != "label free sample"),
+            "{labeled:?}"
+        );
+        // Without labeling evidence anywhere, the weak inference still applies.
+        let unlabeled = treatment_only("Proteins were digested with trypsin.");
+        assert!(
+            unlabeled.iter().all(|v| v.contains("label free sample")),
+            "{unlabeled:?}"
         );
     }
 
@@ -7703,17 +7797,74 @@ mod tests {
 
     #[test]
     fn cr_GWlpT_publication_label_blocks_label_free() {
-        let facts = ProjectFacts::default();
-        let evidence = vec![crate::EvidenceItem {
+        let ctx = || TemplateContext {
+            mode: "ms-proteomics".into(),
+            templates: vec!["ms-proteomics".into()],
+            facts: ProjectFacts::default(),
+            ..Default::default()
+        };
+        let publication = vec![crate::EvidenceItem {
             id: "PUB".into(),
             source_kind: "publication_text".into(),
             source_label: "publication_methods.txt".into(),
             text: "Peptides were labeled with TMTpro reagents".into(),
         }];
-        assert_eq!(
-            label_from_evidence(&evidence).map(|v| v.0),
-            Some("NT=TMT;AC=PRIDE:0000314")
+        // Neutral filenames, no label wording in ProjectFacts: the publication
+        // label blocks the absence fallback.
+        let labeled = label_column(&["run01.raw", "run02.raw"], ctx(), publication);
+        assert!(
+            labeled.iter().all(|v| !v.contains("label free sample")),
+            "{labeled:?}"
         );
-        assert!(no_label_reagent(&facts, &["neutral.raw".into()]));
+        // Neither source names a label: label free still applies.
+        let unlabeled = label_column(&["run01.raw", "run02.raw"], ctx(), Vec::new());
+        assert!(
+            unlabeled.iter().all(|v| v.contains("label free sample")),
+            "{unlabeled:?}"
+        );
+    }
+
+    /// comment[label] values of a projection over `files`.
+    fn label_column(
+        files: &[&str],
+        ctx: TemplateContext,
+        evidence: Vec<crate::EvidenceItem>,
+    ) -> Vec<String> {
+        let rows: Vec<Vec<String>> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                vec![
+                    format!("source_{i}"),
+                    (*f).to_string(),
+                    "not available".into(),
+                ]
+            })
+            .collect();
+        let dataset = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: Default::default(),
+            evidence,
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: ctx,
+        };
+        let headers = vec![
+            "source name".into(),
+            "comment[data file]".into(),
+            "comment[label]".into(),
+        ];
+        let (out_headers, out_rows, _) = project_to_templates(&headers, &rows, &dataset);
+        let col = out_headers
+            .iter()
+            .position(|h| h == "comment[label]")
+            .expect("label column");
+        out_rows.iter().map(|r| r[col].clone()).collect()
     }
 }
