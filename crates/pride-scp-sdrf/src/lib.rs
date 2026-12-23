@@ -25481,52 +25481,122 @@ mod v18_generalization_tests {
 
     #[test]
     fn cr_7gedqz_instrument_typo_alias_agreement() {
-        let eclipse = BTreeMap::from([
-            (String::from("orbitapeclipse"), false),
-            (String::from("orbitrapeclipse"), true),
-        ]);
-        let lumos = BTreeMap::from([
-            (String::from("orbitrapfusionlmos"), false),
-            (String::from("orbitrapfusionlumos"), true),
-        ]);
-        let exploris = BTreeMap::from([
-            (String::from("orbitrapeploris480"), false),
-            (String::from("orbitrapexploris480"), true),
-        ]);
-        let conflict = BTreeMap::from([
-            (String::from("orbitrapeclipse"), true),
-            (String::from("orbitrapexploris480"), false),
-        ]);
-        assert!(instrument_typo_pair(&eclipse));
-        assert!(instrument_typo_pair(&lumos));
-        assert!(instrument_typo_pair(&exploris));
-        assert!(!instrument_typo_pair(&conflict));
+        for (tag, typo, term) in [
+            (
+                "eclipse",
+                "NT=Orbitap Eclipse",
+                "NT=Orbitrap Eclipse;AC=MS:1003029",
+            ),
+            (
+                "lumos",
+                "NT=Orbitrap Fusion Lumo",
+                "NT=Orbitrap Fusion Lumos;AC=MS:1002416",
+            ),
+            (
+                "exploris",
+                "NT=Orbitrap Exploris 48",
+                "NT=Orbitrap Exploris 480;AC=MS:1003375",
+            ),
+        ] {
+            let root = scratch(&format!("cr_gedqz_{tag}"));
+            let header = "accession\tdata_file\tfield\tvalue\tsource_file\n";
+            fs::write(
+                root.join("PXD000001/PXD000001.depositor.row_metadata.tsv"),
+                format!("{header}PXD000001\ta.raw\tinstrument\t{typo}\tmeta.tsv\n"),
+            )
+            .unwrap();
+            fs::write(
+                root.join("PXD000001/PXD000001.raw_header.row_metadata.tsv"),
+                format!("{header}PXD000001\ta.raw\tinstrument\t{term}\ta.raw\n"),
+            )
+            .unwrap();
+            let values =
+                load_depositor_row_values(&root, "PXD000001", &[raw("a.raw", "RAW")], &[]).unwrap();
+            assert_eq!(values.len(), 1);
+            assert_eq!(values[0].value, term);
+            let _ = fs::remove_dir_all(root);
+        }
+        let root = scratch("cr_gedqz_conflict");
+        let header = "accession\tdata_file\tfield\tvalue\tsource_file\n";
+        fs::write(
+            root.join("PXD000001/PXD000001.depositor.row_metadata.tsv"),
+            format!("{header}PXD000001\ta.raw\tinstrument\tNT=Orbitap Eclipse\tmeta.tsv\n"),
+        )
+        .unwrap();
+        fs::write(root.join("PXD000001/PXD000001.raw_header.row_metadata.tsv"), format!("{header}PXD000001\ta.raw\tinstrument\tNT=Orbitrap Exploris 480;AC=MS:1003028\ta.raw\n")).unwrap();
+        let values =
+            load_depositor_row_values(&root, "PXD000001", &[raw("a.raw", "RAW")], &[]).unwrap();
+        assert!(values.is_empty());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn cr_7ghy_k_missing_accession_abstains() {
-        let evidence = vec![item(
-            "name",
-            "pride_project",
-            "project:instruments[0].name",
-            "Q Exactive",
-        )];
-        let result = structured_project_cv_term(&evidence, "instruments", &["ms:"]);
-        assert!(result.is_none());
-        assert!(structured_project_cv_term(&[], "instruments", &["ms:"]).is_none());
+        let evidence = vec![
+            item(
+                "n1",
+                "pride_project",
+                "project:instruments[0].name",
+                "Q Exactive",
+            ),
+            item(
+                "a1",
+                "pride_project",
+                "project:instruments[0].accession",
+                "MS:1001911",
+            ),
+            item(
+                "n2",
+                "pride_project",
+                "project:instruments[1].name",
+                "Orbitrap Elite",
+            ),
+        ];
+        assert!(structured_project_cv_term(&evidence, "instruments", &["ms:"]).is_none());
+        let single = vec![
+            item(
+                "n",
+                "pride_project",
+                "project:instruments[0].name",
+                "Q Exactive",
+            ),
+            item(
+                "a",
+                "pride_project",
+                "project:instruments[0].accession",
+                "MS:1001911",
+            ),
+        ];
+        assert_eq!(
+            structured_project_cv_term(&single, "instruments", &["ms:"])
+                .unwrap()
+                .0,
+            "NT=Q Exactive;AC=MS:1001911"
+        );
     }
 
     #[test]
     fn cr_7gedq3_raw_header_provenance_survives_agreement() {
-        let value = serialized_instrument_value("Orbitap Eclipse");
-        assert!(value.to_ascii_lowercase().contains("eclipse"));
-        let exact = serialized_instrument_value("Orbitrap Eclipse");
-        assert!(exact.to_ascii_lowercase().contains("eclipse"));
-        assert_ne!(value, "not available");
-        assert_ne!(value, "");
-        assert!(serialized_instrument_value("Orbitrap Lumos").contains("Lumos"));
+        let root = scratch("cr_gedq3_loader");
+        let header = "accession\tdata_file\tfield\tvalue\tsource_file\n";
+        fs::write(root.join("PXD000001/PXD000001.depositor.row_metadata.tsv"), format!("{header}PXD000001\tsample_02_FS_50.raw\tinstrument\tNT=Orbitrap Eclipse\tmeta.tsv\n")).unwrap();
+        fs::write(root.join("PXD000001/PXD000001.raw_header.row_metadata.tsv"), format!("{header}PXD000001\tsample_02_FS_50.raw\tinstrument\tNT=Orbitrap Eclipse;AC=MS:1003029\traw\n")).unwrap();
+        let values = load_depositor_row_values(
+            &root,
+            "PXD000001",
+            &[raw("sample.raw", "RAW")],
+            &[ArchiveMemberListing {
+                archive_file: "sample.raw".into(),
+                member_data_file: "sample_02_FS_50.raw".into(),
+                listing_status: "true".into(),
+            }],
+        )
+        .unwrap();
+        assert!(values
+            .iter()
+            .any(|value| value.value.contains("MS:1003029")));
+        let _ = fs::remove_dir_all(root);
     }
-
     #[test]
     fn cr_7gedq5_negated_enzyme_is_not_preserved() {
         let values = serialized_cleavage_agent_values(
