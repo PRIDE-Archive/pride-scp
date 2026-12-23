@@ -162,6 +162,13 @@ class PublicationEnzymes(unittest.TestCase):
             {TRYPSIN, LYSC},
         )
 
+    def test_cr_7IGpOq_positive_digestion_survives_comparison(self):
+        text = "Samples were digested with trypsin instead of Lys-C."
+        values = SEARCH.publication_enzyme_values(text)
+        self.assertIn(TRYPSIN, values)
+        self.assertNotIn(LYSC, values)
+        self.assertEqual(SEARCH.publication_enzyme_values("Unlike samples digested with trypsin, these samples were not digested."), set())
+
 
 class FastaReportOrganism(unittest.TestCase):
     """GWlpl: a mixed FASTA keeps the report ambiguous."""

@@ -660,4 +660,35 @@ mod tests {
         );
         std::fs::remove_file(path).unwrap();
     }
+
+    #[test]
+    fn cr_7IGpOU_publication_pool_conflict_abstains() {
+        let path = std::env::temp_dir().join(format!("pool-conflict-{}", std::process::id()));
+        std::fs::write(&path, "Table 2\n1 A 126 POOL1 tissue\n2 B 127 POOL1 tissue\n3 C 128 POOL1 tissue\n4 D 129 POOL1 tissue\n5 E 130 POOL1 tissue\n6 F 131 POOL1 tissue\n").unwrap();
+        let facts = ProjectFacts {
+            sample_protocol: "TMT 6-plex, 126: A, 127: B, 128: C, 129: D, 130: E, 131: F".into(),
+            ..Default::default()
+        };
+        let headers = [
+            "source name",
+            "assay name",
+            "comment[data file]",
+            "comment[label]",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+        let rows = vec![vec![
+            "pool".into(),
+            "assay".into(),
+            "POOL1.raw".into(),
+            "".into(),
+        ]];
+        let (_, issues) =
+            expand_multiplex_rows(&headers, &rows, &facts, &[path.display().to_string()]).unwrap();
+        assert!(issues
+            .iter()
+            .any(|i| i.code == "template_multiplex_sample_map_unresolved"));
+        std::fs::remove_file(path).unwrap();
+    }
 }

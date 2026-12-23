@@ -7880,4 +7880,64 @@ mod tests {
             .expect("label column");
         out_rows.iter().map(|r| r[col].clone()).collect()
     }
+
+    #[test]
+    fn cr_7IGpOb_condition_column_does_not_become_acquisition_label() {
+        let labels = vec![
+            crate::design_legend::RunLabel {
+                data_file: "run.raw".into(),
+                column: "design.tsv||Condition".into(),
+                value: "control".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "run.raw".into(),
+                column: "design.tsv||Condition".into(),
+                value: "drug".into(),
+            },
+        ];
+        assert!(!explicit_run_label_values(&labels, &["run.raw".into()])
+            .contains_key(&("run.raw".into(), "comment[label]".into())));
+        let valid = vec![crate::design_legend::RunLabel {
+            data_file: "run.raw".into(),
+            column: "design.tsv||Label".into(),
+            value: "TMT126".into(),
+        }];
+        assert_eq!(
+            explicit_run_label_values(&valid, &["run.raw".into()]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn cr_7IGpOg_longest_instrument_model_wins() {
+        let facts = ProjectFacts {
+            sample_protocol: "Tandem-mass-tag acquisitions used Orbitrap Fusion Lumos".into(),
+            instruments: vec![
+                "Orbitrap Fusion|MS:1002416".into(),
+                "Orbitrap Fusion Lumos|MS:1002732".into(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            branch_instrument_from_protocol(&facts, "sample_TMT.raw"),
+            None
+        );
+    }
+
+    #[test]
+    fn cr_7IGpOk_nmr_exclusion_precedes_generic_label() {
+        let facts = ProjectFacts {
+            description: "NMR spectroscopy of 15N labeled protein preceded LC-MS".into(),
+            ..Default::default()
+        };
+        assert_eq!(generic_run_label(&facts, &[]), None);
+        let genuine = ProjectFacts {
+            description: "The analyzed protein was labeled with 15N".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            generic_run_label(&genuine, &[]).map(|v| v.0),
+            Some("NT=isotope labeling;AC=PRIDE:0000310")
+        );
+    }
 }
