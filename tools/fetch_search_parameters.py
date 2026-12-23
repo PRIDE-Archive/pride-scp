@@ -1180,7 +1180,9 @@ def read_mzid_head(url: str, size: int, gz: bool, limit: int) -> bytes:
 def file_url(item: dict) -> str:
     urls = [loc.get("value", "") for loc in item.get("publicFileLocations", [])]
     url = next((u for u in urls if u.startswith("ftp://")), "") or next(iter(urls), "")
-    return archives.https_url(url).replace(" ", "%20")
+    if url.startswith("https://"):
+        return url.replace(" ", "%20")
+    return archives.http_url(url).replace(" ", "%20")
 
 
 def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.Namespace) -> dict:
