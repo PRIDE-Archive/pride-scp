@@ -25399,7 +25399,9 @@ mod v18_generalization_tests {
         let absent = "Pooled liver tissue; no cell type was isolated";
         assert_eq!(serialized_cell_type_value(absent), "not applicable");
         let concrete = "Pooled liver tissue; no specific cell type was isolated in the pilot, but hepatocytes were isolated for these samples";
-        assert_ne!(serialized_cell_type_value(concrete), "not applicable");
+        let concrete_value = serialized_cell_type_value(concrete);
+        assert_ne!(concrete_value, "not applicable");
+        assert_eq!(concrete_value, concrete);
         assert_eq!(serialized_cell_type_value("hepatocyte"), "hepatocyte");
     }
 
@@ -25472,6 +25474,29 @@ mod v18_generalization_tests {
             ),
         ];
         assert!(structured_project_cv_term(&single, "organisms", &["ncbitaxon:"]).is_some());
+        let missing_accession = vec![item(
+            "n",
+            "pride_project",
+            "project:organisms[0].name",
+            "human",
+        )];
+        assert!(
+            structured_project_cv_term(&missing_accession, "organisms", &["ncbitaxon:"]).is_none()
+        );
+        assert!(structured_project_cv_term(&evidence, "organisms", &["ncbitaxon:"]).is_none());
+    }
+
+    #[test]
+    fn cr_7ghy_k_missing_accession_abstains() {
+        let evidence = vec![item(
+            "name",
+            "pride_project",
+            "project:instruments[0].name",
+            "Q Exactive",
+        )];
+        let result = structured_project_cv_term(&evidence, "instruments", &["ms:"]);
+        assert!(result.is_none());
+        assert!(structured_project_cv_term(&[], "instruments", &["ms:"]).is_none());
     }
 
     #[test]
@@ -25481,6 +25506,8 @@ mod v18_generalization_tests {
         let exact = serialized_instrument_value("Orbitrap Eclipse");
         assert!(exact.to_ascii_lowercase().contains("eclipse"));
         assert_ne!(value, "not available");
+        assert_ne!(value, "");
+        assert!(serialized_instrument_value("Orbitrap Lumos").contains("Lumos"));
     }
 
     #[test]
