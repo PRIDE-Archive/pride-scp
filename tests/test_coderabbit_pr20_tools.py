@@ -163,10 +163,9 @@ class PublicationEnzymes(unittest.TestCase):
         )
 
     def test_cr_7IGpOq_positive_digestion_survives_comparison(self):
-        text = "Samples were digested with trypsin instead of Lys-C."
-        values = SEARCH.publication_enzyme_values(text)
-        self.assertIn(TRYPSIN, values)
-        self.assertNotIn(LYSC, values)
+        for cue in ("instead of", "rather than", "compared with"):
+            values = SEARCH.publication_enzyme_values(f"Samples were digested with trypsin {cue} Lys-C.")
+            self.assertEqual(values, {TRYPSIN})
         self.assertEqual(SEARCH.publication_enzyme_values("Unlike samples digested with trypsin, these samples were not digested."), set())
         self.assertEqual(SEARCH.publication_enzyme_values("The samples were digested with trypsin."), {TRYPSIN})
 

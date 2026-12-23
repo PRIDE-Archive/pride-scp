@@ -408,13 +408,13 @@ def publication_enzyme_values(text: str) -> set[str]:
     for clause in re.split(r"(?<=[.;,:])\s+|\n+", text):
         # A comparison clause ("Unlike samples digested with trypsin, ...")
         # describes other samples, not the deposited ones.
-        if PUBLICATION_COMPARISON_CUE.search(clause):
-            # In "digested with trypsin instead of Lys-C", the comparison
-            # excludes only the alternative, not the positive digestion claim.
-            if re.search(r"(?i)\binstead\s+of\b", clause):
-                clause = re.sub(r"(?i)\binstead\s+of\b.*", "", clause)
-            else:
+        comparison = PUBLICATION_COMPARISON_CUE.search(clause)
+        if comparison:
+            # A leading comparison describes other samples. A trailing cue
+            # excludes only the alternative that follows a positive claim.
+            if not clause[: comparison.start()].strip():
                 continue
+            clause = clause[: comparison.start()]
         hits = {term for term, pattern in PUBLICATION_ENZYME_PATTERNS.items() if pattern.search(clause)}
         # A positive digestion statement that names an enzyme without a
         # supported term leaves the sample enzyme unresolved.
