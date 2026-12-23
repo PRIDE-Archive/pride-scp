@@ -290,7 +290,11 @@ pub(crate) fn contextual_sample_organism(facts: &ProjectFacts) -> Option<String>
     if !host_context {
         return None;
     }
-    if text.contains("separately analyzed") || text.contains("separately measured") {
+    if text.contains("separately analyzed")
+        || text.contains("separately measured")
+        || text.contains("analyzed separately")
+        || text.contains("analysed separately")
+    {
         return None;
     }
     let names = facts
@@ -1553,6 +1557,7 @@ fn acquisition_from_text(facts: &ProjectFacts) -> Option<(&'static str, String)>
 fn acquisition_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'static str, String)> {
     let mut hits = BTreeSet::new();
     let mut refs = BTreeSet::new();
+    let mut separate_branch_evidence = false;
     let dda = Regex::new(r"data[- ]dependent|\bdda\b|\btop[- ]?\d{1,2}\b").unwrap();
     let dia = Regex::new(
         r"data[- ]independent|\bdia\b|\bswath\b|dia-pasef|\b(?:hdmse|mse)\b|\ball[- ]ion\b",
@@ -1568,10 +1573,20 @@ fn acquisition_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'stat
         }
         let text = item.text.to_ascii_lowercase();
         let (d, i) = (dda.is_match(&text), dia.is_match(&text));
+        if d && i
+            && (text.contains("cohort")
+                || text.contains("validation")
+                || text.contains("discovery"))
+        {
+            separate_branch_evidence = true;
+        }
         if d ^ i {
             hits.insert(if d { "dda" } else { "dia" });
             refs.insert(item.id.clone());
         }
+    }
+    if separate_branch_evidence {
+        return None;
     }
     (hits.len() == 1).then(|| {
         if hits.contains("dda") {
@@ -1616,6 +1631,7 @@ fn label_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'static str
     ];
     let mut hits = BTreeSet::new();
     let mut refs = BTreeSet::new();
+    let mut separate_label_branches = false;
     for item in evidence {
         let source = format!("{} {}", item.source_kind, item.source_label).to_ascii_lowercase();
         if !(source.contains("publication")
@@ -1630,12 +1646,19 @@ fn label_from_evidence(evidence: &[crate::EvidenceItem]) -> Option<(&'static str
             .filter(|(_, re, _)| re.is_match(&text))
             .map(|(n, _, _)| *n)
             .collect();
+        if found.len() >= 2
+            && (text.contains("cohort")
+                || text.contains("validation")
+                || text.contains("discovery"))
+        {
+            separate_label_branches = true;
+        }
         if found.len() == 1 {
             hits.insert(found[0]);
             refs.insert(item.id.clone());
         }
     }
-    if hits.len() != 1 {
+    if separate_label_branches || hits.len() != 1 {
         return None;
     }
     let name = hits.iter().next().copied().unwrap();
@@ -1651,6 +1674,31 @@ fn instrument_term(fact: &str) -> Option<String> {
     accession
         .starts_with("MS:")
         .then(|| format!("NT={};AC={accession}", name_of(fact)))
+}
+
+fn protocol_instrument_term(clause: &str) -> Option<String> {
+    let models = [
+        ("q-exactive hf-x", "Q Exactive HF-X", "MS:1002877"),
+        ("q exactive hf-x", "Q Exactive HF-X", "MS:1002877"),
+        (
+            "orbitrap fusion lumos",
+            "Orbitrap Fusion Lumos",
+            "MS:1002732",
+        ),
+        ("orbitrap eclipse", "Orbitrap Eclipse", "MS:1003029"),
+        (
+            "orbitrap exploris 480",
+            "Orbitrap Exploris 480",
+            "MS:1003028",
+        ),
+        ("q exactive plus", "Q Exactive Plus", "MS:1002634"),
+        ("q exactive", "Q Exactive", "MS:1001911"),
+    ];
+    models.iter().find_map(|(needle, name, accession)| {
+        clause
+            .contains(needle)
+            .then(|| format!("NT={name};AC={accession}"))
+    })
 }
 
 /// Instrument named by an explicit protocol branch and an unambiguous file
@@ -1678,15 +1726,7 @@ pub(crate) fn branch_instrument_from_protocol(
     let tmt_instruments = protocol
         .split(['.', ';', '!'])
         .filter(|clause| clause.contains("tandem-mass-tag") || clause.contains("tmt"))
-        .filter_map(|clause| {
-            if clause.contains("q-exactive hf-x") || clause.contains("q exactive hf-x") {
-                Some("NT=Q Exactive HF-X;AC=MS:1002877".to_string())
-            } else if clause.contains("orbitrap fusion lumos") {
-                Some("NT=Orbitrap Fusion Lumos;AC=MS:1002732".to_string())
-            } else {
-                None
-            }
-        })
+        .filter_map(|clause| protocol_instrument_term(clause))
         .collect::<BTreeSet<_>>();
     if tmt_instruments.len() > 1 {
         return None;
@@ -2716,10 +2756,12 @@ fn singleton_technical_replicates(
     files: &[String],
     repeated: &HashMap<String, String>,
     injection_tech_reps: bool,
+    declared: Option<u32>,
 ) -> HashMap<String, String> {
     if !injection_tech_reps || repeated.is_empty() {
         return HashMap::new();
     }
+    let expected_family_size = declared.unwrap_or(3) as usize;
     let mut incomplete_family_members = BTreeSet::new();
     let mut families = BTreeMap::<String, Vec<String>>::new();
     let semantic_candidate =
@@ -2743,7 +2785,7 @@ fn singleton_technical_replicates(
         }
     }
     for members in families.values() {
-        if !members.is_empty() && members.len() < 3 {
+        if !members.is_empty() && members.len() < expected_family_size {
             incomplete_family_members.extend(members.iter().cloned());
         }
     }
@@ -3710,6 +3752,7 @@ pub(crate) fn project_to_templates(
         &unique_files,
         &proven_tech_reps,
         injection_tech_reps || technical_replicate_mentioned,
+        declared_tech_reps.flatten(),
     );
     let archive_bundle_reps = archive_bundle_technical_replicates(
         &unique_files,
@@ -7389,7 +7432,7 @@ mod tests {
         .map(String::from)
         .collect::<Vec<_>>();
         let repeated = semantic_filename_replicates(&files, true, Some(3));
-        let singletons = singleton_technical_replicates(&files, &repeated, true);
+        let singletons = singleton_technical_replicates(&files, &repeated, true, Some(3));
         assert_eq!(
             repeated.get("HFX25-5000_A_1.raw").map(String::as_str),
             Some("1")
@@ -7399,6 +7442,14 @@ mod tests {
             Some("3")
         );
         assert!(!singletons.contains_key("HFX25-5000_Other_2.raw"));
+        let duplicate_files = vec![
+            "A.raw".into(),
+            "A_2.raw".into(),
+            "B.raw".into(),
+            "B_2.raw".into(),
+        ];
+        let duplicate_reps = repeated_suffix_replicates(&duplicate_files, true, Some(2));
+        assert_eq!(duplicate_reps.get("A_2.raw").map(String::as_str), Some("2"));
     }
 
     #[test]
@@ -7492,13 +7543,37 @@ mod tests {
 
     #[test]
     fn cr_GWloy_mixed_cohort_methods_remain_unresolved() {
-        let evidence = vec![crate::EvidenceItem {
-            id: "E".into(),
-            source_kind: "manuscript_text".into(),
-            source_label: "methods".into(),
-            text: "Discovery cohort by DDA and validation cohort by DIA".into(),
-        }];
+        let evidence = vec![
+            crate::EvidenceItem {
+                id: "DDA".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "dda_methods".into(),
+                text: "The discovery cohort was acquired by DDA.".into(),
+            },
+            crate::EvidenceItem {
+                id: "MIX".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "mixed_methods".into(),
+                text: "We acquired the discovery cohort by DDA and the validation cohort by DIA."
+                    .into(),
+            },
+        ];
         assert!(acquisition_from_evidence(&evidence).is_none());
+        let labels = vec![
+            crate::EvidenceItem {
+                id: "TMT".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "tmt_methods".into(),
+                text: "Samples were labeled with TMT.".into(),
+            },
+            crate::EvidenceItem {
+                id: "MIX2".into(),
+                source_kind: "manuscript_text".into(),
+                source_label: "mixed_labels".into(),
+                text: "The discovery cohort used TMT and the validation cohort used SILAC.".into(),
+            },
+        ];
+        assert!(label_from_evidence(&labels).is_none());
     }
 
     #[test]
