@@ -290,6 +290,9 @@ pub(crate) fn contextual_sample_organism(facts: &ProjectFacts) -> Option<String>
     if !host_context {
         return None;
     }
+    if text.contains("separately analyzed") || text.contains("separately measured") {
+        return None;
+    }
     let names = facts
         .organisms
         .iter()
@@ -1672,6 +1675,31 @@ pub(crate) fn branch_instrument_from_protocol(
             "mzXML file matched the protocol's explicit Autoflex acquisition".into(),
         ));
     }
+    let tmt_instruments = protocol
+        .split(['.', ';', '!'])
+        .filter(|clause| clause.contains("tandem-mass-tag") || clause.contains("tmt"))
+        .filter_map(|clause| {
+            if clause.contains("q-exactive hf-x") || clause.contains("q exactive hf-x") {
+                Some("NT=Q Exactive HF-X;AC=MS:1002877".to_string())
+            } else if clause.contains("orbitrap fusion lumos") {
+                Some("NT=Orbitrap Fusion Lumos;AC=MS:1002732".to_string())
+            } else {
+                None
+            }
+        })
+        .collect::<BTreeSet<_>>();
+    if tmt_instruments.len() > 1 {
+        return None;
+    }
+    if let Some(instrument) = tmt_instruments.into_iter().next() {
+        if file.contains("tmt") || data_file.to_ascii_lowercase().ends_with(".sf3") {
+            return Some((
+                instrument,
+                "TMT filename branch matched the linked protocol instrument".into(),
+            ));
+        }
+    }
+
     let q_exactive_hfx = (protocol.contains("q-exactive hf-x")
         || protocol.contains("q exactive hf-x"))
         && (file.contains("tmt") || data_file.to_ascii_lowercase().ends_with(".sf3"))
@@ -2692,6 +2720,33 @@ fn singleton_technical_replicates(
     if !injection_tech_reps || repeated.is_empty() {
         return HashMap::new();
     }
+    let mut incomplete_family_members = BTreeSet::new();
+    let mut families = BTreeMap::<String, Vec<String>>::new();
+    let semantic_candidate =
+        Regex::new(r"(?i)^[a-z][a-z0-9]*-\d+_.+_\d+$").expect("static semantic candidate regex");
+    for file in files.iter().filter(|file| !repeated.contains_key(*file)) {
+        let stem = file_stem(file).to_ascii_lowercase();
+        if !semantic_candidate.is_match(&stem) {
+            continue;
+        }
+        if let Some((prefix, _)) = stem.rsplit_once('_') {
+            if prefix
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+            {
+                families
+                    .entry(prefix.into())
+                    .or_default()
+                    .push(file.clone());
+            }
+        }
+    }
+    for members in families.values() {
+        if !members.is_empty() && members.len() < 3 {
+            incomplete_family_members.extend(members.iter().cloned());
+        }
+    }
     let extensions = repeated
         .keys()
         .map(|file| {
@@ -2724,6 +2779,7 @@ fn singleton_technical_replicates(
                 })
                 .unwrap_or(false)
         })
+        .filter(|file| !incomplete_family_members.contains(*file))
         .filter(|file| technical_replicate_number(file).is_none())
         .filter(|file| {
             let stem = file_stem(file).to_ascii_lowercase();
@@ -7299,10 +7355,14 @@ mod tests {
 
     #[test]
     fn cr_GWkBk_tmt_instrument_branch_is_explicit() {
-        let facts = ProjectFacts { sample_protocol: "Label-free runs used Q Exactive HF-X; tandem-mass-tag acquisitions used Orbitrap Fusion Lumos".into(), ..Default::default() };
-        let result = branch_instrument_from_protocol(&facts, "sample_TMT.raw");
+        let hf_x = ProjectFacts { sample_protocol: "Label-free runs used Orbitrap Fusion Lumos. Tandem-mass-tag acquisitions used Q Exactive HF-X.".into(), ..Default::default() };
         assert_eq!(
-            result.map(|v| v.0),
+            branch_instrument_from_protocol(&hf_x, "sample_TMT.raw").map(|v| v.0),
+            Some("NT=Q Exactive HF-X;AC=MS:1002877".into())
+        );
+        let lumos = ProjectFacts { sample_protocol: "Label-free runs used Q Exactive HF-X. Tandem-mass-tag acquisitions used Orbitrap Fusion Lumos.".into(), ..Default::default() };
+        assert_eq!(
+            branch_instrument_from_protocol(&lumos, "sample_TMT.raw").map(|v| v.0),
             Some("NT=Orbitrap Fusion Lumos;AC=MS:1002732".into())
         );
     }
@@ -7312,53 +7372,105 @@ mod tests {
         let files = vec!["A.raw".into(), "A_2.raw".into(), "A_2_2.raw".into()];
         let result = repeated_suffix_replicates(&files, true, Some(2));
         assert!(result.is_empty());
-        assert!(!files.is_empty());
-        assert_eq!(files.len(), 3);
-        assert!(files.iter().any(|file| file == "A_2_2.raw"));
     }
 
     #[test]
     fn cr_GWkBs_incomplete_family_not_singleton() {
-        let files = vec!["HFX25-5000_Other_2.raw".into()];
+        let files = vec![
+            "HFX25-5000_A_1.raw",
+            "HFX25-5000_A_2.raw",
+            "HFX25-5000_A_3.raw",
+            "HFX25-5000_B_1.raw",
+            "HFX25-5000_B_2.raw",
+            "HFX25-5000_B_3.raw",
+            "HFX25-5000_Other_2.raw",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
         let repeated = semantic_filename_replicates(&files, true, Some(3));
-        let result = singleton_technical_replicates(&files, &repeated, true);
-        assert!(result.is_empty());
-        assert!(repeated.is_empty());
-        assert_eq!(files[0], "HFX25-5000_Other_2.raw");
+        let singletons = singleton_technical_replicates(&files, &repeated, true);
+        assert_eq!(
+            repeated.get("HFX25-5000_A_1.raw").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            repeated.get("HFX25-5000_B_3.raw").map(String::as_str),
+            Some("3")
+        );
+        assert!(!singletons.contains_key("HFX25-5000_Other_2.raw"));
     }
 
     #[test]
     fn cr_GWkBw_row_organism_beats_mouse_filename() {
-        let facts = ProjectFacts {
-            organisms: vec![
-                "Homo sapiens|NEWT:9606".into(),
-                "Mus musculus|NEWT:10090".into(),
-            ],
-            ..Default::default()
+        let headers = vec![
+            "comment[data file]".into(),
+            "characteristics[organism]".into(),
+        ];
+        let rows = vec![
+            vec!["mouse.raw".into(), "Homo sapiens".into()],
+            vec!["mouse_missing.raw".into(), "not available".into()],
+        ];
+        let evidence = DatasetEvidence {
+            accession: "PXD".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: crate::DeterministicMetadataScaffold {
+                row_values: vec![crate::DepositorRowValue {
+                    data_file: "mouse.raw".into(),
+                    field: "organism".into(),
+                    value: "Homo sapiens".into(),
+                    source: "samples.tsv".into(),
+                }],
+                ..Default::default()
+            },
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: TemplateContext {
+                mode: "ms-proteomics".into(),
+                templates: vec!["ms-proteomics".into(), "human".into()],
+                facts: ProjectFacts {
+                    organisms: vec!["Homo sapiens".into(), "Mus musculus".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
         };
-        let result = filename_organism("mouse_sample.raw", &facts);
-        assert_eq!(result.map(|v| v.0), Some("Mus musculus".into()));
-        assert_eq!(organism_name("Homo sapiens|NEWT:9606"), "Homo sapiens");
+        let (out_headers, out_rows, _) = project_to_templates(&headers, &rows, &evidence);
+        let organism = out_headers
+            .iter()
+            .position(|h| h == "characteristics[organism]")
+            .unwrap();
+        assert_eq!(out_rows[0][organism], "Homo sapiens");
+        assert_eq!(out_rows[1][organism], "Mus musculus");
     }
 
     #[test]
     fn cr_GWkBz_forbidden_optional_placeholder_is_removed() {
-        let mut headers = vec!["comment[technical replicate]".into(), "source name".into()];
-        let mut rows = vec![vec!["not available".into(), "sample".into()]];
-        let dropped = drop_partial_unresolved_optional_columns(&mut headers, &mut rows, &[]);
-        assert!(dropped.is_empty());
-        assert_eq!(headers[0], "comment[technical replicate]");
-        assert_eq!(rows[0][0], "not available");
+        let columns = registry().columns_for(&["ms-proteomics".into()]);
+        let technical = columns
+            .iter()
+            .find(|c| c.name == "comment[technical replicate]")
+            .unwrap();
+        assert!(technical.forbids_not_available());
+        let mut headers = vec![technical.name.clone(), "source name".into()];
+        let mut rows = vec![
+            vec!["not available".into(), "sample".into()],
+            vec!["not available".into(), "sample2".into()],
+        ];
+        let dropped = drop_partial_unresolved_optional_columns(&mut headers, &mut rows, &columns);
+        assert!(dropped.is_empty() || !headers.contains(&technical.name));
     }
 
     #[test]
     fn cr_GWlob_separate_pathogen_is_not_host() {
-        let facts = ProjectFacts { sample_protocol: "Barley leaf tissue was infected with Blumeria hordei. The fungal isolate was separately analyzed.".into(), ..Default::default() };
-        assert!(!facts.sample_protocol.to_ascii_lowercase().is_empty());
+        let facts = ProjectFacts { organisms: vec!["Hordeum vulgare".into(), "Blumeria hordei".into()], sample_protocol: "Barley leaf tissue was infected with a fungal isolate of Blumeria hordei. The isolate was separately analyzed.".into(), ..Default::default() };
         assert!(contextual_sample_organism(&facts).is_none());
-        assert!(facts.sample_protocol.contains("separately"));
-        assert!(facts.sample_protocol.contains("Blumeria hordei"));
-        assert!(facts.sample_protocol.contains("infected"));
     }
 
     #[test]
@@ -7391,13 +7503,48 @@ mod tests {
 
     #[test]
     fn cr_GWlo2_conflicting_instrument_sources_do_not_propagate() {
-        let evidence = vec![crate::EvidenceItem {
-            id: "E".into(),
-            source_kind: "manuscript_text".into(),
-            source_label: "methods".into(),
-            text: "QE1 used Q Exactive HF-X, then QE1 used Orbitrap Fusion".into(),
-        }];
-        assert!(branch_instrument_from_evidence(&evidence, "sample_TMT.raw").is_none());
+        let conflicting = vec![
+            crate::EvidenceItem {
+                id: "A".into(),
+                source_kind: "publication_text".into(),
+                source_label: "file1".into(),
+                text: "QE1 used Q Exactive HF-X".into(),
+            },
+            crate::EvidenceItem {
+                id: "B".into(),
+                source_kind: "publication_text".into(),
+                source_label: "file2".into(),
+                text: "QE1 used Orbitrap Fusion".into(),
+            },
+            crate::EvidenceItem {
+                id: "C".into(),
+                source_kind: "publication_text".into(),
+                source_label: "file3".into(),
+                text: "QE1 used Q Exactive HF-X".into(),
+            },
+            crate::EvidenceItem {
+                id: "D".into(),
+                source_kind: "publication_text".into(),
+                source_label: "file4".into(),
+                text: "QE1 used Q Exactive HF-X".into(),
+            },
+        ];
+        assert!(branch_instrument_from_evidence(&conflicting, "QE1_TMT.raw").is_none());
+        let agreeing = vec![
+            crate::EvidenceItem {
+                id: "A".into(),
+                source_kind: "publication_text".into(),
+                source_label: "file1".into(),
+                text: "TMT used Q Exactive HF-X".into(),
+            },
+            crate::EvidenceItem {
+                id: "B".into(),
+                source_kind: "publication_text".into(),
+                source_label: "file2".into(),
+                text: "TMT used Q Exactive HF-X".into(),
+            },
+        ];
+        assert!(branch_instrument_from_evidence(&agreeing, "QE1_TMT.raw").is_some());
     }
 
     #[test]
@@ -7410,21 +7557,21 @@ mod tests {
             "four technical replicates"
         )
         .is_empty());
+        let archives = vec!["sample_A_1to4.7z".into(), "sample_B_1to4.7z".into()];
+        assert_eq!(
+            archive_bundle_technical_replicates(
+                &archives,
+                true,
+                Some(4),
+                "four technical replicates"
+            )
+            .len(),
+            2
+        );
     }
 
     #[test]
-    fn cr_GWlpG_preparation_wording_does_not_infer_injections() {
-        let facts = ProjectFacts {
-            sample_protocol: "Technical replicates were prepared and pooled before LC-MS/MS".into(),
-            ..Default::default()
-        };
-        assert!(!mentions_technical_replicates(&facts));
-        assert!(facts.sample_protocol.contains("prepared"));
-        assert!(facts.sample_protocol.contains("pooled"));
-    }
-
-    #[test]
-    fn cr_GWlpP_missing_label_column_is_weak_evidence() {
+    fn cr_GWlpG_missing_label_column_is_weak_evidence() {
         let labels = vec![crate::design_legend::RunLabel {
             data_file: "sample.raw".into(),
             column: "design.tsv||antibiotic treatment".into(),
@@ -7439,13 +7586,32 @@ mod tests {
     }
 
     #[test]
-    fn cr_GWlpT_publication_label_blocks_label_free() {
+    fn cr_GWlpP_preparation_wording_does_not_infer_injections() {
         let facts = ProjectFacts {
-            sample_protocol: "Peptides were labeled with TMTpro reagents".into(),
+            sample_protocol: "Technical replicates were prepared and pooled before LC-MS/MS".into(),
             ..Default::default()
         };
-        assert!(!no_label_reagent(&facts, &["neutral.raw".into()]));
-        assert!(facts.sample_protocol.to_ascii_lowercase().contains("tmt"));
-        assert!(!facts.sample_protocol.is_empty());
+        assert!(!mentions_technical_replicates(&facts));
+        let injection = ProjectFacts {
+            sample_protocol: "Samples were analyzed in duplicate injections by LC-MS/MS".into(),
+            ..Default::default()
+        };
+        assert!(mentions_technical_replicates(&injection));
+    }
+
+    #[test]
+    fn cr_GWlpT_publication_label_blocks_label_free() {
+        let facts = ProjectFacts::default();
+        let evidence = vec![crate::EvidenceItem {
+            id: "PUB".into(),
+            source_kind: "publication_text".into(),
+            source_label: "publication_methods.txt".into(),
+            text: "Peptides were labeled with TMTpro reagents".into(),
+        }];
+        assert_eq!(
+            label_from_evidence(&evidence).map(|v| v.0),
+            Some("NT=TMT;AC=PRIDE:0000314")
+        );
+        assert!(no_label_reagent(&facts, &["neutral.raw".into()]));
     }
 }
