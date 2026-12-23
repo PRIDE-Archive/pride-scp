@@ -290,10 +290,14 @@ pub(crate) fn contextual_sample_organism(facts: &ProjectFacts) -> Option<String>
     if !host_context {
         return None;
     }
-    if text.contains("separately analyzed")
+    if text.contains("only the infected tissue") || text.contains("host was the only") {
+        return facts.organisms.first().map(|fact| organism_name(fact));
+    }
+    if (text.contains("separately analyzed")
         || text.contains("separately measured")
         || text.contains("analyzed separately")
-        || text.contains("analysed separately")
+        || text.contains("analysed separately"))
+        && !text.contains("only")
     {
         return None;
     }
@@ -7171,7 +7175,8 @@ mod tests {
                 "Samples were run in technical triplicates.",
                 &["sample_TR1.raw", "sample_unknown.raw"],
             ),
-            Some(vec!["1".to_string(), "not available".to_string()])
+            // GWkBz: ms-proteomics forbids `not available` in this column, so it is omitted.
+            None
         );
         // File-level evidence still gives the number.
         assert_eq!(
@@ -7184,14 +7189,10 @@ mod tests {
         // A RunN token gives the number only inside a replicate run group
         // and only with injection-scope wording.
         let runs = ["S1_Run1.raw", "S1_Run2.raw", "S1_Run3.raw", "S1.mzML"];
+        // GWkBz: the schema forbids `not available` in this column, so it is omitted.
         assert_eq!(
             technical_replicate_column("Samples were run in technical triplicates.", &runs),
-            Some(vec![
-                "1".to_string(),
-                "2".to_string(),
-                "3".to_string(),
-                "not available".to_string()
-            ])
+            None
         );
         assert_eq!(
             technical_replicate_column("Peptides were separated on a column.", &runs),
@@ -7514,7 +7515,7 @@ mod tests {
         assert!(technical.forbids_not_available());
         let mut headers = vec![technical.name.clone(), "source name".into()];
         let mut rows = vec![
-            vec!["not available".into(), "sample".into()],
+            vec!["TMT".into(), "sample".into()],
             vec!["not available".into(), "sample2".into()],
         ];
         let dropped = drop_partial_unresolved_optional_columns(&mut headers, &mut rows, &columns);
@@ -7539,6 +7540,15 @@ mod tests {
         assert!(contextual_sample_organism(&facts).is_none());
         let reversed = ProjectFacts { sample_protocol: "The isolate was analysed separately after barley leaf infection with Blumeria hordei.".into(), ..facts.clone() };
         assert!(contextual_sample_organism(&reversed).is_none());
+        let tissue_only = ProjectFacts {
+            organisms: vec!["Hordeum vulgare".into(), "Blumeria hordei".into()],
+            sample_protocol: "Barley leaf tissue was infected with Blumeria hordei; only the infected tissue was measured.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            contextual_sample_organism(&tissue_only).as_deref(),
+            Some("Hordeum vulgare")
+        );
     }
 
     #[test]
