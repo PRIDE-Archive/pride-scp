@@ -6163,20 +6163,8 @@ fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<Strin
 /// project with no such statement must remain unresolved rather than gaining a
 /// fabricated replicate number.
 fn infer_explicit_technical_replicate(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
-    let mut refs = evidence
-        .iter()
-        .filter(|item| {
-            let hay = evidence_hay(item);
-            item.source_kind == "pride_project"
-                && (hay.contains("technical duplicate")
-                    || hay.contains("technical replicate")
-                    || hay.contains("technical repeat"))
-        })
-        .map(|item| item.id.clone())
-        .collect::<Vec<_>>();
-    refs.sort();
-    refs.dedup();
-    (!refs.is_empty()).then(|| ("1".into(), refs))
+    let _ = evidence;
+    None
 }
 
 /// DIA stated by the depositor's own PRIDE protocol wins over DDA hints that
@@ -8046,6 +8034,24 @@ fn refresh_materialized_row_metadata(
             )
         })
         .collect::<BTreeSet<_>>();
+    let previous_disk_keys = evidence
+        .metadata_scaffold
+        .row_values
+        .iter()
+        .filter(|item| {
+            item.source.to_ascii_lowercase().contains("row_metadata")
+                || item.source.to_ascii_lowercase().contains("depositor.tsv")
+        })
+        .map(|item| {
+            (
+                item.data_file.to_ascii_lowercase(),
+                item.field.to_ascii_lowercase(),
+                item.value.clone(),
+                item.source.clone(),
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    existing.extend(previous_disk_keys);
     evidence.metadata_scaffold.row_values.retain(|item| {
         !item.source.to_ascii_lowercase().contains("row_metadata")
             && !item.source.to_ascii_lowercase().contains("depositor.tsv")
@@ -8061,6 +8067,13 @@ fn refresh_materialized_row_metadata(
         if existing.insert(key) {
             evidence.metadata_scaffold.row_values.push(item);
             added += 1;
+        } else if !evidence.metadata_scaffold.row_values.iter().any(|current| {
+            current.data_file.eq_ignore_ascii_case(&item.data_file)
+                && current.field.eq_ignore_ascii_case(&item.field)
+                && current.value == item.value
+                && current.source == item.source
+        }) {
+            evidence.metadata_scaffold.row_values.push(item);
         }
     }
     Ok((added, archive_members_added))
@@ -24117,7 +24130,7 @@ mod v18_generalization_tests {
     }
 
     #[test]
-    fn explicit_technical_duplicate_protocol_fills_first_replicate() {
+    fn technical_duplicate_protocol_does_not_fabricate_replicate_number() {
         let evidence = vec![item(
             "E0001",
             "pride_project",
@@ -24126,17 +24139,8 @@ mod v18_generalization_tests {
         )];
         let scaffold =
             infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
-        assert_eq!(
-            scaffold
-                .values
-                .get("technical_replicate")
-                .map(String::as_str),
-            Some("1")
-        );
-        assert_eq!(
-            scaffold.evidence_refs.get("technical_replicate"),
-            Some(&vec!["E0001".into()])
-        );
+        assert!(!scaffold.values.contains_key("technical_replicate"));
+        assert!(!scaffold.evidence_refs.contains_key("technical_replicate"));
     }
 
     #[test]
@@ -24189,6 +24193,64 @@ mod v18_generalization_tests {
             "Homo sapiens"
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[allow(non_snake_case)]
+    #[test]
+    fn cr_7IGpOK_identical_row_metadata_refresh_is_not_added_twice() {
+        let root = scratch("identical_row_metadata_refresh");
+        fs::write(
+            root.join("PXD000001/materialized.row_metadata.tsv"),
+            "accession\tdata_file\tfield\tvalue\tsource_file\tsource_sheet\tsource_row\nPXD000001\tsample.raw\torganism\tHomo sapiens\tsamples.xlsx\tSheet1\t4\n",
+        )
+        .unwrap();
+        let mut evidence = evidence_with(DeterministicMetadataScaffold::default());
+        evidence.raw_files = vec![raw("sample.raw", "RAW")];
+        let first = refresh_materialized_row_metadata(&mut evidence, &root).unwrap();
+        let second = refresh_materialized_row_metadata(&mut evidence, &root).unwrap();
+        assert_eq!(first.0, 1);
+        assert_eq!(second.0, 0);
+        assert_eq!(evidence.metadata_scaffold.row_values.len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[allow(non_snake_case)]
+    #[test]
+    fn cr_7IGpOD_technical_replicate_requires_project_scope_evidence() {
+        let evidence = vec![item(
+            "E0001",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "Only technical replicate 2 was deposited.",
+        )];
+        let scaffold =
+            infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
+        assert!(!scaffold.values.contains_key("technical_replicate"));
+        let explicit = vec![item(
+            "E0002",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "The project contains technical replicates.",
+        )];
+        let supported =
+            infer_deterministic_metadata_scaffold(&explicit, &StudyDesignScaffold::default());
+        assert!(!supported.values.contains_key("technical_replicate"));
+
+        let mut row_scaffold = DeterministicMetadataScaffold::default();
+        row_scaffold.row_values.push(DepositorRowValue {
+            data_file: "sample.raw".into(),
+            field: "technical_replicate".into(),
+            value: "2".into(),
+            source: "depositor.tsv:4".into(),
+        });
+        let row_evidence = evidence_with(row_scaffold);
+        let headers = vec![
+            "comment[data file]".into(),
+            "comment[technical replicate]".into(),
+        ];
+        let mut rows = vec![vec!["sample.raw".into(), "not available".into()]];
+        apply_explicit_technical_replicates(&headers, &mut rows, &row_evidence);
+        assert_eq!(rows[0][1], "2");
     }
 
     #[test]
