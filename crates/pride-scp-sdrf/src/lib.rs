@@ -3900,7 +3900,7 @@ fn structured_project_cv_term(
         let Some(accession_item) = evidence.iter().find(|candidate| {
             candidate.source_kind == "pride_project" && candidate.source_label == accession_label
         }) else {
-            return None;
+            continue;
         };
         let accession = accession_item.text.trim();
         if !accession_prefixes.iter().any(|prefix| {
@@ -3908,7 +3908,7 @@ fn structured_project_cv_term(
                 .to_ascii_lowercase()
                 .starts_with(&prefix.to_ascii_lowercase())
         }) {
-            return None;
+            continue;
         }
         let name = if object == "organisms" {
             normalize_project_organism(name.to_string())
@@ -3937,6 +3937,10 @@ fn structured_project_cv_term(
     let (term, mut refs) = terms.into_iter().next()?;
     refs.sort();
     Some((term, refs))
+}
+
+fn contains_negated_phrase(text: &str, phrases: &[&str]) -> bool {
+    phrases.iter().any(|phrase| text.contains(phrase))
 }
 
 fn generic_organism_part_value(value: &str) -> bool {
@@ -5885,10 +5889,15 @@ fn inferred_project_label(evidence: &[EvidenceItem]) -> Option<(String, Vec<Stri
             || hay.contains("18o labelling")
             || hay.contains("15n labeling")
             || hay.contains("15n labelling"))
-            && !hay.contains("no isotope labeling")
-            && !hay.contains("no isotope labelling")
-            && !hay.contains("without isotope labeling")
-            && !hay.contains("without isotope labelling")
+            && !contains_negated_phrase(
+                hay,
+                &[
+                    "no isotope labeling",
+                    "no isotope labelling",
+                    "without isotope labeling",
+                    "without isotope labelling",
+                ],
+            )
             && !hay.contains("isotope-coded crosslink")
             && !hay.contains("isotope labelled dss")
             && !hay.contains("isotope-labeled dss")
@@ -6259,9 +6268,7 @@ fn infer_deterministic_metadata_scaffold(
                 || hay.contains("spiked")
                 || hay.contains("spike-in")
                 || hay.contains("spike in"))
-            && !hay.contains("not added")
-            && !hay.contains("were not added")
-            && !hay.contains("was not added")
+            && !contains_negated_phrase(hay, &["not added", "were not added", "was not added"])
     });
     if !heavy_reference_refs.is_empty() {
         metadata_scaffold_insert(
@@ -25194,6 +25201,45 @@ mod v18_generalization_tests {
             "sample_02.raw",
             "sample_02_extra.raw.bak"
         ));
+    }
+
+    #[test]
+    fn reviewed_evidence_guards() {
+        assert!(inferred_project_label(&[item(
+            "i",
+            "pride_project",
+            "project:sampleProcessingProtocol",
+            "No isotope labeling was used"
+        )])
+        .is_none());
+        assert!(!serialized_cleavage_agent_values("chymotrypsin")
+            .iter()
+            .any(|v| v.contains("Trypsin")));
+        assert!(serialized_cleavage_agent_values("trypsin/Lys-C")
+            .iter()
+            .any(|v| v.contains("Trypsin")));
+        assert_eq!(
+            serialized_cell_type_value(
+                "Pooled olfactory bulb tissue; no specific cell type isolated"
+            ),
+            "not applicable"
+        );
+        let evidence = vec![
+            item("n1", "pride_project", "project:organisms[0].name", "human"),
+            item(
+                "a1",
+                "pride_project",
+                "project:organisms[0].accession",
+                "NCBITaxon:9606",
+            ),
+            item("n2", "pride_project", "project:organisms[1].name", "mouse"),
+        ];
+        assert_eq!(
+            structured_project_cv_term(&evidence, "organisms", &["ncbitaxon:"])
+                .unwrap()
+                .0,
+            "NT=human;AC=NCBITaxon:9606"
+        );
     }
 
     #[test]
