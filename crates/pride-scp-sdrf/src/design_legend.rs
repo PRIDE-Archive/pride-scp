@@ -2674,7 +2674,7 @@ mod tests {
     }
     #[allow(non_snake_case)]
     #[test]
-    fn cr_7IGpN6_label_guard_rejects_control_with_verbatim_quote() {
+    fn cr_7GWlnm_legend_prefix_gate_through_projection() {
         let mut ctx = TemplateContext::default();
         ctx.design_legend = Some(DesignLegend {
             text: "Control samples were measured.".into(),
