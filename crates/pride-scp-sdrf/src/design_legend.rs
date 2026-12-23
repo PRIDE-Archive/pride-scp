@@ -2674,10 +2674,10 @@ mod tests {
     }
     #[allow(non_snake_case)]
     #[test]
-    fn cr_7GWlnm_legend_prefix_gate_through_projection() {
+    fn cr_7IGpN6_label_guard_rejects_control_with_verbatim_quote() {
         let mut ctx = TemplateContext::default();
         ctx.design_legend = Some(DesignLegend {
-            text: "Control and TMT126 samples were measured.".into(),
+            text: "Control samples were measured.".into(),
             columns: vec!["C1".into()],
             rules: vec![LegendRule {
                 column_key: "C1".into(),
@@ -2690,23 +2690,13 @@ mod tests {
             }],
             ..Default::default()
         });
-        ctx.run_labels = vec![
-            RunLabel {
-                data_file: "control.raw".into(),
-                column: "C1".into(),
-                value: "Control".into(),
-            },
-            RunLabel {
-                data_file: "tmt.raw".into(),
-                column: "C1".into(),
-                value: "TMT126".into(),
-            },
-        ];
+        ctx.run_labels = vec![RunLabel {
+            data_file: "control.raw".into(),
+            column: "C1".into(),
+            value: "Control".into(),
+        }];
         let mut headers = vec!["comment[data file]".into(), "comment[label]".into()];
-        let mut rows = vec![
-            vec!["control.raw".into(), "not available".into()],
-            vec!["tmt.raw".into(), "not available".into()],
-        ];
+        let mut rows = vec![vec!["control.raw".into(), "not available".into()]];
         let mut issues = Vec::new();
         apply_design_legend_with(
             &mut headers,
@@ -2717,9 +2707,12 @@ mod tests {
             None,
         );
         assert_eq!(rows[0][1], "not available");
-        assert!(issues
-            .iter()
-            .any(|issue| issue.code == "design_legend_rule_rejected"));
+        assert!(issues.iter().any(|issue| {
+            issue.code == "design_legend_rule_rejected"
+                && issue
+                    .message
+                    .contains("not a chemistry or channel acquisition label")
+        }));
     }
 
     #[allow(non_snake_case)]
@@ -2731,39 +2724,5 @@ mod tests {
         }
         assert!(!acquisition_label_supported("Control"));
         assert!(acquisition_label_supported("TMT126"));
-    }
-
-    #[allow(non_snake_case)]
-    #[test]
-    fn cr_7IGpN6_rejects_nonmatching_quote_at_label_guard() {
-        let legend = DesignLegend {
-            text: "Control samples were acquired by DIA.".into(),
-            columns: vec!["C1".into()],
-            rules: vec![LegendRule {
-                column_key: "C1".into(),
-                match_kind: "exact".into(),
-                label: "Control".into(),
-                sdrf_column: "comment[label]".into(),
-                value: "Control".into(),
-                quote: "Control samples were acquired by DIA.".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let labels = labels(&[("sample.raw", &"C1".to_string(), "Control")]);
-        let (_, rejected) = resolve_legend(
-            &legend,
-            &labels,
-            &["sample.raw".into()],
-            &ProjectFacts::default(),
-            None,
-        );
-        assert!(
-            rejected.iter().any(|reason| {
-                reason.contains("comment[label]=Control")
-                    && reason.contains("not a chemistry or channel acquisition label")
-            }),
-            "{rejected:?}"
-        );
     }
 }

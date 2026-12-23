@@ -17227,6 +17227,37 @@ mod tests {
         assert!(issues
             .iter()
             .any(|issue| { issue.code == "scientific_agent_branch_scope_masks_project_value" }));
+
+        let matching_state = ScientificWorkspaceState {
+            branches: vec![
+                AgentBranch {
+                    id: "branch_a".into(),
+                    ..Default::default()
+                },
+                AgentBranch {
+                    id: "branch_b".into(),
+                    ..Default::default()
+                },
+            ],
+            claims: vec![
+                claim("organism", "Mus musculus", "branch", "branch_a"),
+                claim("organism", "Mus musculus", "branch", "branch_b"),
+                claim("organism", "Mus musculus", "project", ""),
+            ],
+            ..Default::default()
+        };
+        let mut matching = SdrfProposal {
+            organism: "not available".into(),
+            ..Default::default()
+        };
+        let mut matching_issues = Vec::new();
+        apply_scientific_overlay(
+            &mut matching,
+            &evidence,
+            &matching_state,
+            &mut matching_issues,
+        );
+        assert_eq!(matching.organism, "Mus musculus");
     }
 
     #[test]

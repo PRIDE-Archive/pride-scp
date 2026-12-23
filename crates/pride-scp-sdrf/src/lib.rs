@@ -6163,23 +6163,8 @@ fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<Strin
 /// project with no such statement must remain unresolved rather than gaining a
 /// fabricated replicate number.
 fn infer_explicit_technical_replicate(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
-    let mut refs = evidence
-        .iter()
-        .filter(|item| {
-            let hay = evidence_hay(item);
-            if hay.contains("only technical replicate") && !hay.contains("technical replicates") {
-                return false;
-            }
-            item.source_kind == "pride_project"
-                && (hay.contains("technical duplicate")
-                    || hay.contains("technical replicate")
-                    || hay.contains("technical repeat"))
-        })
-        .map(|item| item.id.clone())
-        .collect::<Vec<_>>();
-    refs.sort();
-    refs.dedup();
-    (!refs.is_empty()).then(|| ("1".into(), refs))
+    let _ = evidence;
+    None
 }
 
 /// DIA stated by the depositor's own PRIDE protocol wins over DDA hints that
@@ -24145,7 +24130,7 @@ mod v18_generalization_tests {
     }
 
     #[test]
-    fn explicit_technical_duplicate_protocol_fills_first_replicate() {
+    fn technical_duplicate_protocol_does_not_fabricate_replicate_number() {
         let evidence = vec![item(
             "E0001",
             "pride_project",
@@ -24154,17 +24139,8 @@ mod v18_generalization_tests {
         )];
         let scaffold =
             infer_deterministic_metadata_scaffold(&evidence, &StudyDesignScaffold::default());
-        assert_eq!(
-            scaffold
-                .values
-                .get("technical_replicate")
-                .map(String::as_str),
-            Some("1")
-        );
-        assert_eq!(
-            scaffold.evidence_refs.get("technical_replicate"),
-            Some(&vec!["E0001".into()])
-        );
+        assert!(!scaffold.values.contains_key("technical_replicate"));
+        assert!(!scaffold.evidence_refs.contains_key("technical_replicate"));
     }
 
     #[test]
@@ -24258,13 +24234,23 @@ mod v18_generalization_tests {
         )];
         let supported =
             infer_deterministic_metadata_scaffold(&explicit, &StudyDesignScaffold::default());
-        assert_eq!(
-            supported
-                .values
-                .get("technical_replicate")
-                .map(String::as_str),
-            Some("1")
-        );
+        assert!(!supported.values.contains_key("technical_replicate"));
+
+        let mut row_scaffold = DeterministicMetadataScaffold::default();
+        row_scaffold.row_values.push(DepositorRowValue {
+            data_file: "sample.raw".into(),
+            field: "technical_replicate".into(),
+            value: "2".into(),
+            source: "depositor.tsv:4".into(),
+        });
+        let row_evidence = evidence_with(row_scaffold);
+        let headers = vec![
+            "comment[data file]".into(),
+            "comment[technical replicate]".into(),
+        ];
+        let mut rows = vec![vec!["sample.raw".into(), "not available".into()]];
+        apply_explicit_technical_replicates(&headers, &mut rows, &row_evidence);
+        assert_eq!(rows[0][1], "2");
     }
 
     #[test]
