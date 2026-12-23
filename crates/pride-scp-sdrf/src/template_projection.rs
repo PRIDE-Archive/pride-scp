@@ -1451,32 +1451,43 @@ fn file_stem(file: &str) -> &str {
 /// vendor acquisition (`x.raw`, `x.raw.zip`, `x.wiff`, `x.d.zip`) rather than a
 /// converted open-format copy (`x.mzml`, `x.mzml.gz`, `x.mgf`). Other files
 /// have no acquisition stem.
-fn acquisition_stem(lower: &str) -> Option<(&str, bool)> {
-    let name = [".zip", ".gz", ".bz2", ".xz", ".7z"]
+/// The acquisition a deposited file holds: its stem, whether it is a vendor
+/// file (rather than a conversion) and whether it is wrapped in an archive.
+fn acquisition_stem(lower: &str) -> Option<(&str, bool, bool)> {
+    let (name, archived) = [".zip", ".gz", ".bz2", ".xz", ".7z"]
         .iter()
         .find_map(|ext| lower.strip_suffix(ext))
-        .unwrap_or(lower);
+        .map_or((lower, false), |name| (name, true));
     for (exts, vendor) in [
         (&[".raw", ".wiff2", ".wiff", ".d", ".baf"][..], true),
         (&[".mzml", ".mzxml", ".mgf", ".mzdata"][..], false),
     ] {
         if let Some(stem) = exts.iter().find_map(|ext| name.strip_suffix(ext)) {
-            return Some((stem, vendor));
+            return Some((stem, vendor, archived));
         }
     }
     None
 }
 
-/// A converted copy of an acquisition whose vendor file is also listed
-/// (`HeLa_05_01.mzML` beside `HeLa_05_01.raw.zip`): one acquisition, so the
-/// converted copy is not a separate assay row.
+/// One acquisition deposited twice is one assay row. The vendor file is the
+/// row (`x.mzML` beside `x.raw` is a converted copy), unless the vendor file
+/// is only deposited inside an archive: an archive holds runs rather than
+/// being one, so `x.mzML` beside `x.raw.zip` keeps the open conversion.
 fn converted_copy_of_listed_vendor_file(lower: &str, listed: &BTreeSet<String>) -> bool {
-    let Some((stem, false)) = acquisition_stem(lower) else {
+    let Some((stem, vendor, archived)) = acquisition_stem(lower) else {
         return false;
     };
-    listed
-        .iter()
-        .any(|other| acquisition_stem(other) == Some((stem, true)))
+    listed.iter().any(|other| {
+        other != lower
+            && acquisition_stem(other).is_some_and(|(s, other_vendor, other_archived)| {
+                s == stem
+                    && if archived != other_archived {
+                        archived
+                    } else {
+                        other_vendor && !vendor
+                    }
+            })
+    })
 }
 
 /// SCIEX companion components (`x.wiff.scan`, `x.wiff.mtd`) of a listed
@@ -4073,6 +4084,22 @@ pub(crate) fn project_to_templates(
     let enzyme = (!unknown_mixed_protease)
         .then(|| protocol_enzyme(facts, &evidence.evidence))
         .flatten();
+    // Repeated columns: one cleavage agent column per enzyme of a multi-enzyme
+    // protocol digestion (`Lys-C | Trypsin`); one cell holds one term.
+    let enzyme_terms: Vec<String> = enzyme
+        .as_ref()
+        .map(|(value, _)| value.split(" | ").map(|t| t.trim().to_string()).collect())
+        .unwrap_or_default();
+    if enzyme_terms.len() > 1 {
+        if let Some(p) = ordered
+            .iter()
+            .position(|h| h == "comment[cleavage agent details]")
+        {
+            for _ in 1..enzyme_terms.len() {
+                ordered.insert(p, "comment[cleavage agent details]".into());
+            }
+        }
+    }
     let files: Vec<String> = data_col
         .map(|j| project_rows.iter().map(|r| r[j].clone()).collect())
         .unwrap_or_default();
@@ -4354,8 +4381,31 @@ pub(crate) fn project_to_templates(
         };
         let mut out = Vec::with_capacity(ordered.len());
         let mut mod_k = 0usize;
+        let mut cleavage_k = 0usize;
+        // The row's first cleavage cell, from a depositor table or the search
+        // settings, when it names one enzyme that the multi-enzyme protocol
+        // does not: then the protocol set does not describe this row.
+        let row_specific_enzyme = table_value(&data_file, "cleavage_agent")
+            .or_else(|| table_value(&data_file, "search_cleavage_agent"))
+            .map(|(v, _)| v.clone());
+        let protocol_set_applies = enzyme_terms.len() > 1
+            && row_specific_enzyme.as_deref().is_none_or(|v| {
+                let name = |t: &str| {
+                    t.trim_start_matches("NT=")
+                        .split(';')
+                        .next()
+                        .unwrap_or_default()
+                        .trim_end_matches("/P")
+                        .to_ascii_lowercase()
+                };
+                enzyme_terms.iter().any(|t| name(t) == name(v))
+            });
         let mut template_k = 0usize;
         for name in &ordered {
+            let this_cleavage_k = cleavage_k;
+            if name == "comment[cleavage agent details]" {
+                cleavage_k += 1;
+            }
             let existing = source_index(name)
                 .map(|j| row[j].clone())
                 .unwrap_or_else(|| "not available".to_string());
@@ -4493,6 +4543,19 @@ pub(crate) fn project_to_templates(
                     } else if let Some(c) = cell_line {
                         set(c.accession.clone(), cell_line_source.clone());
                     }
+                }
+                // Multi-enzyme protocol digestion: the k-th repeated column
+                // holds the k-th enzyme, also over a single search enzyme that
+                // is one of them (a Lys-C + trypsin digest searched as trypsin).
+                "comment[cleavage agent details]" if protocol_set_applies => {
+                    let (_, source) = enzyme.as_ref().expect("protocol_set_applies");
+                    set(enzyme_terms[this_cleavage_k].clone(), source.clone());
+                }
+                "comment[cleavage agent details]" if this_cleavage_k > 0 => {
+                    set(
+                        "not available".into(),
+                        "no row-specific second enzyme".into(),
+                    );
                 }
                 // A depositor table that names the cleavage agent of this data
                 // file (`Alpha lytic protease` for 8 of 40 PXD044747 runs whose
@@ -8326,9 +8389,97 @@ mod tests {
         out_rows.iter().map(|r| r[col].clone()).collect()
     }
 
+    /// comment[cleavage agent details] cells of a projection over one RAW
+    /// file whose sample protocol is `protocol`, with optional row values.
+    fn projected_cleavage(
+        protocol: &str,
+        row_values: Vec<crate::DepositorRowValue>,
+    ) -> Vec<String> {
+        let ctx = TemplateContext {
+            mode: "ms-proteomics".into(),
+            templates: vec!["ms-proteomics".into()],
+            facts: ProjectFacts {
+                sample_protocol: protocol.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let dataset = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: crate::DeterministicMetadataScaffold {
+                row_values,
+                ..Default::default()
+            },
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: ctx,
+        };
+        let headers = vec![
+            "source name".into(),
+            "comment[data file]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
+        let rows = vec![vec!["s1".into(), "a.raw".into(), "not available".into()]];
+        let (out_headers, out_rows, _) = project_to_templates(&headers, &rows, &dataset);
+        out_headers
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| *h == "comment[cleavage agent details]")
+            .map(|(j, _)| out_rows[0][j].clone())
+            .collect()
+    }
+
+    #[test]
+    fn multi_enzyme_protocol_gets_one_cleavage_column_per_enzyme() {
+        // PXD001612 (sdrf-annotated-datasets #7876 review).
+        let both = "Proteins were digested in solution with endoproteinase Lys-C and immobilized trypsin beads (Promega).";
+        assert_eq!(
+            projected_cleavage(both, Vec::new()),
+            vec!["NT=Lys-C;AC=MS:1001309", "NT=Trypsin;AC=MS:1001251"]
+        );
+        // A search enzyme that is one of the protocol enzymes does not reduce
+        // the physical digestion to that enzyme.
+        let searched_as_trypsin = vec![crate::DepositorRowValue {
+            data_file: "a.raw".into(),
+            field: "search_cleavage_agent".into(),
+            value: "NT=Trypsin;AC=MS:1001251".into(),
+            source: "search.xml".into(),
+        }];
+        assert_eq!(
+            projected_cleavage(both, searched_as_trypsin),
+            vec!["NT=Lys-C;AC=MS:1001309", "NT=Trypsin;AC=MS:1001251"]
+        );
+        // Still works: one enzyme gives one column.
+        assert_eq!(
+            projected_cleavage("Proteins were digested with trypsin overnight.", Vec::new()),
+            vec!["NT=Trypsin;AC=MS:1001251"]
+        );
+        // A row-specific search enzyme outside the protocol set keeps its own
+        // value and no invented second enzyme.
+        let chymo = vec![crate::DepositorRowValue {
+            data_file: "a.raw".into(),
+            field: "search_cleavage_agent".into(),
+            value: "NT=Chymotrypsin;AC=MS:1001306".into(),
+            source: "search.xml".into(),
+        }];
+        assert_eq!(
+            projected_cleavage(both, chymo),
+            vec!["NT=Chymotrypsin;AC=MS:1001306", "not available"]
+        );
+    }
+
     #[test]
     fn converted_copies_and_wiff_companions_are_not_runs() {
-        // PXD005869: each acquisition is deposited as `.mzML` and `.raw.zip`.
+        // PXD005869: each acquisition is deposited as `.mzML` and, the Waters
+        // run directory being zipped, as `.raw.zip`. The archive is not a run
+        // file, so the open conversion is the row.
         assert_eq!(
             projected_files(&[
                 "HeLa_05_01.mzML",
@@ -8336,7 +8487,12 @@ mod tests {
                 "HeLa_05_02.mzML",
                 "HeLa_05_02.raw.zip",
             ]),
-            vec!["HeLa_05_01.raw.zip", "HeLa_05_02.raw.zip"]
+            vec!["HeLa_05_01.mzML", "HeLa_05_02.mzML"]
+        );
+        // PXD006061: an unarchived vendor file is the row, not its conversion.
+        assert_eq!(
+            projected_files(&["Peak1.mzXML", "Peak1.raw", "Peak2.raw.zip", "Peak2.raw"]),
+            vec!["Peak1.raw", "Peak2.raw"]
         );
         // PXD001795: `.wiff.mtd` (and `.wiff.scan`) belong to the `.wiff` run.
         assert_eq!(

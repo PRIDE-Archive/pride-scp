@@ -5215,7 +5215,8 @@ fn project_declares_non_instrument_term(evidence: &[EvidenceItem]) -> bool {
 /// processing protocol names, as accessions. A name inside a longer named
 /// model (`Q Exactive` in `Q Exactive HF`) does not count separately, and
 /// family names (`... instrument model`) and names shorter than five
-/// characters (`LTQ`, `LCQ`) are not used.
+/// characters (`LTQ`, `LCQ`) are not used. A one-word name must match its
+/// letter case, so the `TRITON` model is not the detergent `Triton X-100`.
 fn protocol_named_instruments(evidence: &[EvidenceItem]) -> BTreeSet<String> {
     static PATTERNS: std::sync::OnceLock<Vec<(String, Regex)>> = std::sync::OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
@@ -5229,9 +5230,17 @@ fn protocol_named_instruments(evidence: &[EvidenceItem]) -> BTreeSet<String> {
                     .map(regex::escape)
                     .collect::<Vec<_>>()
                     .join(r"[\s-]*");
+                let case = if name.contains([' ', '-']) {
+                    "(?i)"
+                } else {
+                    ""
+                };
                 (
                     accession.clone(),
-                    Regex::new(&format!(r"(?i)(?:^|[^a-z0-9]){body}(?:$|[^a-z0-9])")).unwrap(),
+                    Regex::new(&format!(
+                        r"{case}(?:^|[^A-Za-z0-9]){body}(?:$|[^A-Za-z0-9])"
+                    ))
+                    .unwrap(),
                 )
             })
             .collect()
@@ -20872,6 +20881,20 @@ mod tests {
             ),
         ];
         assert_eq!(instrument(&other_model), None);
+        // A detergent that shares a one-word model name is not a model.
+        let triton = vec![
+            pride("n", "project:instruments[0].name", "Q Exactive"),
+            pride("a", "project:instruments[0].accession", "MS:1001911"),
+            pride(
+                "p",
+                "project:sampleProcessingProtocol",
+                "Cells were lysed in 1% Triton X-100 and analysed on a Q Exactive.",
+            ),
+        ];
+        assert_eq!(
+            instrument(&triton).as_deref(),
+            Some("NT=Q Exactive;AC=MS:1001911")
+        );
     }
 
     #[test]
