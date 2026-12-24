@@ -62,29 +62,37 @@ def http_url(url: str) -> str:
 
 def fetch_http(url: str, start: int, length: int, timeout: float, retries: int) -> bytes:
     err: Exception | None = None
+    got = b""
     for attempt in range(retries):
+        # A dropped connection can end a 206 body early (PRIDE FTP under load:
+        # `bytes 0-262143/336052` with 77681 bytes read). Keep the bytes already
+        # received and request only the rest, so retries make progress.
+        lo = start + len(got)
+        want = length - len(got)
         try:
-            req = urllib.request.Request(url, headers={"Range": f"bytes={start}-{start + length - 1}"})
+            req = urllib.request.Request(url, headers={"Range": f"bytes={lo}-{lo + want - 1}"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = resp.read(length + 1)
+                data = resp.read(want + 1)
                 if resp.status != 206:
                     raise RuntimeError(f"server did not honor range (status={resp.status}, bytes={len(data)})")
-                if len(data) == length:
-                    return data
+                if len(data) == want:
+                    return got + data
                 content_range = resp.headers.get("Content-Range", "")
                 match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+|\*)", content_range)
+                if match is None or int(match.group(1)) != lo or len(data) > want:
+                    raise RuntimeError(
+                        f"server did not honor range (status={resp.status}, bytes={len(data)}, content-range={content_range!r})"
+                    )
                 is_valid_final_range = (
-                    match is not None
-                    and int(match.group(1)) == start
-                    and int(match.group(2)) == start + len(data) - 1
+                    int(match.group(2)) == lo + len(data) - 1
                     and match.group(3) != "*"
                     and int(match.group(2)) + 1 >= int(match.group(3))
-                    and len(data) <= length
                 )
                 if is_valid_final_range:
-                    return data
+                    return got + data
+                got += data
                 raise RuntimeError(
-                    f"server did not honor range (status={resp.status}, bytes={len(data)}, content-range={content_range!r})"
+                    f"short range body (bytes={len(data)} of {want}, content-range={content_range!r}); resuming"
                 )
         except Exception as exc:  # transient network failure
             err = exc

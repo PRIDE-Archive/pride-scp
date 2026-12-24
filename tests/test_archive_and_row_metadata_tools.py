@@ -299,6 +299,36 @@ class ArchiveMemberListingTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "server did not honor range"):
             ARCHIVE.fetch_http(f"http://127.0.0.1:{server.server_port}/x", 0, 1, timeout=1, retries=1)
 
+    def test_short_range_body_resumes_from_received_bytes(self):
+        # PRIDE FTP under load ends 206 bodies early; the retry must ask only
+        # for the missing tail and return the exact requested bytes.
+        payload = bytes(range(256)) * 4
+        ranges = []
+
+        class Short(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                lo, hi = map(int, self.headers["Range"].split("=")[1].split("-"))
+                ranges.append((lo, hi))
+                body = payload[lo : hi + 1]
+                cut = body[: len(body) // 3] if len(ranges) == 1 else body
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {lo}-{hi}/{len(payload)}")
+                self.send_header("Content-Length", str(len(cut)))
+                self.end_headers()
+                self.wfile.write(cut)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Short)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(ARCHIVE.time, "sleep"):
+            data = ARCHIVE.fetch_http(f"http://127.0.0.1:{server.server_port}/x", 100, 600, timeout=2, retries=3)
+        self.assertEqual(data, payload[100:700])
+        self.assertEqual(ranges, [(100, 699), (300, 699)])
+
     def test_http_404_does_not_backoff_or_retry(self):
         error = ARCHIVE.urllib.error.HTTPError("http://example/x", 404, "missing", {}, None)
         with patch.object(ARCHIVE.urllib.request, "urlopen", side_effect=error), patch.object(ARCHIVE.time, "sleep") as sleep:
