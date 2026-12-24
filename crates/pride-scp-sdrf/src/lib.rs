@@ -19781,23 +19781,13 @@ fn validate_draft_with_policy(
 
         if let Some(&j) = index.get("comment[data file]") {
             let v = row[j].trim();
-            if !v.is_empty() && !file_name_is_acquisition_format(v) {
-                // Generated SDRFs must name acquisitions; resolved external
-                // SDRFs keep the finding visible without failing the audit.
-                let level = match data_file_policy {
-                    DataFileValidationPolicy::EnforceSnapshotInventory => "error",
-                    DataFileValidationPolicy::AuditSnapshotInventory => "warning",
-                };
-                issues.push(ValidationIssue {
-                    level: level.into(),
-                    code: "data_file_not_acquisition_format".into(),
-                    row: ri + 1,
-                    column: "comment[data file]".into(),
-                    message: format!(
-                        "SDRF data file is not a primary acquisition (vendor RAW, open spectra, or a single-run archive of one): {v}"
-                    ),
-                });
-            }
+            // Generated SDRFs must name acquisitions; resolved external
+            // SDRFs keep the finding visible without failing the audit.
+            let level = match data_file_policy {
+                DataFileValidationPolicy::EnforceSnapshotInventory => "error",
+                DataFileValidationPolicy::AuditSnapshotInventory => "warning",
+            };
+            issues.extend(non_acquisition_data_file_issue(v, ri + 1, level));
             let aliases = normalized_data_file_aliases(v);
             let linked = aliases.iter().any(|x| valid_files.contains(x));
             if !linked {
@@ -20119,7 +20109,34 @@ fn validate_incomplete_mapping_scaffold(
         column: SC_CELL_IDENTIFIER.into(),
         message,
     });
+    // The scaffold is generated output: whatever its mapping gap, a row whose
+    // data file is a generic archive or report is not an acquisition run
+    // (PXD039653: 26 bare `NN-438xx-XNN.zip` rows whose listings found no
+    // acquisition inside).
+    if let Some(&j) = index.get("comment[data file]") {
+        for (ri, row) in rows.iter().enumerate() {
+            if let Some(v) = row.get(j) {
+                issues.extend(non_acquisition_data_file_issue(v.trim(), ri + 1, "error"));
+            }
+        }
+    }
     issues
+}
+
+fn non_acquisition_data_file_issue(
+    value: &str,
+    row: usize,
+    level: &str,
+) -> Option<ValidationIssue> {
+    (!value.is_empty() && !file_name_is_acquisition_format(value)).then(|| ValidationIssue {
+        level: level.into(),
+        code: "data_file_not_acquisition_format".into(),
+        row,
+        column: "comment[data file]".into(),
+        message: format!(
+            "SDRF data file is not a primary acquisition (vendor RAW, open spectra, or a single-run archive of one): {value}"
+        ),
+    })
 }
 
 #[cfg(test)]
@@ -22651,6 +22668,58 @@ mod tests {
             flagged(DataFileValidationPolicy::AuditSnapshotInventory),
             vec![(1, "warning".to_string()), (2, "warning".to_string())]
         );
+    }
+
+    #[test]
+    fn archive_only_scaffold_rows_are_not_valid_runs() {
+        // PXD039653: every RAW file is a bare zip whose listing found no
+        // acquisition. The scaffold keeps the mapping gap visible, and its
+        // archive rows must still fail as non-acquisitions.
+        let mut evidence = DatasetEvidence {
+            accession: "PXD039653".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            raw_files: vec![],
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        evidence.study_design.repository_file_mode = "generic_archives_only".into();
+        evidence.study_design.generic_archive_files = 2;
+        let headers = [
+            "source name",
+            "assay name",
+            "technology type",
+            "comment[data file]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let row = |file: &str| {
+            ["s", "run", "proteomic profiling by mass spectrometry", file]
+                .map(String::from)
+                .to_vec()
+        };
+        let rows = vec![
+            row("15-43819-N14.zip"),
+            row("16-43818-I19.zip"),
+            row("run.raw.zip"),
+        ];
+        let issues =
+            validate_incomplete_mapping_scaffold(&headers, &rows, &evidence, "uncertain", false);
+        let flagged = issues
+            .iter()
+            .filter(|x| x.code == "data_file_not_acquisition_format" && x.level == "error")
+            .map(|x| x.row)
+            .collect::<Vec<_>>();
+        assert_eq!(flagged, vec![1, 2]);
+        assert!(issues
+            .iter()
+            .any(|x| x.code == "repository_archive_contents_mapping_unresolved"));
     }
 
     #[test]
