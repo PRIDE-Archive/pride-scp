@@ -116,6 +116,36 @@ const RAW_EXTENSIONS: &[&str] = &[
     ".raw", ".d", ".wiff", ".wiff2", ".mzml", ".mzxml", ".tdf", ".tsf",
 ];
 
+/// Vendor acquisition formats that are SDRF data files but are not listed in
+/// `RAW_EXTENSIONS` (which also drives archive-member and series matching):
+/// Bruker BAF/YEP, Shimadzu LCD, SCIEX 4800/5800 T2D, and the open mzData.
+const EXTRA_ACQUISITION_EXTENSIONS: &[&str] =
+    &[".baf", ".yep", ".lcd", ".t2d", ".mzdata", ".mzdata.xml"];
+
+/// True when `name` is a primary acquisition file (SDRF v2.0 section 12): a
+/// vendor RAW or open spectra file, or a single-run archive whose name keeps
+/// that format (`x.raw.zip`, `x.d.tar.gz`, `x.mzML.gz`). Reports, result
+/// tables, peak lists, identification files, vendor companion files
+/// (`.wiff.scan`, `.wiff.mtd`) and generic archives (`X.zip`, `X.rar`) are not.
+/// A generic archive can hold one acquisition, but only its member listing can
+/// show that, and listed archives are replaced by their members upstream.
+fn file_name_is_acquisition_format(name: &str) -> bool {
+    let lower = data_file_basename(name).trim().to_ascii_lowercase();
+    if file_name_is_direct_acquisition(&lower) || file_name_is_wrapped_acquisition(&lower) {
+        return true;
+    }
+    let inner = [
+        ".gz", ".bz2", ".zip", ".tar.gz", ".tgz", ".tar", ".7z", ".rar",
+    ]
+    .iter()
+    .find_map(|archive| lower.strip_suffix(archive))
+    .unwrap_or(&lower);
+    RAW_EXTENSIONS
+        .iter()
+        .chain(EXTRA_ACQUISITION_EXTENSIONS)
+        .any(|ext| inner.ends_with(ext))
+}
+
 #[derive(Debug, Clone)]
 pub struct SdrfResolveOptions {
     pub snapshot_dir: PathBuf,
@@ -808,7 +838,11 @@ fn looks_raw(name: &str, category: &str) -> bool {
                 || lower.ends_with("facs_data_singlecells.zip");
             return !non_acquisition_archive;
         }
-        return true;
+        // PRIDE also files reports, result tables and peak lists as RAW
+        // (PXD035418 `..._metrics.pdf`, PXD034177 `sample-RAW_1-_x.xlsx`,
+        // PXD034654 `24h_peptide.csv`). The category alone does not make a
+        // file an acquisition; the format must.
+        return file_name_is_acquisition_format(name);
     }
     RAW_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
 }
@@ -19747,6 +19781,23 @@ fn validate_draft_with_policy(
 
         if let Some(&j) = index.get("comment[data file]") {
             let v = row[j].trim();
+            if !v.is_empty() && !file_name_is_acquisition_format(v) {
+                // Generated SDRFs must name acquisitions; resolved external
+                // SDRFs keep the finding visible without failing the audit.
+                let level = match data_file_policy {
+                    DataFileValidationPolicy::EnforceSnapshotInventory => "error",
+                    DataFileValidationPolicy::AuditSnapshotInventory => "warning",
+                };
+                issues.push(ValidationIssue {
+                    level: level.into(),
+                    code: "data_file_not_acquisition_format".into(),
+                    row: ri + 1,
+                    column: "comment[data file]".into(),
+                    message: format!(
+                        "SDRF data file is not a primary acquisition (vendor RAW, open spectra, or a single-run archive of one): {v}"
+                    ),
+                });
+            }
             let aliases = normalized_data_file_aliases(v);
             let linked = aliases.iter().any(|x| valid_files.contains(x));
             if !linked {
@@ -22507,6 +22558,99 @@ mod tests {
         assert!(issues
             .iter()
             .any(|x| x.code == "no_data_rows" && x.level == "error"));
+    }
+
+    #[test]
+    fn raw_category_reports_and_tables_are_not_acquisitions() {
+        // bigbio/sdrf-annotated-datasets#7918 (PXD035418, PXD034177,
+        // PXD034654): PRIDE files reports and tables as RAW.
+        for name in [
+            "Phytotron_raw_data_metrics.pdf",
+            "sample-RAW_1-_Sabbatini.xlsx",
+            "24h_peptide.csv",
+            "ppw_A23_132696519504.txt",
+            "5475.mgf",
+            "U.mzid",
+            "F004733.dat",
+            "RAW.xml",
+            "AtPM1-53.wiff.mtd",
+            "NicholasA3HU1A1uL.wiff.scan",
+            "sequest_24063_S1_to_PRIDE_20160328_231701.xml.gz",
+        ] {
+            assert!(!looks_raw(name, "RAW"), "{name}");
+            assert!(!file_name_is_acquisition_format(name), "{name}");
+        }
+        for name in [
+            "run_01.raw",
+            "run_01.RAW",
+            "sample.d",
+            "sample.d.zip",
+            "sample.d.tar.gz",
+            "run.raw.zip",
+            "run.mzML.gz",
+            "run.wiff",
+            "run.wiff2",
+            "run.baf",
+            "run.lcd",
+            "spot_1.t2d",
+            "run.mzdata.xml",
+        ] {
+            assert!(looks_raw(name, "RAW"), "{name}");
+            assert!(file_name_is_acquisition_format(name), "{name}");
+        }
+        // A generic archive stays in the RAW inventory so its member listing
+        // can replace it, but it is not itself an SDRF acquisition.
+        for name in [
+            "1203.zip",
+            "MassSpec_Rawfiles.rar",
+            "Raw-data_exp1.7z",
+            "1.d-003.rar",
+        ] {
+            assert!(looks_raw(name, "RAW"), "{name}");
+            assert!(!file_name_is_acquisition_format(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn generated_sdrf_rejects_non_acquisition_data_files() {
+        let evidence = DatasetEvidence {
+            accession: "PXD035418".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            study_design: StudyDesignScaffold::default(),
+            metadata_scaffold: DeterministicMetadataScaffold::default(),
+            raw_files: vec![],
+            evidence: vec![],
+            manuscript_sources: vec![],
+            annotation_sources: vec![],
+            prideqc_runtime: None,
+            template_context: Default::default(),
+        };
+        let headers = vec!["source name".to_string(), "comment[data file]".to_string()];
+        let rows = vec![
+            vec![
+                "s1".to_string(),
+                "Phytotron_raw_data_metrics.pdf".to_string(),
+            ],
+            vec!["s2".to_string(), "MassSpec_Rawfiles.rar".to_string()],
+            vec!["s3".to_string(), "run_03.raw".to_string()],
+        ];
+        let flagged = |policy| {
+            validate_draft_with_policy(&headers, &rows, &evidence, policy)
+                .into_iter()
+                .filter(|x| x.code == "data_file_not_acquisition_format")
+                .map(|x| (x.row, x.level))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            flagged(DataFileValidationPolicy::EnforceSnapshotInventory),
+            vec![(1, "error".to_string()), (2, "error".to_string())]
+        );
+        assert_eq!(
+            flagged(DataFileValidationPolicy::AuditSnapshotInventory),
+            vec![(1, "warning".to_string()), (2, "warning".to_string())]
+        );
     }
 
     #[test]
