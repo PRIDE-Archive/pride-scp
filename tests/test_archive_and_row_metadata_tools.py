@@ -1224,6 +1224,13 @@ class SearchParametersTest(unittest.TestCase):
         )
         self.assertIsNone(SEARCH.sdrf_term("Unknown thing (X)", False, unimod))
 
+    def test_summary_without_fixed_column_uses_paired_parameters_value(self):
+        summary = "Raw file\tVariable modifications\na\tOxidation (M)\n"
+        self.assertEqual(
+            SEARCH.parse_summary(summary, SEARCH.unimod_table(), "Carbamidomethyl (C)"),
+            {"a": "NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed | NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable"},
+        )
+
     def test_mqpar_groups_and_summary_rows(self):
         unimod = SEARCH.unimod_table()
         groups = SEARCH.parse_mqpar(MQPAR, unimod)

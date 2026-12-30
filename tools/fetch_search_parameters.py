@@ -1086,20 +1086,27 @@ def typo_stem_match(source_stem: str, data_stem: str) -> bool:
     )
 
 
-def parse_summary(text: str, unimod) -> dict[str, str | None]:
-    """Raw file (lowercase) -> joined terms, from MaxQuant summary.txt."""
+def parse_summary(text: str, unimod, fixed_modifications: str | None = None) -> dict[str, str | None]:
+    """Raw file (lowercase) -> joined terms, from MaxQuant summary.txt.
+
+    If the summary omits its fixed-modification column, use a paired
+    parameters.txt value only when the caller found that pairing unambiguously.
+    """
     reader = csv.DictReader(io.StringIO(text), delimiter="\t")
     out: dict[str, str | None] = {}
-    if not reader.fieldnames or not {"Raw file", "Fixed modifications", "Variable modifications"} <= set(reader.fieldnames):
+    if not reader.fieldnames or not {"Raw file", "Variable modifications"} <= set(reader.fieldnames):
+        return out
+    has_fixed_column = "Fixed modifications" in reader.fieldnames
+    if not has_fixed_column and fixed_modifications is None:
         return out
     for row in reader:
         raw = (row.get("Raw file") or "").strip()
         if not raw or raw.lower() == "total":
             continue
-        fixed = split_names(row.get("Fixed modifications") or "")
+        fixed = split_names(row.get("Fixed modifications") or "") if has_fixed_column else split_names(fixed_modifications or "")
         # Many MaxQuant versions leave this column empty although the search
         # had fixed modifications (they are in mqpar.xml): no value.
-        if not fixed:
+        if not fixed and not (not has_fixed_column and fixed_modifications == ""):
             out[raw.lower()] = None
             continue
         out[raw.lower()] = modification_set(
@@ -1475,7 +1482,28 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
         manifest_members = {r.get("file", ""): r.get("member", "") or "" for r in manifest_rows}
         truncated_search_members = any(r.get("status", "").startswith("truncated:") for r in manifest_rows)
 
-    # fetch_depositor_sources writes converted publication and supplementary
+    fixed_modifications_by_summary: dict[str, str] = {}
+    for parameter in manifest_sources(acc_dir / "sources"):
+        if not parameter.name.lower().endswith("parameters.txt"):
+            continue
+        url = manifest_urls.get(parameter.name, "")
+        summaries = [p for p in manifest_sources(acc_dir / "sources") if p.name.lower().endswith("summary.txt") and manifest_urls.get(p.name, "") == url]
+        member = manifest_members.get(parameter.name, "")
+        twin = re.sub(r"(?i)parameters\.txt$", "summary.txt", member) if member else ""
+        paired = [p for p in summaries if twin and manifest_members.get(p.name, "") == twin]
+        parameters_here = [p for p in manifest_sources(acc_dir / "sources") if p.name.lower().endswith("parameters.txt") and manifest_urls.get(p.name, "") == url]
+        if not paired and len(summaries) == 1 and len(parameters_here) == 1:
+            paired = summaries
+        if len(paired) != 1:
+            continue
+        fixed_line = None
+        for line in parameter.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("Fixed modifications\t"):
+                fixed_line = line.split("\t", 1)[1]
+                break
+        if fixed_line is not None:
+            fixed_modifications_by_summary[paired[0].name] = fixed_line
+
     # methods text beside the search sources. Read only those evidence files,
     # not arbitrary project prose, and require one unambiguous supported term.
     for evidence_path in sorted(acc_dir.glob(f"{accession}.*evidence.txt")):
@@ -1554,7 +1582,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
                 for data_file in by_stem.get(stem, []):
                     fractions.setdefault(data_file, {})[value] = path.name
         elif lower.endswith("summary.txt"):
-            kind, per_file = 1, parse_summary(text, unimod)
+            kind, per_file = 1, parse_summary(text, unimod, fixed_modifications_by_summary.get(path.name))
             add_enzymes(1, parse_summary_enzymes(text), path.name)
             for stem, value in parse_summary_fraction_values(text).items():
                 summary_fraction_values.setdefault(stem, {})[value] = path.name
