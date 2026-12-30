@@ -7805,7 +7805,11 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         &files,
         &annotation_text(&opts.annotations_dir, accession, ".abstract.evidence.txt")?,
         &annotation_text(&opts.annotations_dir, accession, ".referenced_protocol.txt")?,
-        &annotation_text(&opts.annotations_dir, accession, ".deposited_document.evidence.txt")?,
+        &annotation_text(
+            &opts.annotations_dir,
+            accession,
+            ".deposited_document.evidence.txt",
+        )?,
     );
     if template_context.uses_template_columns() {
         template_context.run_labels =
@@ -27653,7 +27657,10 @@ mod tests {
             .expect("cell line is not a tissue");
         assert_eq!(proposal.organism_part, "not available");
         assert!(!proposal.evidence_refs.contains_key("organism_part"));
-        assert_eq!(issue.code, "validator_repair_generic_organism_part_sanitized");
+        assert_eq!(
+            issue.code,
+            "validator_repair_generic_organism_part_sanitized"
+        );
 
         let mut tissue = SdrfProposal {
             organism_part: "liver".into(),
