@@ -36,11 +36,14 @@ pub(crate) struct CellLine {
     pub age: Option<String>,
     #[serde(default)]
     pub cell_type: Option<String>,
-    /// Unique MONDO disease term from Cellosaurus DI xrefs. Across curated
-    /// SDRFs, existing disease agrees with this term or accession for 94,633 /
-    /// 153,810 even-accession rows (0.615) and 113,924 / 178,227 odd-accession
-    /// rows (0.639). This is below 0.8 and should be treated as a low-agreement
-    /// signal, not enabled blindly.
+    /// Disease of the donor: the one MONDO term that is `MONDO:equivalentTo`
+    /// the NCIt/ORDO codes of the Cellosaurus DI lines (no term when the
+    /// lines map to different terms or to none). Agreement with curated SDRF
+    /// rows of the same cell line (available values only): same term or label
+    /// variant 0.66, or a MONDO ancestor/descendant too 0.84 (305,050 / 361,366
+    /// rows), all rows of a dataset 0.81 (2,939 / 3,631). Most of the rest are
+    /// broader curator wording (`breast cancer`) or the disease studied in
+    /// the cells (`COVID-19` for Calu-3).
     #[serde(default)]
     pub disease: Option<String>,
     #[serde(default)]
