@@ -6067,7 +6067,21 @@ fn infer_isolation_template_gap(evidence: &[EvidenceItem]) -> Option<TemplateCom
     None
 }
 
+/// Standalone bibliography entries ("1Liu, G. et al. Data independent acquisition analysis in
+/// ProHits 4.0. J Proteomics ...") name methods the cited paper used, not the acquisition of this
+/// dataset (PXD008505: a deposited README whose reference list made a stated DDA run ambiguous).
+/// Only whole lines shaped like a reference entry are dropped, so a methods paragraph that carries
+/// an inline citation keeps its acquisition statement.
+fn strip_reference_entry_lines(hay: &str) -> std::borrow::Cow<'_, str> {
+    let re = Regex::new(
+        r"(?m)^[ \t]*\[?\d{0,3}\]?\.?[ \t]*[a-z][a-z'\-]+,[ \t]+(?:[a-z]\.[ \t]*-?[ \t]*){1,3}(?:,|et al\.|and[ \t])[^\n]{0,400}$",
+    )
+    .expect("static reference-entry regex");
+    re.replace_all(hay, " ")
+}
+
 fn acquisition_text_is_dda(hay: &str) -> bool {
+    let hay = &*strip_reference_entry_lines(hay);
     hay.contains("data-dependent")
         || hay.contains("data dependent")
         || hay.contains("information-dependent")
@@ -6091,6 +6105,7 @@ fn acquisition_text_is_dda(hay: &str) -> bool {
 }
 
 fn acquisition_text_is_dia(hay: &str) -> bool {
+    let hay = &*strip_reference_entry_lines(hay);
     hay.contains("data-independent")
         || hay.contains("data independent")
         || hay.contains("dia-pasef")
@@ -30807,11 +30822,22 @@ mod v18_generalization_tests {
             "E0046",
             "agent_read_context",
             "/annotations/PXD008505/PXD008505.deposited_document.evidence.txt",
-            include_str!("../tests/fixtures/acq_pxd008505_e0046.txt"),
+            include_str!("../tests/fixtures/acq_pxd008505_full.txt"),
         )];
         assert_eq!(
             infer_acquisition_method_repair(&ev).map(|v| v.0),
             Some("NT=data-dependent acquisition;AC=PRIDE:0000627".to_string())
+        );
+        // a methods line that cites a paper inline keeps its own acquisition statement
+        let dia = vec![item(
+            "E1",
+            "manuscript_text",
+            "methods",
+            "Samples were analysed by data-independent acquisition as described (Liu, G. et al. J Proteomics 2016).\nLiu, G. et al. Data dependent analysis in ProHits. J Proteomics 149, 64-68 (2016).",
+        )];
+        assert_eq!(
+            infer_acquisition_method_repair(&dia).map(|v| v.0),
+            Some("Data-independent acquisition".to_string())
         );
     }
 

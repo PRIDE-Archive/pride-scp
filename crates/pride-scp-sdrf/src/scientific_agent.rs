@@ -14189,7 +14189,7 @@ mod tests {
         let path = "/nfs/research/juan/singj/MASSIVE_20261229/out/acc_part_rerun2_msv0008/annotations/PXD008505/PXD008505.deposited_document.evidence.txt";
         let text = format!(
             "Derived from evidence E0024 at registered source {path}.\n\n{}",
-            include_str!("../tests/fixtures/acq_pxd008505_e0046.txt")
+            include_str!("../tests/fixtures/acq_pxd008505_full.txt")
         );
         let evidence = evidence_with(
             vec![EvidenceItem {
