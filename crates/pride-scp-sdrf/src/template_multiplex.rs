@@ -400,6 +400,38 @@ pub(crate) fn expand_multiplex_rows(
     let source_i = headers.iter().position(|h| h == "source name")?;
     let assay_i = headers.iter().position(|h| h == "assay name")?;
     let data_i = headers.iter().position(|h| h == "comment[data file]")?;
+    // Rows that already carry more than one label are per-channel rows (an
+    // earlier projection pass expanded them); expanding them again would
+    // multiply every row by every channel (PXD040313: 432 rows became 6,912).
+    // They stay as they are. When their source names are still the expansion
+    // placeholders (`<source> <label>`), the sample map stays unresolved.
+    let present_labels: BTreeSet<String> = rows
+        .iter()
+        .filter_map(|row| row.get(label_i))
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty() && v != "not available" && v != "not applicable")
+        .collect();
+    if present_labels.len() > 1 {
+        let placeholder = rows
+            .iter()
+            .any(|row| match (row.get(source_i), row.get(label_i)) {
+                (Some(s), Some(l)) => {
+                    !l.trim().is_empty() && s.ends_with(&format!(" {}", l.trim()))
+                }
+                _ => false,
+            });
+        if !placeholder {
+            return None;
+        }
+        let issues = vec![ValidationIssue {
+            level: "error".into(),
+            code: "template_multiplex_sample_map_unresolved".into(),
+            row: 0,
+            column: "source name".into(),
+            message: format!("{source} channels are identified, but channel-to-sample assignments are not identified"),
+        }];
+        return Some((rows.to_vec(), issues));
+    }
     let mut pool_row_assignments = Vec::with_capacity(rows.len());
     for row in rows {
         let pool_assignments = pool_maps.as_ref().and_then(|maps| {
@@ -624,6 +656,19 @@ mod tests {
         assert_eq!(out.len(), 10);
         assert_eq!(out[0][3], "TMT126");
         assert_eq!(issues[1].code, "template_multiplex_sample_map_unresolved");
+        // A second pass over the expanded rows keeps them and the open sample map.
+        let (again, again_issues) = expand_multiplex_rows(&headers, &out, &facts, &[]).unwrap();
+        assert_eq!(again, out);
+        assert_eq!(
+            again_issues[0].code,
+            "template_multiplex_sample_map_unresolved"
+        );
+        // Per-channel rows with real sample names are left alone.
+        let mut named = out.clone();
+        for (k, row) in named.iter_mut().enumerate() {
+            row[0] = format!("donor {k}");
+        }
+        assert!(expand_multiplex_rows(&headers, &named, &facts, &[]).is_none());
     }
 
     #[test]
