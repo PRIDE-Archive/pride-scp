@@ -183,6 +183,8 @@ def docx_text(body: bytes) -> str | None:
             lines.append(value)
     return "\n".join(lines) or None
 
+
+# Search result tables over the size limit (Spectronaut and DIA-NN protein
 # matrices of hundreds of runs) are read only for the gene symbols of their
 # first rows (see `extract_depositor_row_metadata.result_table_species`).
 RESULT_TABLE_NAME = re.compile(r"(?i)search_engine_results|pg_matrix|protein_?groups|report|proteins?\b")
@@ -348,7 +350,9 @@ def europe_pmc_records(references: list[dict]) -> list[dict]:
 
 
 def pdf_text(body: bytes) -> bytes | None:
-    """Extract bounded searchable text from a supplementary PDF, if possible."""
+    """Extract bounded searchable text from a PDF: pdftotext, else pypdf when
+    it is importable (compute nodes may have no poppler). None when neither
+    gives text."""
     try:
         result = subprocess.run(
             ["pdftotext", "-layout", "-", "-"],
@@ -358,11 +362,18 @@ def pdf_text(body: bytes) -> bytes | None:
             timeout=120,
             check=False,
         )
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        import pypdf  # noqa: PLC0415 (optional dependency)
+
+        reader = pypdf.PdfReader(io.BytesIO(body))
+        text = "\n".join((page.extract_text() or "") for page in reader.pages)
+    except Exception:  # missing module or unreadable PDF: no text
         return None
-    if result.returncode != 0 or not result.stdout.strip():
-        return None
-    return result.stdout
+    return text.encode("utf-8") if text.strip() else None
 
 
 def curated_publication_evidence(accession: str) -> str:
