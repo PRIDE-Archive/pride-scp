@@ -161,7 +161,7 @@ def pride_documents(files: list[dict], max_bytes: int) -> list[tuple[str, str]]:
         if Path(name).suffix.lower() not in {".docx", ".pdf"} or "sdrf" in name.lower():
             continue
         category = str((f.get("fileCategory") or {}).get("value", "")).upper()
-        if category == "RAW" or int(f.get("fileSizeBytes") or 0) > max_bytes:
+        if category in {"RAW", "SEARCH"} or int(f.get("fileSizeBytes") or 0) > max_bytes:
             continue
         urls = [loc.get("value", "") for loc in f.get("publicFileLocations", [])]
         url = next((u for u in urls if u.startswith("ftp://")), "") or next(iter(urls), "")

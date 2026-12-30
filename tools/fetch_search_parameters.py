@@ -1504,6 +1504,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
         if fixed_line is not None:
             fixed_modifications_by_summary[paired[0].name] = fixed_line
 
+    # fetch_depositor_sources writes converted publication and supplementary
     # methods text beside the search sources. Read only those evidence files,
     # not arbitrary project prose, and require one unambiguous supported term.
     for evidence_path in sorted(acc_dir.glob(f"{accession}.*evidence.txt")):
