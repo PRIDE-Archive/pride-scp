@@ -614,8 +614,9 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
         re.sub(r"\s*\([^()]*\)\s*$", "", str(o.get("name", ""))).strip() for o in project.get("organisms", [])
     ]
     deposited_documents = []
-    for name, url in pride_documents(files, args.max_document_mb << 20):
-        body, status = download(url, args.max_document_mb << 20)
+    max_document = getattr(args, "max_document_mb", 20) << 20
+    for name, url in pride_documents(files, max_document):
+        body, status = download(url, max_document)
         local = src_dir / f"document_{safe_name(name)}"
         text = None
         if body is not None:
