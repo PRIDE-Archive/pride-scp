@@ -50,6 +50,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 import zlib
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -152,7 +153,36 @@ def pride_tables(files: list[dict], max_bytes: int) -> list[tuple[str, str]]:
     return out
 
 
-# Search result tables over the size limit (Spectronaut and DIA-NN protein
+def pride_documents(files: list[dict], max_bytes: int) -> list[tuple[str, str]]:
+    """Small deposited DOCX/PDF documents, excluding SDRF and search files."""
+    out = []
+    for f in files:
+        name = str(f.get("fileName", ""))
+        if Path(name).suffix.lower() not in {".docx", ".pdf"} or "sdrf" in name.lower():
+            continue
+        category = str((f.get("fileCategory") or {}).get("value", "")).upper()
+        if category == "RAW" or int(f.get("fileSizeBytes") or 0) > max_bytes:
+            continue
+        urls = [loc.get("value", "") for loc in f.get("publicFileLocations", [])]
+        url = next((u for u in urls if u.startswith("ftp://")), "") or next(iter(urls), "")
+        if url:
+            out.append((name, http_url(url)))
+    return out
+
+
+def docx_text(body: bytes) -> str | None:
+    """Extract paragraphs and table cells from word/document.xml without dependencies."""
+    try:
+        root = ET.fromstring(zipfile.ZipFile(io.BytesIO(body)).read("word/document.xml"))
+    except (KeyError, OSError, ET.ParseError, zipfile.BadZipFile):
+        return None
+    lines = []
+    for paragraph in root.findall(".//{*}p"):
+        value = "".join(node.text or "" for node in paragraph.findall(".//{*}t")).strip()
+        if value:
+            lines.append(value)
+    return "\n".join(lines) or None
+
 # matrices of hundreds of runs) are read only for the gene symbols of their
 # first rows (see `extract_depositor_row_metadata.result_table_species`).
 RESULT_TABLE_NAME = re.compile(r"(?i)search_engine_results|pg_matrix|protein_?groups|report|proteins?\b")
@@ -572,6 +602,30 @@ def fetch_accession(accession: str, snapshot: Path, root: Path, args: argparse.N
     declared_organisms = [
         re.sub(r"\s*\([^()]*\)\s*$", "", str(o.get("name", ""))).strip() for o in project.get("organisms", [])
     ]
+    deposited_documents = []
+    for name, url in pride_documents(files, args.max_document_mb << 20):
+        body, status = download(url, args.max_document_mb << 20)
+        local = src_dir / f"document_{safe_name(name)}"
+        text = None
+        if body is not None:
+            local.write_bytes(body)
+            if name.lower().endswith(".docx"):
+                text = docx_text(body)
+            else:
+                extracted = pdf_text(body)
+                text = extracted.decode("utf-8", "replace") if extracted is not None else None
+            if text:
+                deposited_documents.append(f"Deposited document ({name}):\n{text}\n")
+                status = "ok"
+            else:
+                status = f"{status}:text_unavailable"
+        manifest.append({"url": url, "file": local.name if body is not None else "", "bytes": len(body or b""), "status": status})
+    document_path = acc_dir / f"{accession}.deposited_document.evidence.txt"
+    if deposited_documents:
+        document_path.write_text("\n".join(deposited_documents), encoding="utf-8")
+    elif document_path.exists():
+        document_path.unlink()
+
     for name, url in spectronaut_experiments(files):
         body, status = download_range(url, SNE_HEAD_BYTES)
         local = src_dir / f"pridesne_{safe_name(name)}.tsv"
@@ -714,6 +768,7 @@ def main() -> int:
     parser.add_argument("--annotations-dir", required=True, type=Path)
     parser.add_argument("--max-table-mb", type=int, default=10, help="largest table file to keep")
     parser.add_argument("--max-supplement-mb", type=int, default=300, help="largest supplement zip to download")
+    parser.add_argument("--max-document-mb", type=int, default=20, help="largest deposited DOCX/PDF to download")
     parser.add_argument("--reuse", action="store_true", help="do not download again when sources/manifest.tsv exists")
     args = parser.parse_args()
     accessions = [a.strip().upper() for a in args.accessions_file.read_text().split() if a.strip()]
