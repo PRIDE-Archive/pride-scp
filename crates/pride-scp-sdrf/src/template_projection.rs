@@ -4602,6 +4602,11 @@ pub(crate) fn project_to_templates(
                         set(v, format!("{cell_line_source}: cell type"));
                     }
                 }
+                "characteristics[disease]" if is_missing(&existing) => {
+                    if let Some(v) = cell_line.and_then(|c| c.disease.clone()) {
+                        set(v, format!("{cell_line_source}: disease"));
+                    }
+                }
                 "comment[dissociation method]" if is_missing(&existing) => {
                     if let Some((v, s)) = &dissociation {
                         set(v.clone(), s.clone());

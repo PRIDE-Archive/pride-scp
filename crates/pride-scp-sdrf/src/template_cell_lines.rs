@@ -36,6 +36,15 @@ pub(crate) struct CellLine {
     pub age: Option<String>,
     #[serde(default)]
     pub cell_type: Option<String>,
+    /// Unique MONDO disease term from Cellosaurus DI xrefs. Across curated
+    /// SDRFs, existing disease agrees with this term or accession for 94,633 /
+    /// 153,810 even-accession rows (0.615) and 113,924 / 178,227 odd-accession
+    /// rows (0.639). This is below 0.8 and should be treated as a low-agreement
+    /// signal, not enabled blindly.
+    #[serde(default)]
+    pub disease: Option<String>,
+    #[serde(default)]
+    pub disease_accession: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -219,5 +228,16 @@ mod tests {
         let hek = lookup("HEK293T").unwrap();
         assert_eq!(hek.sex.as_deref(), Some("female"));
         assert!(hek.age.is_none());
+    }
+
+    #[test]
+    fn disease_facts_are_strictly_vendored() {
+        let mcf7 = lookup("MCF7").unwrap();
+        assert_eq!(
+            mcf7.disease.as_deref(),
+            Some("invasive ductal breast carcinoma")
+        );
+        assert_eq!(mcf7.disease_accession.as_deref(), Some("MONDO:0004953"));
+        assert!(lookup("HEK293").unwrap().disease.is_none());
     }
 }

@@ -32,6 +32,8 @@
 "143B",
 "143b"
 ],
+"disease": "osteosarcoma",
+"disease_accession": "MONDO:0009807",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -98,6 +100,8 @@
 "22Rv1",
 "22rV1"
 ],
+"disease": "prostate carcinoma",
+"disease_accession": "MONDO:0005159",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -200,6 +204,8 @@
 "769-p",
 "769P"
 ],
+"disease": "renal cell adenocarcinoma",
+"disease_accession": "MONDO:0005549",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -215,6 +221,8 @@
 "786.O",
 "786O"
 ],
+"disease": "renal cell adenocarcinoma",
+"disease_accession": "MONDO:0005549",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -252,6 +260,8 @@
 "A-375",
 "A375"
 ],
+"disease": "amelanotic melanoma",
+"disease_accession": "MONDO:0002971",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -265,6 +275,8 @@
 "A-431",
 "A431"
 ],
+"disease": "skin squamous cell carcinoma",
+"disease_accession": "MONDO:0002529",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -279,6 +291,8 @@
 "A-549",
 "A549"
 ],
+"disease": "lung adenocarcinoma",
+"disease_accession": "MONDO:0005061",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -291,6 +305,8 @@
 "match": [
 "A02"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -301,6 +317,8 @@
 "match": [
 "A05"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -321,6 +339,8 @@
 "match": [
 "A12"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -331,6 +351,8 @@
 "match": [
 "A13"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -341,6 +363,8 @@
 "match": [
 "A2.1"
 ],
+"disease": "pancreatic ductal adenocarcinoma",
+"disease_accession": "MONDO:0005184",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -392,6 +416,8 @@
 "A-2780",
 "A2780"
 ],
+"disease": "ovarian endometrioid adenocarcinoma",
+"disease_accession": "MONDO:0006335",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -403,6 +429,8 @@
 "match": [
 "A2780-DR"
 ],
+"disease": "ovarian endometrioid adenocarcinoma",
+"disease_accession": "MONDO:0006335",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -414,6 +442,8 @@
 "match": [
 "C200"
 ],
+"disease": "ovarian endometrioid adenocarcinoma",
+"disease_accession": "MONDO:0006335",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -425,6 +455,8 @@
 "match": [
 "C30"
 ],
+"disease": "ovarian endometrioid adenocarcinoma",
+"disease_accession": "MONDO:0006335",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -461,6 +493,8 @@
 "A549-ACE2",
 "A549-Ace2"
 ],
+"disease": "lung adenocarcinoma",
+"disease_accession": "MONDO:0005061",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -497,6 +531,8 @@
 "match": [
 "OT1"
 ],
+"disease": "small cell lung carcinoma",
+"disease_accession": "MONDO:0008433",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -507,6 +543,8 @@
 "match": [
 "ACHN"
 ],
+"disease": "papillary renal cell carcinoma",
+"disease_accession": "MONDO:0017884",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -555,6 +593,8 @@
 "match": [
 "AML-1"
 ],
+"disease": "childhood acute myeloid leukemia",
+"disease_accession": "MONDO:0004996",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -585,6 +625,8 @@
 "AMO1",
 "AMo1"
 ],
+"disease": "plasma cell myeloma",
+"disease_accession": "MONDO:0009693",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -635,6 +677,8 @@
 "ARP-1",
 "ARP1"
 ],
+"disease": "plasma cell myeloma",
+"disease_accession": "MONDO:0009693",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -685,6 +729,8 @@
 "Aspc-1",
 "Aspc1"
 ],
+"disease": "pancreatic ductal adenocarcinoma",
+"disease_accession": "MONDO:0005184",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -710,6 +756,8 @@
 "A-T24",
 "AT24"
 ],
+"disease": "ataxia telangiectasia",
+"disease_accession": "MONDO:0008840",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -836,6 +884,8 @@
 "BCBL-1",
 "BCBL1"
 ],
+"disease": "primary effusion lymphoma",
+"disease_accession": "MONDO:0018842",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -907,6 +957,8 @@
 "match": [
 "BeWo"
 ],
+"disease": "gestational choriocarcinoma",
+"disease_accession": "MONDO:0020550",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -945,6 +997,8 @@
 "match": [
 "BJAB"
 ],
+"disease": "Burkitt lymphoma",
+"disease_accession": "MONDO:0007243",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -984,6 +1038,8 @@
 "BPH-1",
 "BPH1"
 ],
+"disease": "benign prostatic hyperplasia",
+"disease_accession": "MONDO:0010811",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -998,6 +1054,8 @@
 "BT474",
 "Bt-474"
 ],
+"disease": "invasive ductal breast carcinoma",
+"disease_accession": "MONDO:0004953",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1013,6 +1071,8 @@
 "BT.549",
 "BT549"
 ],
+"disease": "invasive ductal breast carcinoma",
+"disease_accession": "MONDO:0004953",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1037,6 +1097,8 @@
 "BV-173",
 "BV173"
 ],
+"disease": "chronic myeloid leukemia",
+"disease_accession": "MONDO:0011996",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1069,6 +1131,8 @@
 "BxPc-3",
 "BxPc3"
 ],
+"disease": "pancreatic ductal adenocarcinoma",
+"disease_accession": "MONDO:0005184",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1109,6 +1173,8 @@
 "match": [
 "C10"
 ],
+"disease": "colon adenocarcinoma",
+"disease_accession": "MONDO:0002271",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1171,6 +1237,8 @@
 "Caco-2",
 "Caco2"
 ],
+"disease": "colon adenocarcinoma",
+"disease_accession": "MONDO:0002271",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1190,6 +1258,8 @@
 "Caki1",
 "caki-1"
 ],
+"disease": "clear cell renal carcinoma",
+"disease_accession": "MONDO:0005005",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1223,6 +1293,8 @@
 "Cal 62",
 "Cal-62"
 ],
+"disease": "thyroid gland undifferentiated (anaplastic) carcinoma",
+"disease_accession": "MONDO:0006468",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1240,6 +1312,8 @@
 "Calu-3",
 "Calu3"
 ],
+"disease": "lung adenocarcinoma",
+"disease_accession": "MONDO:0005061",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1258,6 +1332,8 @@
 "Calu.6",
 "Calu6"
 ],
+"disease": "lung adenocarcinoma",
+"disease_accession": "MONDO:0005061",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1278,6 +1354,8 @@
 "Capan-2",
 "Capan2"
 ],
+"disease": "pancreatic ductal adenocarcinoma",
+"disease_accession": "MONDO:0005184",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1345,6 +1423,8 @@
 "match": [
 "CCRF-CEM"
 ],
+"disease": "T-cell childhood acute lymphocytic leukemia",
+"disease_accession": "MONDO:0000871",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1380,6 +1460,8 @@
 "CFBE41o(-)",
 "CFBE41o-"
 ],
+"disease": "cystic fibrosis",
+"disease_accession": "MONDO:0009061",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1526,6 +1608,8 @@
 "CL-1",
 "CL1"
 ],
+"disease": "canine leukemia",
+"disease_accession": "MONDO:0700144",
 "species": [
 "Canis lupus familiaris (Dog)"
 ],
@@ -1545,6 +1629,8 @@
 "Colo-205",
 "Colo205"
 ],
+"disease": "colon adenocarcinoma",
+"disease_accession": "MONDO:0002271",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1584,6 +1670,8 @@
 "match": [
 "CS1AN"
 ],
+"disease": "Cockayne syndrome type 2",
+"disease_accession": "MONDO:0019570",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1598,6 +1686,8 @@
 "match": [
 "CS3BE"
 ],
+"disease": "Cockayne syndrome type 1",
+"disease_accession": "MONDO:0019569",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1626,6 +1716,8 @@
 "CUTO-28",
 "CUTO28"
 ],
+"disease": "lung adenocarcinoma",
+"disease_accession": "MONDO:0005061",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -1636,6 +1728,8 @@
 "match": [
 "D18"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -1647,6 +1741,8 @@
 "D-283",
 "D283"
 ],
+"disease": "medulloblastoma non-WNT/non-SHH group 3",
+"disease_accession": "MONDO:0956966",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1659,6 +1755,8 @@
 "match": [
 "Daoy"
 ],
+"disease": "medulloblastoma SHH activated and TP53 mutant",
+"disease_accession": "MONDO:0956964",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1687,6 +1785,8 @@
 "DBTRG.05MG",
 "DBTRG05MG"
 ],
+"disease": "anaplastic astrocytoma",
+"disease_accession": "MONDO:0016684",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1737,6 +1837,8 @@
 "DLD-1",
 "DLD1"
 ],
+"disease": "colon adenocarcinoma",
+"disease_accession": "MONDO:0002271",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1754,6 +1856,8 @@
 "DoHH-2",
 "DoHH2"
 ],
+"disease": "diffuse large B-cell lymphoma germinal center B-cell type",
+"disease_accession": "MONDO:0850419",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1794,6 +1898,8 @@
 "DT-40",
 "DT40"
 ],
+"disease": "chicken bursal lymphoma",
+"disease_accession": "MONDO:0700190",
 "species": [
 "Gallus gallus (Chicken)"
 ],
@@ -1813,6 +1919,8 @@
 "DU_145",
 "Du-145"
 ],
+"disease": "prostate carcinoma",
+"disease_accession": "MONDO:0005159",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1858,6 +1966,8 @@
 "EBC-1",
 "EBC1"
 ],
+"disease": "squamous cell lung carcinoma",
+"disease_accession": "MONDO:0005097",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -1958,6 +2068,8 @@
 "match": [
 "FaDu"
 ],
+"disease": "hypopharynx squamous cell carcinoma",
+"disease_accession": "MONDO:0044638",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2049,6 +2161,8 @@
 "G-401",
 "G401"
 ],
+"disease": "rhabdoid tumor of the kidney",
+"disease_accession": "MONDO:0002729",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2233,6 +2347,8 @@
 "HAD 4",
 "HAD4"
 ],
+"disease": "Riley-Day syndrome",
+"disease_accession": "MONDO:0009131",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2257,6 +2373,8 @@
 "HCC-1428",
 "HCC1428"
 ],
+"disease": "breast adenocarcinoma",
+"disease_accession": "MONDO:0004988",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2271,6 +2389,8 @@
 "HCC1806",
 "Hcc1806"
 ],
+"disease": "acantholytic variant squamous cell breast carcinoma",
+"disease_accession": "MONDO:0004229",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2286,6 +2406,8 @@
 "HCC1937",
 "Hcc1937"
 ],
+"disease": "breast ductal adenocarcinoma",
+"disease_accession": "MONDO:0005590",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2299,6 +2421,8 @@
 "HCC-1954",
 "HCC1954"
 ],
+"disease": "breast ductal adenocarcinoma",
+"disease_accession": "MONDO:0005590",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2312,6 +2436,8 @@
 "HCC-44",
 "HCC44"
 ],
+"disease": "lung adenocarcinoma",
+"disease_accession": "MONDO:0005061",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2326,6 +2452,8 @@
 "HCC-70",
 "HCC70"
 ],
+"disease": "breast ductal adenocarcinoma",
+"disease_accession": "MONDO:0005590",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2342,6 +2470,8 @@
 "HCC-827",
 "HCC827"
 ],
+"disease": "lung adenocarcinoma",
+"disease_accession": "MONDO:0005061",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2356,6 +2486,8 @@
 "HCCLM-3",
 "HCCLM3"
 ],
+"disease": "adult hepatocellular carcinoma",
+"disease_accession": "MONDO:0016216",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2409,6 +2541,8 @@
 "HCT116wt",
 "HCT_116"
 ],
+"disease": "colon carcinoma",
+"disease_accession": "MONDO:0002032",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2424,6 +2558,8 @@
 "HCT.15",
 "HCT15"
 ],
+"disease": "colon adenocarcinoma",
+"disease_accession": "MONDO:0002271",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2440,6 +2576,8 @@
 "HCT-8",
 "HCT8"
 ],
+"disease": "colon adenocarcinoma",
+"disease_accession": "MONDO:0002271",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2662,6 +2800,8 @@
 "Hep-3B",
 "Hep3B"
 ],
+"disease": "pediatric hepatocellular carcinoma",
+"disease_accession": "MONDO:0018055",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2699,6 +2839,8 @@
 "Hep-G2",
 "HepG2"
 ],
+"disease": "hepatoblastoma",
+"disease_accession": "MONDO:0018666",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2711,6 +2853,8 @@
 "match": [
 "HepG2.2.15"
 ],
+"disease": "hepatoblastoma",
+"disease_accession": "MONDO:0018666",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2725,6 +2869,8 @@
 "Hep-G2/C3A",
 "HepG2/C3A"
 ],
+"disease": "hepatoblastoma",
+"disease_accession": "MONDO:0018666",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2808,6 +2954,8 @@
 "HGC-27",
 "HGC27"
 ],
+"disease": "gastric carcinoma",
+"disease_accession": "MONDO:0004950",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -2894,6 +3042,8 @@
 "HMC-1",
 "HMC1"
 ],
+"disease": "mast cell leukemia",
+"disease_accession": "MONDO:0020334",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2910,6 +3060,8 @@
 "HMC-1_1",
 "HMC1.1"
 ],
+"disease": "mast cell leukemia",
+"disease_accession": "MONDO:0020334",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2951,6 +3103,8 @@
 "match": [
 "HMY-2"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -2991,6 +3145,8 @@
 "match": [
 "HPAF-II"
 ],
+"disease": "pancreatic ductal adenocarcinoma",
+"disease_accession": "MONDO:0005184",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3042,6 +3198,8 @@
 "Hs578t",
 "Hs_578t"
 ],
+"disease": "invasive ductal breast carcinoma",
+"disease_accession": "MONDO:0004953",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3070,6 +3228,8 @@
 "HT1080",
 "Ht-1080"
 ],
+"disease": "fibrosarcoma",
+"disease_accession": "MONDO:0005164",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3084,6 +3244,8 @@
 "HT-29",
 "HT29"
 ],
+"disease": "colon adenocarcinoma",
+"disease_accession": "MONDO:0002271",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3160,6 +3322,8 @@
 "HuCCT1",
 "HuccT1"
 ],
+"disease": "intrahepatic cholangiocarcinoma",
+"disease_accession": "MONDO:0003210",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3190,6 +3354,8 @@
 "Huh-7",
 "Huh7"
 ],
+"disease": "adult hepatocellular carcinoma",
+"disease_accession": "MONDO:0016216",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3204,6 +3370,8 @@
 "Huh-7.5",
 "Huh7.5"
 ],
+"disease": "adult hepatocellular carcinoma",
+"disease_accession": "MONDO:0016216",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3218,6 +3386,8 @@
 "Huh-7.5.1",
 "Huh7.5.1"
 ],
+"disease": "adult hepatocellular carcinoma",
+"disease_accession": "MONDO:0016216",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3296,6 +3466,8 @@
 "IGR37",
 "IgR-37"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3310,6 +3482,8 @@
 "IMR-32",
 "IMR32"
 ],
+"disease": "neuroblastoma",
+"disease_accession": "MONDO:0005072",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3324,6 +3498,8 @@
 "IMR-5",
 "IMR5"
 ],
+"disease": "neuroblastoma",
+"disease_accession": "MONDO:0005072",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3351,6 +3527,8 @@
 "match": [
 "IN-1"
 ],
+"disease": "non-Hodgkin lymphoma",
+"disease_accession": "MONDO:0018908",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3363,6 +3541,8 @@
 "match": [
 "IN24"
 ],
+"disease": "chicken monocytic leukemia",
+"disease_accession": "MONDO:0700193",
 "species": [
 "Gallus gallus (Chicken)"
 ],
@@ -3376,6 +3556,8 @@
 "INA-6",
 "INA6"
 ],
+"disease": "plasma cell myeloma",
+"disease_accession": "MONDO:0009693",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3475,6 +3657,8 @@
 "match": [
 "iSLK"
 ],
+"disease": "clear cell renal carcinoma",
+"disease_accession": "MONDO:0005005",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3534,6 +3718,8 @@
 "Jeg3",
 "jeg3"
 ],
+"disease": "gestational choriocarcinoma",
+"disease_accession": "MONDO:0020550",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3550,6 +3736,8 @@
 "Jeko-1",
 "Jeko1"
 ],
+"disease": "mantle cell lymphoma",
+"disease_accession": "MONDO:0018876",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3609,6 +3797,8 @@
 "match": [
 "Jurkat"
 ],
+"disease": "T-cell childhood acute lymphocytic leukemia",
+"disease_accession": "MONDO:0000871",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3630,6 +3820,8 @@
 "Jurkat-E6",
 "JurkatE6-1"
 ],
+"disease": "T-cell childhood acute lymphocytic leukemia",
+"disease_accession": "MONDO:0000871",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3646,6 +3838,8 @@
 "JVM-13",
 "JVM13"
 ],
+"disease": "mantle cell lymphoma",
+"disease_accession": "MONDO:0018876",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3660,6 +3854,8 @@
 "K.562",
 "K562"
 ],
+"disease": "blast phase chronic myelogenous leukemia, BCR-ABL1 positive",
+"disease_accession": "MONDO:0006115",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3701,6 +3897,8 @@
 "KBM-7",
 "KBM7"
 ],
+"disease": "chronic myeloid leukemia",
+"disease_accession": "MONDO:0011996",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3728,6 +3926,8 @@
 "match": [
 "Kelly"
 ],
+"disease": "neuroblastoma",
+"disease_accession": "MONDO:0005072",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3742,6 +3942,8 @@
 "KM.12",
 "KM12"
 ],
+"disease": "colon carcinoma",
+"disease_accession": "MONDO:0002032",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3758,6 +3960,8 @@
 "KM12c",
 "Km12C"
 ],
+"disease": "colon carcinoma",
+"disease_accession": "MONDO:0002032",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3771,6 +3975,8 @@
 "KM12-SM",
 "KM12SM"
 ],
+"disease": "colon carcinoma",
+"disease_accession": "MONDO:0002032",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3785,6 +3991,8 @@
 "kms 11",
 "kms11"
 ],
+"disease": "plasma cell myeloma",
+"disease_accession": "MONDO:0009693",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3799,6 +4007,8 @@
 "match": [
 "SCC2"
 ],
+"disease": "plasma cell myeloma",
+"disease_accession": "MONDO:0009693",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3830,6 +4040,8 @@
 "KYSE150",
 "Kyse150"
 ],
+"disease": "esophageal squamous cell carcinoma",
+"disease_accession": "MONDO:0005580",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3845,6 +4057,8 @@
 "KYSE70",
 "Kyse70"
 ],
+"disease": "esophageal squamous cell carcinoma",
+"disease_accession": "MONDO:0005580",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3881,6 +4095,8 @@
 "match": [
 "L100"
 ],
+"disease": "small cell lung carcinoma",
+"disease_accession": "MONDO:0008433",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -3892,6 +4108,8 @@
 "LAPC-4",
 "LAPC4"
 ],
+"disease": "prostate carcinoma",
+"disease_accession": "MONDO:0005159",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3919,6 +4137,8 @@
 "LIM-2405",
 "LIM2405"
 ],
+"disease": "cecum adenocarcinoma",
+"disease_accession": "MONDO:0006028",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -3996,6 +4216,8 @@
 "LN-229",
 "LN229"
 ],
+"disease": "glioblastoma",
+"disease_accession": "MONDO:0018177",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4008,6 +4230,8 @@
 "match": [
 "LNCaP"
 ],
+"disease": "prostate carcinoma",
+"disease_accession": "MONDO:0005159",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4022,6 +4246,8 @@
 "LNCaP-C4",
 "LNCaPC4"
 ],
+"disease": "prostate carcinoma",
+"disease_accession": "MONDO:0005159",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4035,6 +4261,8 @@
 "LNCaP C4-2",
 "LNCaP-C4-2"
 ],
+"disease": "prostate carcinoma",
+"disease_accession": "MONDO:0005159",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4048,6 +4276,8 @@
 "C4-2 B",
 "C4-2B"
 ],
+"disease": "prostate carcinoma",
+"disease_accession": "MONDO:0005159",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4060,6 +4290,8 @@
 "match": [
 "LO #2"
 ],
+"disease": "amelanotic melanoma",
+"disease_accession": "MONDO:0002971",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4072,6 +4304,8 @@
 "match": [
 "LoVo"
 ],
+"disease": "colon adenocarcinoma",
+"disease_accession": "MONDO:0002271",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4092,6 +4326,8 @@
 "Ls-174T",
 "Ls174T"
 ],
+"disease": "colon adenocarcinoma",
+"disease_accession": "MONDO:0002271",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4152,6 +4388,8 @@
 "match": [
 "Marcus"
 ],
+"disease": "astrocytoma (excluding glioblastoma)",
+"disease_accession": "MONDO:0019781",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4226,6 +4464,8 @@
 "MCF7",
 "MCF7/WT"
 ],
+"disease": "invasive ductal breast carcinoma",
+"disease_accession": "MONDO:0004953",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4239,6 +4479,8 @@
 "MCF7 LTED",
 "MCF7-LTED"
 ],
+"disease": "invasive ductal breast carcinoma",
+"disease_accession": "MONDO:0004953",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4263,6 +4505,8 @@
 "MDAMB231",
 "MDA_MB_231"
 ],
+"disease": "breast adenocarcinoma",
+"disease_accession": "MONDO:0004988",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4275,6 +4519,8 @@
 "match": [
 "MDA-MB-231br"
 ],
+"disease": "breast adenocarcinoma",
+"disease_accession": "MONDO:0004988",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4291,6 +4537,8 @@
 "MDA-MB361",
 "MDAMB361"
 ],
+"disease": "breast adenocarcinoma",
+"disease_accession": "MONDO:0004988",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4308,6 +4556,8 @@
 "MDAMB436",
 "MDA_MB_436"
 ],
+"disease": "invasive ductal breast carcinoma",
+"disease_accession": "MONDO:0004953",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4324,6 +4574,8 @@
 "MDA-MB453",
 "MDAMB453"
 ],
+"disease": "breast adenocarcinoma",
+"disease_accession": "MONDO:0004988",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4339,6 +4591,8 @@
 "MDA-MB468",
 "MDAMB468"
 ],
+"disease": "breast adenocarcinoma",
+"disease_accession": "MONDO:0004988",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4365,6 +4619,8 @@
 "MEC-1",
 "MEC1"
 ],
+"disease": "B-cell chronic lymphocytic leukemia",
+"disease_accession": "MONDO:0004948",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4380,6 +4636,8 @@
 "Meg-01",
 "Meg01"
 ],
+"disease": "blast phase chronic myelogenous leukemia, BCR-ABL1 positive",
+"disease_accession": "MONDO:0006115",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4396,6 +4654,8 @@
 "Mel202",
 "mel-202"
 ],
+"disease": "uveal melanoma",
+"disease_accession": "MONDO:0006486",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4425,6 +4685,8 @@
 "MFM-223",
 "MFM223"
 ],
+"disease": "breast carcinoma",
+"disease_accession": "MONDO:0004989",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4438,6 +4700,8 @@
 "MG-63",
 "MG63"
 ],
+"disease": "osteosarcoma",
+"disease_accession": "MONDO:0009807",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4465,6 +4729,8 @@
 "MHCC97-H",
 "MHCC97H"
 ],
+"disease": "adult hepatocellular carcinoma",
+"disease_accession": "MONDO:0016216",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4479,6 +4745,8 @@
 "MHCC97-L",
 "MHCC97L"
 ],
+"disease": "adult hepatocellular carcinoma",
+"disease_accession": "MONDO:0016216",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4517,6 +4785,8 @@
 "MiaPaca.2",
 "Miapaca2"
 ],
+"disease": "undifferentiated pancreatic carcinoma",
+"disease_accession": "MONDO:0006478",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4554,6 +4824,8 @@
 "match": [
 "Mino"
 ],
+"disease": "mantle cell lymphoma",
+"disease_accession": "MONDO:0018876",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4568,6 +4840,8 @@
 "MKL1",
 "Mkl-1"
 ],
+"disease": "cutaneous neuroendocrine carcinoma",
+"disease_accession": "MONDO:0019210",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4581,6 +4855,8 @@
 "ML-2",
 "ML2"
 ],
+"disease": "acute myeloid leukemia, t(6;11)(q27;q23)",
+"disease_accession": "MONDO:0100381",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4593,6 +4869,8 @@
 "match": [
 "ML10"
 ],
+"disease": "ovarian papillary cystadenoma",
+"disease_accession": "MONDO:0003872",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4618,6 +4896,8 @@
 "MM.1",
 "MM1"
 ],
+"disease": "plasma cell myeloma",
+"disease_accession": "MONDO:0009693",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4636,6 +4916,8 @@
 "MM1.S",
 "MM1S"
 ],
+"disease": "plasma cell myeloma",
+"disease_accession": "MONDO:0009693",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4651,6 +4933,8 @@
 "MM-4",
 "MM4"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -4662,6 +4946,8 @@
 "MNT-1",
 "MNT1"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -4742,6 +5028,8 @@
 "Molt-4",
 "Molt4"
 ],
+"disease": "T-cell adult acute lymphocytic leukemia",
+"disease_accession": "MONDO:0003539",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4804,6 +5092,8 @@
 "match": [
 "MT1"
 ],
+"disease": "hereditary spherocytosis",
+"disease_accession": "MONDO:0019350",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4821,6 +5111,8 @@
 "Mutz-3",
 "Mutz3"
 ],
+"disease": "acute myeloid leukemia with inv3(p21;q26.2) or t(3;3)(p21;q26.2)",
+"disease_accession": "MONDO:0018435",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4929,6 +5221,8 @@
 "Nalm-6",
 "Nalm6"
 ],
+"disease": "B-cell adult acute lymphocytic leukemia",
+"disease_accession": "MONDO:0000814",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4943,6 +5237,8 @@
 "NB-1",
 "NB1"
 ],
+"disease": "neuroblastoma",
+"disease_accession": "MONDO:0005072",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4957,6 +5253,8 @@
 "NB.4",
 "NB4"
 ],
+"disease": "acute promyelocytic leukemia",
+"disease_accession": "MONDO:0012883",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4969,6 +5267,8 @@
 "match": [
 "AD5"
 ],
+"disease": "Alzheimer disease",
+"disease_accession": "MONDO:0004975",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -4982,6 +5282,8 @@
 "G-30",
 "G30"
 ],
+"disease": "glioblastoma",
+"disease_accession": "MONDO:0018177",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -4992,6 +5294,8 @@
 "match": [
 "NCH644"
 ],
+"disease": "glioblastoma",
+"disease_accession": "MONDO:0018177",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5005,6 +5309,8 @@
 "NCH-82",
 "NCH82"
 ],
+"disease": "glioblastoma",
+"disease_accession": "MONDO:0018177",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5035,6 +5341,8 @@
 "H-1155",
 "H1155"
 ],
+"disease": "lung large cell carcinoma",
+"disease_accession": "MONDO:0003050",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5048,6 +5356,8 @@
 "H-1299",
 "H1299"
 ],
+"disease": "lung large cell carcinoma",
+"disease_accession": "MONDO:0003050",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5061,6 +5371,8 @@
 "H-1650",
 "H1650"
 ],
+"disease": "minimally invasive lung adenocarcinoma",
+"disease_accession": "MONDO:0004991",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5074,6 +5386,8 @@
 "H-1792",
 "H1792"
 ],
+"disease": "lung adenocarcinoma",
+"disease_accession": "MONDO:0005061",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5089,6 +5403,8 @@
 "NCI-H1975",
 "NCIH1975"
 ],
+"disease": "lung adenocarcinoma",
+"disease_accession": "MONDO:0005061",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5101,6 +5417,8 @@
 "H-1993",
 "H1993"
 ],
+"disease": "lung adenocarcinoma",
+"disease_accession": "MONDO:0005061",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5114,6 +5432,8 @@
 "H-2228",
 "H2228"
 ],
+"disease": "lung adenocarcinoma",
+"disease_accession": "MONDO:0005061",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5130,6 +5450,8 @@
 "NCI.H23",
 "NCIH23"
 ],
+"disease": "lung adenocarcinoma",
+"disease_accession": "MONDO:0005061",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5143,6 +5465,8 @@
 "H-292",
 "H292"
 ],
+"disease": "pulmonary mucoepidermoid carcinoma",
+"disease_accession": "MONDO:0005616",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5156,6 +5480,8 @@
 "H-3255",
 "H3255"
 ],
+"disease": "lung adenocarcinoma",
+"disease_accession": "MONDO:0005061",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5171,6 +5497,8 @@
 "NCI-H358",
 "NCIH358"
 ],
+"disease": "minimally invasive lung adenocarcinoma",
+"disease_accession": "MONDO:0004991",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5185,6 +5513,8 @@
 "H-441",
 "H441"
 ],
+"disease": "papillary lung adenocarcinoma",
+"disease_accession": "MONDO:0006049",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5203,6 +5533,8 @@
 "NCI.H460",
 "NCIH460"
 ],
+"disease": "lung large cell carcinoma",
+"disease_accession": "MONDO:0003050",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5345,6 +5677,8 @@
 "NOMO1",
 "Nomo-1"
 ],
+"disease": "adult acute monocytic leukemia",
+"disease_accession": "MONDO:0000875",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5416,6 +5750,8 @@
 "NTera2",
 "Ntera-2"
 ],
+"disease": "embryonal carcinoma",
+"disease_accession": "MONDO:0005440",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5434,6 +5770,8 @@
 "OCIAML-2",
 "OCIAML2"
 ],
+"disease": "acute myeloid leukemia, t(6;11)(q27;q23)",
+"disease_accession": "MONDO:0100381",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5472,6 +5810,8 @@
 "OCILY3",
 "Oci-Ly-3"
 ],
+"disease": "diffuse large B-cell lymphoma activated B-cell type",
+"disease_accession": "MONDO:0850418",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5533,6 +5873,8 @@
 "OMM-2",
 "OMM2"
 ],
+"disease": "uveal melanoma",
+"disease_accession": "MONDO:0006486",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5548,6 +5890,8 @@
 "OMM2_5",
 "Omm2.5"
 ],
+"disease": "uveal melanoma",
+"disease_accession": "MONDO:0006486",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5559,6 +5903,8 @@
 "match": [
 "OR-6"
 ],
+"disease": "adult hepatocellular carcinoma",
+"disease_accession": "MONDO:0016216",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5659,6 +6005,8 @@
 "P31/FUJ",
 "P31FUJ"
 ],
+"disease": "childhood acute myeloid leukemia",
+"disease_accession": "MONDO:0004996",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5687,6 +6035,8 @@
 "Panc-1",
 "Panc1"
 ],
+"disease": "pancreatic ductal adenocarcinoma",
+"disease_accession": "MONDO:0005184",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5703,6 +6053,8 @@
 "PaTu 8902",
 "PaTu8902"
 ],
+"disease": "pancreatic adenocarcinoma",
+"disease_accession": "MONDO:0006047",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5722,6 +6074,8 @@
 "PaTu8988T",
 "PaTu8988t"
 ],
+"disease": "pancreatic adenocarcinoma",
+"disease_accession": "MONDO:0006047",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5748,6 +6102,8 @@
 "PC-13",
 "PC13"
 ],
+"disease": "lung large cell carcinoma",
+"disease_accession": "MONDO:0003050",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5761,6 +6117,8 @@
 "PC.3",
 "PC3"
 ],
+"disease": "prostate carcinoma",
+"disease_accession": "MONDO:0005159",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5777,6 +6135,8 @@
 "PC3M",
 "Pc3M"
 ],
+"disease": "prostate carcinoma",
+"disease_accession": "MONDO:0005159",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5789,6 +6149,8 @@
 "match": [
 "PC-4"
 ],
+"disease": "pancreatic ductal adenocarcinoma",
+"disease_accession": "MONDO:0005184",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -5800,6 +6162,8 @@
 "PC-9",
 "PC9"
 ],
+"disease": "lung adenocarcinoma",
+"disease_accession": "MONDO:0005061",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5826,6 +6190,8 @@
 "PEO-1",
 "PEO1"
 ],
+"disease": "ovarian cystadenocarcinoma",
+"disease_accession": "MONDO:0002702",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5838,6 +6204,8 @@
 "PEO-4",
 "PEO4"
 ],
+"disease": "ovarian cystadenocarcinoma",
+"disease_accession": "MONDO:0002702",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5850,6 +6218,8 @@
 "PER 106",
 "PER-106"
 ],
+"disease": "neuroblastoma",
+"disease_accession": "MONDO:0005072",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5887,6 +6257,8 @@
 "match": [
 "PhB1"
 ],
+"disease": "chronic myeloid leukemia",
+"disease_accession": "MONDO:0011996",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -5927,6 +6299,8 @@
 "match": [
 "95C"
 ],
+"disease": "lung giant cell carcinoma",
+"disease_accession": "MONDO:0006275",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6007,6 +6381,8 @@
 "PSN-1",
 "PSN1"
 ],
+"disease": "pancreatic adenocarcinoma",
+"disease_accession": "MONDO:0006047",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6071,6 +6447,8 @@
 "match": [
 "Ramos"
 ],
+"disease": "Burkitt lymphoma",
+"disease_accession": "MONDO:0007243",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6120,6 +6498,8 @@
 "Rh-30",
 "Rh30"
 ],
+"disease": "alveolar rhabdomyosarcoma",
+"disease_accession": "MONDO:0009994",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6137,6 +6517,8 @@
 "RL952",
 "RL95_2"
 ],
+"disease": "endometrial adenosquamous carcinoma",
+"disease_accession": "MONDO:0003556",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6163,6 +6545,8 @@
 "RPMI-7951",
 "RPMI7951"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6179,6 +6563,8 @@
 "RPMI.8226",
 "RPMI8226"
 ],
+"disease": "plasma cell myeloma",
+"disease_accession": "MONDO:0009693",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6211,6 +6597,8 @@
 "RS4:11",
 "RS4;11"
 ],
+"disease": "B-cell adult acute lymphocytic leukemia",
+"disease_accession": "MONDO:0000814",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6224,6 +6612,8 @@
 "RT-4",
 "RT4"
 ],
+"disease": "urinary bladder carcinoma",
+"disease_accession": "MONDO:0004986",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6269,6 +6659,8 @@
 "Saos-2",
 "Saos2"
 ],
+"disease": "osteosarcoma",
+"disease_accession": "MONDO:0009807",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6283,6 +6675,8 @@
 "SCC-25",
 "SCC25"
 ],
+"disease": "tongue squamous cell carcinoma",
+"disease_accession": "MONDO:0000500",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6370,6 +6764,8 @@
 "SHSY5Y",
 "SY5Y"
 ],
+"disease": "neuroblastoma",
+"disease_accession": "MONDO:0005072",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6395,6 +6791,8 @@
 "SJSA-1",
 "SJSA1"
 ],
+"disease": "osteosarcoma",
+"disease_accession": "MONDO:0009807",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6427,6 +6825,8 @@
 "Sk-Br-3",
 "SkBr3"
 ],
+"disease": "breast adenocarcinoma",
+"disease_accession": "MONDO:0004988",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6443,6 +6843,8 @@
 "SKMEL103",
 "SkMel103"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6464,6 +6866,8 @@
 "SKMEL2",
 "SKmel2"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6490,6 +6894,8 @@
 "SKMel28",
 "SKmel28"
 ],
+"disease": "cutaneous melanoma",
+"disease_accession": "MONDO:0005012",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6504,6 +6910,8 @@
 "match": [
 "SK-N-AS"
 ],
+"disease": "neuroblastoma",
+"disease_accession": "MONDO:0005072",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6521,6 +6929,8 @@
 "SKNBE-2",
 "SKNBE2"
 ],
+"disease": "neuroblastoma",
+"disease_accession": "MONDO:0005072",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6540,6 +6950,8 @@
 "Be2-C",
 "Be2C"
 ],
+"disease": "neuroblastoma",
+"disease_accession": "MONDO:0005072",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6552,6 +6964,8 @@
 "match": [
 "SK-N-DZ"
 ],
+"disease": "neuroblastoma",
+"disease_accession": "MONDO:0005072",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6564,6 +6978,8 @@
 "match": [
 "SK-N-MC"
 ],
+"disease": "Askin tumor",
+"disease_accession": "MONDO:0006094",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6576,6 +6992,8 @@
 "match": [
 "SK-N-SH"
 ],
+"disease": "neuroblastoma",
+"disease_accession": "MONDO:0005072",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6593,6 +7011,8 @@
 "SKOV3",
 "Skov3"
 ],
+"disease": "ovarian serous cystadenocarcinoma",
+"disease_accession": "MONDO:0006046",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6605,6 +7025,8 @@
 "match": [
 "SL-15"
 ],
+"disease": "splenic marginal zone lymphoma",
+"disease_accession": "MONDO:0019462",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6618,6 +7040,8 @@
 "SNU-475",
 "SNU475"
 ],
+"disease": "adult hepatocellular carcinoma",
+"disease_accession": "MONDO:0016216",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6644,6 +7068,8 @@
 "STA-NB-10",
 "STANB10"
 ],
+"disease": "neuroblastoma",
+"disease_accession": "MONDO:0005072",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6661,6 +7087,8 @@
 "Sudhl-4",
 "Sudhl4"
 ],
+"disease": "diffuse large B-cell lymphoma germinal center B-cell type",
+"disease_accession": "MONDO:0850419",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6678,6 +7106,8 @@
 "Su-DHL-5",
 "SuDHL 5"
 ],
+"disease": "diffuse large B-cell lymphoma germinal center B-cell type",
+"disease_accession": "MONDO:0850419",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6694,6 +7124,8 @@
 "Suit-2",
 "Suit2"
 ],
+"disease": "pancreatic ductal adenocarcinoma",
+"disease_accession": "MONDO:0005184",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6708,6 +7140,8 @@
 "SUM-1315",
 "SUM1315"
 ],
+"disease": "invasive ductal breast carcinoma",
+"disease_accession": "MONDO:0004953",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6721,6 +7155,8 @@
 "SUM-149",
 "SUM149"
 ],
+"disease": "inflammatory breast carcinoma",
+"disease_accession": "MONDO:0006804",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6739,6 +7175,8 @@
 "SUM159",
 "SUM159PT"
 ],
+"disease": "pleomorphic breast carcinoma",
+"disease_accession": "MONDO:0006050",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6760,6 +7198,8 @@
 "SupT-1",
 "SupT1"
 ],
+"disease": "T-cell childhood lymphoblastic lymphoma",
+"disease_accession": "MONDO:0000874",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6776,6 +7216,8 @@
 "SW-13",
 "SW13"
 ],
+"disease": "adrenal cortex carcinoma",
+"disease_accession": "MONDO:0006639",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6804,6 +7246,8 @@
 "SW-48",
 "SW48"
 ],
+"disease": "colon adenocarcinoma",
+"disease_accession": "MONDO:0002271",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6818,6 +7262,8 @@
 "SW-480",
 "SW480"
 ],
+"disease": "colon adenocarcinoma",
+"disease_accession": "MONDO:0002271",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6834,6 +7280,8 @@
 "SW620",
 "SW_620"
 ],
+"disease": "colon adenocarcinoma",
+"disease_accession": "MONDO:0002271",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6848,6 +7296,8 @@
 "SW-837",
 "SW837"
 ],
+"disease": "rectum adenocarcinoma",
+"disease_accession": "MONDO:0002169",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6863,6 +7313,8 @@
 "T47-D",
 "T47D"
 ],
+"disease": "invasive ductal breast carcinoma",
+"disease_accession": "MONDO:0004953",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6896,6 +7348,8 @@
 "T-24",
 "T24"
 ],
+"disease": "urinary bladder carcinoma",
+"disease_accession": "MONDO:0004986",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6911,6 +7365,8 @@
 "Panc-89",
 "Panc89"
 ],
+"disease": "pancreatic ductal adenocarcinoma",
+"disease_accession": "MONDO:0005184",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6923,6 +7379,8 @@
 "match": [
 "A18"
 ],
+"disease": "invasive ductal breast carcinoma",
+"disease_accession": "MONDO:0004953",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6939,6 +7397,8 @@
 "T98-G",
 "T98G"
 ],
+"disease": "glioblastoma",
+"disease_accession": "MONDO:0018177",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6952,6 +7412,8 @@
 "TC-71",
 "TC71"
 ],
+"disease": "Ewing sarcoma",
+"disease_accession": "MONDO:0012817",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6968,6 +7430,8 @@
 "TCam-2",
 "TCam2"
 ],
+"disease": "testicular seminoma",
+"disease_accession": "MONDO:0003669",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -6980,6 +7444,8 @@
 "match": [
 "MM5"
 ],
+"disease": "pleural biphasic mesothelioma",
+"disease_accession": "MONDO:0006377",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7034,6 +7500,8 @@
 "TMD-8",
 "TMD8"
 ],
+"disease": "diffuse large B-cell lymphoma activated B-cell type",
+"disease_accession": "MONDO:0850418",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7068,6 +7536,8 @@
 "match": [
 "TO14"
 ],
+"disease": "ovarian cystadenocarcinoma",
+"disease_accession": "MONDO:0002702",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7080,6 +7550,8 @@
 "TPC-1",
 "TPC1"
 ],
+"disease": "thyroid gland papillary carcinoma",
+"disease_accession": "MONDO:0005075",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7098,6 +7570,8 @@
 "U251-MG",
 "U251MG"
 ],
+"disease": "astrocytoma (excluding glioblastoma)",
+"disease_accession": "MONDO:0019781",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7111,6 +7585,8 @@
 "U-2932",
 "U2932"
 ],
+"disease": "diffuse large B-cell lymphoma activated B-cell type",
+"disease_accession": "MONDO:0850418",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7125,6 +7601,8 @@
 "U-937",
 "U937"
 ],
+"disease": "adult acute monocytic leukemia",
+"disease_accession": "MONDO:0000875",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7141,6 +7619,8 @@
 "U2-OS",
 "U2OS"
 ],
+"disease": "osteosarcoma",
+"disease_accession": "MONDO:0009807",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7157,6 +7637,8 @@
 "UACC62",
 "UACC_62"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ]
@@ -7170,6 +7652,8 @@
 "UCSD/AML-1",
 "UCSD/AML1"
 ],
+"disease": "acute myeloid leukemia with inv3(p21;q26.2) or t(3;3)(p21;q26.2)",
+"disease_accession": "MONDO:0018435",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7192,6 +7676,8 @@
 "match": [
 "14C"
 ],
+"disease": "squamous cell carcinoma of floor of mouth",
+"disease_accession": "MONDO:0021429",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7207,6 +7693,8 @@
 "UMUC-3",
 "UMUC3"
 ],
+"disease": "urinary bladder carcinoma",
+"disease_accession": "MONDO:0004986",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7234,6 +7722,8 @@
 "UO31",
 "UO_31"
 ],
+"disease": "renal cell adenocarcinoma",
+"disease_accession": "MONDO:0005549",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7245,6 +7735,8 @@
 "match": [
 "22C"
 ],
+"disease": "CHARGE syndrome",
+"disease_accession": "MONDO:0008965",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7281,6 +7773,8 @@
 "match": [
 "VCaP"
 ],
+"disease": "prostate carcinoma",
+"disease_accession": "MONDO:0005159",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7323,6 +7817,8 @@
 "match": [
 "VOLIN"
 ],
+"disease": "plasma cell myeloma",
+"disease_accession": "MONDO:0009693",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7348,6 +7844,8 @@
 "match": [
 "KO3"
 ],
+"disease": "Rett syndrome",
+"disease_accession": "MONDO:0010726",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7359,6 +7857,8 @@
 "match": [
 "Wall"
 ],
+"disease": "canine osteosarcoma",
+"disease_accession": "MONDO:0700140",
 "species": [
 "Canis lupus familiaris (Dog)"
 ],
@@ -7388,6 +7888,8 @@
 "WM-115",
 "WM115"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7402,6 +7904,8 @@
 "WM-164",
 "WM164"
 ],
+"disease": "cutaneous melanoma",
+"disease_accession": "MONDO:0005012",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7418,6 +7922,8 @@
 "WM-239A",
 "WM239A"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7436,6 +7942,8 @@
 "WM266-4",
 "WM2664"
 ],
+"disease": "melanoma",
+"disease_accession": "MONDO:0005105",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7477,6 +7985,8 @@
 "XG-10",
 "XG10"
 ],
+"disease": "plasma cell myeloma",
+"disease_accession": "MONDO:0009693",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7491,6 +8001,8 @@
 "XG-20",
 "XG20"
 ],
+"disease": "plasma cell myeloma",
+"disease_accession": "MONDO:0009693",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7506,6 +8018,8 @@
 "XG-3",
 "XG3"
 ],
+"disease": "plasma cell myeloma",
+"disease_accession": "MONDO:0009693",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7521,6 +8035,8 @@
 "XG-4",
 "XG4"
 ],
+"disease": "plasma cell myeloma",
+"disease_accession": "MONDO:0009693",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7536,6 +8052,8 @@
 "XG-5",
 "XG5"
 ],
+"disease": "plasma cell myeloma",
+"disease_accession": "MONDO:0009693",
 "species": [
 "Homo sapiens (Human)"
 ],
@@ -7566,6 +8084,8 @@
 "ZR75_1",
 "Zr-75-1"
 ],
+"disease": "invasive ductal breast carcinoma",
+"disease_accession": "MONDO:0004953",
 "species": [
 "Homo sapiens (Human)"
 ],
