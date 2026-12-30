@@ -33,6 +33,17 @@ RAW_HEADER = load("raw_header_instruments")
 SEARCH = load("fetch_search_parameters")
 DEPOSITOR = load("fetch_depositor_sources")
 
+def load_stage(name: str):
+    import sys
+    sys.path.insert(0, str(ROOT / "python" / "stages"))
+    spec = importlib.util.spec_from_file_location(name, ROOT / "python" / "stages" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+STAGE03 = load_stage("03_resolve_publication_content")
+
 
 class DepositorSourceTest(unittest.TestCase):
     def test_search_sources_use_https_pride_ranges(self):
@@ -68,6 +79,21 @@ class DepositorSourceTest(unittest.TestCase):
                     SEARCH.deposited_publication_enzyme_values("PXD999999", path),
                     {"NT=Trypsin;AC=MS:1001251"},
                 )
+
+    def test_docx_text_and_document_selection(self):
+        xml = b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>First paragraph</w:t></w:r></w:p><w:p><w:r><w:t>Second paragraph</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Table cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>'
+        with io.BytesIO() as handle:
+            with zipfile.ZipFile(handle, "w") as archive:
+                archive.writestr("word/document.xml", xml)
+            self.assertEqual(DEPOSITOR.docx_text(handle.getvalue()), "First paragraph\nSecond paragraph\nTable cell")
+        files = [
+            {"fileName": "metadata/design.docx", "fileSizeBytes": 10, "publicFileLocations": [{"value": "ftp://x/docx"}]},
+            {"fileName": "metadata/report.pdf", "fileSizeBytes": 10, "publicFileLocations": [{"value": "ftp://x/pdf"}]},
+            {"fileName": "metadata/sdrf.pdf", "fileSizeBytes": 10, "publicFileLocations": [{"value": "ftp://x/sdrf"}]},
+            {"fileName": "RAW.pdf", "fileCategory": {"value": "RAW"}, "fileSizeBytes": 10, "publicFileLocations": [{"value": "ftp://x/raw"}]},
+            {"fileName": "search.pdf", "fileCategory": {"value": "SEARCH"}, "fileSizeBytes": 10, "publicFileLocations": [{"value": "ftp://x/search"}]},
+        ]
+        self.assertEqual([name for name, _ in DEPOSITOR.pride_documents(files, 20)], ["metadata/design.docx", "metadata/report.pdf"])
 
     def test_pdf_text_extracts_searchable_supplementary_methods(self):
         result = SimpleNamespace(returncode=0, stdout=b"Trypsin digestion\n", stderr=b"")
@@ -1099,6 +1125,24 @@ MQPAR = """<?xml version="1.0"?>
 </MaxQuantParams>
 """
 
+class PublicationContentTest(unittest.TestCase):
+
+    def test_publication_pdf_failure_falls_back_to_xml(self):
+        row = {"pdf_status": "downloaded", "pdf_path": "paper.pdf", "publication_status": "publication_found"}
+        pdf = {"publication_content_text_path": "", "publication_content_chars": "", "publication_content_error": "no backend", "publication_content_trace": "[]"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(STAGE03, "pdf_content_result", return_value=pdf), patch.object(STAGE03, "resolve_pmcid", return_value=("PMC1", [])), patch.object(STAGE03, "download_fulltext_xml", return_value=(b"xml", "xml", "")), patch.object(STAGE03, "jats_xml_to_text", return_value=("method " * 200, {})), patch.object(STAGE03, "download_pmc_html") as html:
+            result = STAGE03.resolve_content(row, content_dir=Path(tmp), user_agent="test", timeout=1, contact_email="", force=True)
+        self.assertEqual(result["publication_content_kind"], "fulltext_xml")
+        html.assert_not_called()
+
+    def test_publication_pdf_failure_is_returned_when_full_text_fails(self):
+        row = {"pdf_status": "downloaded", "pdf_path": "paper.pdf", "publication_status": "publication_found"}
+        pdf = {"publication_content_text_path": "", "publication_content_chars": "", "publication_content_error": "no backend", "publication_content_trace": "[]"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(STAGE03, "pdf_content_result", return_value=pdf), patch.object(STAGE03, "resolve_pmcid", return_value=("PMC1", [])), patch.object(STAGE03, "download_fulltext_xml", return_value=(None, "xml", "xml failed")), patch.object(STAGE03, "download_pmc_html", return_value=(None, "html", "html failed")):
+            result = STAGE03.resolve_content(row, content_dir=Path(tmp), user_agent="test", timeout=1, contact_email="", force=True)
+        self.assertEqual(result["publication_content_status"], "unavailable")
+        self.assertIn("no backend", result["publication_content_error"])
+
 
 class SearchParametersTest(unittest.TestCase):
     def test_archive_report_maps_explicit_fasta_to_cli_range(self):
@@ -1223,6 +1267,17 @@ class SearchParametersTest(unittest.TestCase):
             "NT=Gln->pyro-Glu;AC=UNIMOD:28;TA=Q;PP=Any N-term;MT=Variable",
         )
         self.assertIsNone(SEARCH.sdrf_term("Unknown thing (X)", False, unimod))
+
+    def test_summary_with_empty_paired_fixed_modifications_uses_variable_terms(self):
+        summary = "Raw file\tVariable modifications\na\tOxidation (M)\n"
+        self.assertEqual(SEARCH.parse_summary(summary, SEARCH.unimod_table(), ""), {"a": "NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable"})
+
+    def test_summary_without_fixed_column_uses_paired_parameters_value(self):
+        summary = "Raw file\tVariable modifications\na\tOxidation (M)\n"
+        self.assertEqual(
+            SEARCH.parse_summary(summary, SEARCH.unimod_table(), "Carbamidomethyl (C)"),
+            {"a": "NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed | NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable"},
+        )
 
     def test_mqpar_groups_and_summary_rows(self):
         unimod = SEARCH.unimod_table()
