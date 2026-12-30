@@ -368,8 +368,16 @@ def pdf_content_result(row, *, content_dir: Path, force: bool):
 
 def resolve_content(row, *, content_dir, user_agent, timeout, contact_email, force):
     pdf = pdf_content_result(row, content_dir=content_dir, force=force)
+    pdf_trace = []
+    pdf_error = ""
     if pdf is not None:
-        return pdf
+        if text_value(pdf.get("publication_content_text_path")) and int(pdf.get("publication_content_chars") or 0) > 0:
+            return pdf
+        try:
+            pdf_trace = json.loads(pdf.get("publication_content_trace", "[]"))
+        except (TypeError, json.JSONDecodeError):
+            pdf_trace = []
+        pdf_error = text_value(pdf.get("publication_content_error"))
     if text_value(row.get("publication_status")) != "publication_found":
         return empty_result("not_applicable", "No linked publication metadata")
 
@@ -407,6 +415,7 @@ def resolve_content(row, *, content_dir, user_agent, timeout, contact_email, for
 
     session = session_for_thread(user_agent)
     pmcid, trace = resolve_pmcid(row, session=session, timeout=timeout, contact_email=contact_email)
+    trace = pdf_trace + trace
     if not pmcid:
         return empty_result("unavailable", "No PMCID available for full-text lookup", trace)
 
@@ -458,7 +467,7 @@ def resolve_content(row, *, content_dir, user_agent, timeout, contact_email, for
     trace.append({"source": "PMC_HTML", "status": "error", "url": html_url, "error": html_error})
     return empty_result(
         "unavailable",
-        f"Europe PMC fullTextXML: {xml_error or 'unusable'} | PMC HTML: {html_error}",
+        f"{pdf_error + ' | ' if pdf_error else ''}Europe PMC fullTextXML: {xml_error or 'unusable'} | PMC HTML: {html_error}",
         trace,
     )
 
