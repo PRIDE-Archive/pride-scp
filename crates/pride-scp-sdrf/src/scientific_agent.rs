@@ -14182,6 +14182,42 @@ mod tests {
     }
 
     #[test]
+    fn deposited_readme_data_dependent_mode_adjudicates_to_dda() {
+        // PXD008505 (rerun2): the materialized read-context item of a deposited
+        // README stating "operated in the data dependent mode" was adjudicated
+        // as a DDA/DIA conflict, leaving the acquisition column unresolved.
+        let path = "/nfs/research/juan/singj/MASSIVE_20261229/out/acc_part_rerun2_msv0008/annotations/PXD008505/PXD008505.deposited_document.evidence.txt";
+        let text = format!(
+            "Derived from evidence E0024 at registered source {path}.\n\n{}",
+            include_str!("../tests/fixtures/acq_pxd008505_e0046.txt")
+        );
+        let evidence = evidence_with(
+            vec![EvidenceItem {
+                id: "E0046".into(),
+                source_kind: "agent_read_context".into(),
+                source_label: path.into(),
+                text,
+            }],
+            vec!["runA.raw"],
+        );
+        let mut claim = claim_with_status(
+            "acquisition_mode",
+            "data dependent mode to automatically switch between MS and up to 10 subsequent MS/MS acquisition",
+            "project",
+            "project",
+            "supported",
+        );
+        claim.evidence_refs = vec!["E0046".into()];
+        let state = ScientificWorkspaceState::default();
+        match adjudicate_workspace_claim(&evidence, &state, &claim) {
+            ClaimAdjudication::Canonical { value, .. } => {
+                assert_eq!(value, "NT=data-dependent acquisition;AC=PRIDE:0000627")
+            }
+            other => panic!("expected DDA, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn multi_taxon_organism_values_are_detected() {
         assert!(lists_multiple_taxa(
             "Homo sapiens, Saccharomyces cerevisiae, Escherichia coli, Mus musculus"

@@ -30800,6 +30800,22 @@ mod v18_generalization_tests {
     }
 
     #[test]
+    fn deposited_readme_data_dependent_mode_is_dda() {
+        // PXD008505 (rerun2): agent_read_context window of a deposited README stating
+        // "operated in the data dependent mode" was adjudicated as a DDA/DIA conflict.
+        let ev = vec![item(
+            "E0046",
+            "agent_read_context",
+            "/annotations/PXD008505/PXD008505.deposited_document.evidence.txt",
+            include_str!("../tests/fixtures/acq_pxd008505_e0046.txt"),
+        )];
+        assert_eq!(
+            infer_acquisition_method_repair(&ev).map(|v| v.0),
+            Some("NT=data-dependent acquisition;AC=PRIDE:0000627".to_string())
+        );
+    }
+
+    #[test]
     fn structured_experiment_type_acquisition_requires_one_kind() {
         let dia = vec![
             experiment_type("E1", 0, "Bottom-up proteomics"),
