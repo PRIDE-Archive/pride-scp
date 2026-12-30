@@ -132,6 +132,31 @@ fn cv_names(project: &Value, key: &str) -> Vec<String> {
     out
 }
 
+/// Repository protocol text that says nothing ("Not available", empty).
+fn protocol_missing(text: &str) -> bool {
+    let t = text.trim().trim_end_matches('.').to_ascii_lowercase();
+    t.is_empty() || t == "not available" || t == "n/a" || t == "na"
+}
+
+/// When the repository record has no protocols (MassIVE records often say
+/// "Not available"), the methods documents that the depositor uploaded
+/// (`<PXD>.deposited_document.evidence.txt`, written by
+/// `tools/fetch_depositor_sources.py` from deposited .docx/.pdf files) are the
+/// protocol text: PXD053127 `Experiment Design.docx` names trypsin, HCD, the
+/// instruments and the search modifications; PXD040313 `MetaData.pdf` names
+/// the TMTpro labels, modifications and tolerances. Every text rule then reads
+/// them as it reads a protocol. A record with its own protocols keeps them.
+pub(crate) fn use_deposited_documents_as_protocol(facts: &mut ProjectFacts, documents: &str) {
+    if documents.trim().is_empty()
+        || !protocol_missing(&facts.sample_protocol)
+        || !protocol_missing(&facts.data_protocol)
+    {
+        return;
+    }
+    facts.sample_protocol = documents.to_string();
+    facts.data_protocol = String::new();
+}
+
 pub(crate) fn project_facts(project: &Value) -> ProjectFacts {
     let text = |key: &str| {
         project
@@ -1087,26 +1112,14 @@ fn tmt_fixed_modifications(lower: &str) -> Vec<(Modification, String)> {
     terms.into_iter().map(|m| (m, snippet.clone())).collect()
 }
 
-/// PRIDE `identifiedPTMStrings` accessions with a known Unimod equivalent.
-fn ptm_modification(fact: &str) -> Option<Modification> {
-    let accession = fact.split('|').nth(1).unwrap_or_default().trim();
-    let name = name_of(fact).to_ascii_lowercase();
-    match accession {
-        "MOD:00397" | "MOD:01060" | "UNIMOD:4" => Some(CARBAMIDOMETHYL),
-        "MOD:00425" | "MOD:00719" | "UNIMOD:35" => Some(OXIDATION),
-        "MOD:00394" | "UNIMOD:1" => Some(ACETYL_NTERM),
-        "MOD:00696" | "UNIMOD:21" => Some(PHOSPHO),
-        "MOD:00400" | "UNIMOD:7" => Some(DEAMIDATED),
-        "MOD:00040" | "UNIMOD:28" => Some(PYRO_GLU),
-        "UNIMOD:27" => Some(GLU_PYRO_GLU),
-        _ if name == "oxidation" => Some(OXIDATION),
-        _ => None,
-    }
-}
-
-/// Modifications named in the protocol text (the search settings). The PRIDE
-/// identified-PTM list is used only when the text names none: it lists PTMs
-/// found in the results, which can differ from the searched set.
+/// Modifications named in the protocol text (the search settings). The
+/// repository identified-PTM list (`identifiedPTMStrings`) is not used: it
+/// lists PTMs found in the results, not the searched set, and gives neither
+/// fixed/variable nor the target residues. PXD006796 (MassIVE) lists
+/// Oxidation, Phospho and Deamidated, while its deposited MaxQuant search had
+/// Carbamidomethyl (C) fixed and Oxidation (M), Acetyl (Protein N-term),
+/// Deamidation (NQ) and Phospho (STY) variable. Without text or deposited
+/// search settings the cells stay "not available".
 fn dataset_modifications(facts: &ProjectFacts) -> (Vec<Modification>, Vec<String>) {
     let mut mods: Vec<Modification> = Vec::new();
     let mut sources = Vec::new();
@@ -1115,16 +1128,6 @@ fn dataset_modifications(facts: &ProjectFacts) -> (Vec<Modification>, Vec<String
         if !mods.contains(&m) {
             sources.push(format!("protocol text '...{}...'", snippet.trim()));
             mods.push(m);
-        }
-    }
-    if mods.is_empty() {
-        for fact in &facts.ptms {
-            if let Some(m) = ptm_modification(fact) {
-                if !mods.contains(&m) {
-                    sources.push(format!("project.identifiedPTMStrings '{}'", name_of(fact)));
-                    mods.push(m);
-                }
-            }
         }
     }
     mods.sort_by_key(|m| (!m.fixed, m.name));
@@ -5808,6 +5811,31 @@ mod tests {
     }
 
     #[test]
+    fn deposited_documents_stand_in_for_missing_protocols() {
+        let project = json!({
+            "sampleProcessingProtocol": "Not available",
+            "dataProcessingProtocol": "Not available",
+            "instruments": [{"name": "Orbitrap Fusion"}, {"name": "Orbitrap Exploris 480"}]
+        });
+        let doc = "Deposited document Experiment Design.docx:\nions were then isolated in the quadrupole mass filter, \
+                   fragmented within the HCD (higher-energy collisional dissociation) cell. \
+                   Cysteine carbamidomethylation was set as a fixed modification, and methionine \
+                   oxidation was set as a variable modification.";
+        let mut facts = project_facts(&project);
+        // Without the document the mixed instruments give no dissociation.
+        assert!(dissociation(&facts).is_none());
+        use_deposited_documents_as_protocol(&mut facts, doc);
+        assert!(dissociation(&facts).unwrap().0.contains("MS:1000422"));
+        let (mods, _) = dataset_modifications(&facts);
+        let names: Vec<_> = mods.iter().map(|m| m.name).collect();
+        assert_eq!(names, vec!["Carbamidomethyl", "Oxidation"]);
+        // A record with its own protocol keeps it.
+        let mut own = project_facts(&json!({"sampleProcessingProtocol": "Lys-C digestion."}));
+        use_deposited_documents_as_protocol(&mut own, doc);
+        assert_eq!(own.sample_protocol, "Lys-C digestion.");
+    }
+
+    #[test]
     fn facts_and_modifications_from_project() {
         let project = json!({
             "organisms": [{"name": "Homo sapiens (human)", "accession": "NEWT:9606"}],
@@ -5830,9 +5858,9 @@ mod tests {
             data_protocol: String::new(),
             ..facts.clone()
         };
+        // Without protocol text the identified-PTM list is not a search setting.
         let (mods, _) = dataset_modifications(&no_text);
-        let names: Vec<_> = mods.iter().map(|m| m.name).collect();
-        assert_eq!(names, vec!["Carbamidomethyl", "Oxidation"]);
+        assert!(mods.is_empty());
         assert_eq!(
             CARBAMIDOMETHYL.serialize(),
             "NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed"

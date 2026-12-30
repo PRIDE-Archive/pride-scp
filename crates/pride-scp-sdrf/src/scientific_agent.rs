@@ -11422,6 +11422,10 @@ fn compile_workspace_with_trusted_partial_sdrf(
         deterministic_repairs.push(issue.code.clone());
         issues.push(issue);
     }
+    if let Some(issue) = sanitize_generic_organism_part_proposal(&mut proposal) {
+        deterministic_repairs.push(issue.code.clone());
+        issues.push(issue);
+    }
     issues.extend(repair_proposal_provenance(&mut proposal, evidence));
 
     // The deterministic relation hint is frozen after all overlays. Scientific

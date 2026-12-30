@@ -860,6 +860,7 @@ fn build_template_context(
     files: &Value,
     abstracts: &str,
     referenced_protocol: &str,
+    deposited_documents: &str,
 ) -> TemplateContext {
     let (mode, explicit) = template_projection::parse_template_mode(mode);
     if mode == template_projection::TEMPLATE_MODE_SINGLE_CELL {
@@ -868,6 +869,7 @@ fn build_template_context(
     let mut facts = template_projection::project_facts(project);
     facts.abstracts = abstracts.to_string();
     facts.referenced_protocol = referenced_protocol.to_string();
+    template_projection::use_deposited_documents_as_protocol(&mut facts, deposited_documents);
     if mode != template_projection::TEMPLATE_MODE_AUTO {
         return TemplateContext {
             mode,
@@ -4061,7 +4063,14 @@ fn contains_negated_phrase(text: &str, phrases: &[&str]) -> bool {
 fn generic_organism_part_value(value: &str) -> bool {
     matches!(
         value.trim().to_ascii_lowercase().as_str(),
-        "cell culture" | "cell line" | "cell suspension" | "cell lysate"
+        "cell culture"
+            | "cell line"
+            | "cell lines"
+            | "cell suspension"
+            | "cell lysate"
+            | "cell"
+            | "cells"
+            | "cultured cells"
     )
 }
 
@@ -7796,6 +7805,7 @@ fn build_evidence(opts: &SdrfAnnotateOptions, accession: &str) -> Result<Dataset
         &files,
         &annotation_text(&opts.annotations_dir, accession, ".abstract.evidence.txt")?,
         &annotation_text(&opts.annotations_dir, accession, ".referenced_protocol.txt")?,
+        &annotation_text(&opts.annotations_dir, accession, ".deposited_document.evidence.txt")?,
     );
     if template_context.uses_template_columns() {
         template_context.run_labels =
@@ -9220,6 +9230,30 @@ fn individual_value_is_nonindividual_semantic(value: &str, proposal: &SdrfPropos
             | "xenopus laevis"
             | "xenopus laevis (african clawed frog)"
     )
+}
+
+/// `characteristics[organism part]` names a tissue or body part (UBERON).
+/// "cell line", "cell culture" and similar describe how the sample was grown,
+/// not where it came from (PXD053127: "cell line" for U2OS, HEK293 and MCF7
+/// cells, which come from three different tissues). Such a value becomes
+/// "not available": the tissue of origin is a separate claim that needs its
+/// own source.
+fn sanitize_generic_organism_part_proposal(proposal: &mut SdrfProposal) -> Option<ValidationIssue> {
+    if !generic_organism_part_value(&proposal.organism_part) {
+        return None;
+    }
+    let previous = proposal.organism_part.clone();
+    proposal.organism_part = "not available".into();
+    proposal.evidence_refs.remove("organism_part");
+    Some(ValidationIssue {
+        level: "warning".into(),
+        code: "validator_repair_generic_organism_part_sanitized".into(),
+        row: 0,
+        column: "characteristics[organism part]".into(),
+        message: format!(
+            "organism part '{previous}' describes sample preparation, not a tissue; sanitized to 'not available' before row serialization"
+        ),
+    })
 }
 
 fn sanitize_nonindividual_semantic_proposal(
@@ -27604,6 +27638,29 @@ mod tests {
         assert_eq!(proposal.individual, "not available");
         assert!(!proposal.evidence_refs.contains_key("individual"));
         assert_eq!(issue.code, "validator_repair_individual_semantic_sanitized");
+    }
+
+    #[test]
+    fn generic_organism_part_sanitizer_clears_cell_line() {
+        let mut proposal = SdrfProposal {
+            organism_part: "cell line".into(),
+            ..SdrfProposal::default()
+        };
+        proposal
+            .evidence_refs
+            .insert("organism_part".into(), vec!["E0021".into()]);
+        let issue = sanitize_generic_organism_part_proposal(&mut proposal)
+            .expect("cell line is not a tissue");
+        assert_eq!(proposal.organism_part, "not available");
+        assert!(!proposal.evidence_refs.contains_key("organism_part"));
+        assert_eq!(issue.code, "validator_repair_generic_organism_part_sanitized");
+
+        let mut tissue = SdrfProposal {
+            organism_part: "liver".into(),
+            ..SdrfProposal::default()
+        };
+        assert!(sanitize_generic_organism_part_proposal(&mut tissue).is_none());
+        assert_eq!(tissue.organism_part, "liver");
     }
 
     #[test]
