@@ -36,6 +36,18 @@ pub(crate) struct CellLine {
     pub age: Option<String>,
     #[serde(default)]
     pub cell_type: Option<String>,
+    /// Disease of the donor: the one MONDO term that is `MONDO:equivalentTo`
+    /// the NCIt/ORDO codes of the Cellosaurus DI lines (no term when the
+    /// lines map to different terms or to none). Agreement with curated SDRF
+    /// rows of the same cell line (available values only): same term or label
+    /// variant 0.66, or a MONDO ancestor/descendant too 0.84 (305,050 / 361,366
+    /// rows), all rows of a dataset 0.81 (2,939 / 3,631). Most of the rest are
+    /// broader curator wording (`breast cancer`) or the disease studied in
+    /// the cells (`COVID-19` for Calu-3).
+    #[serde(default)]
+    pub disease: Option<String>,
+    #[serde(default)]
+    pub disease_accession: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -219,5 +231,16 @@ mod tests {
         let hek = lookup("HEK293T").unwrap();
         assert_eq!(hek.sex.as_deref(), Some("female"));
         assert!(hek.age.is_none());
+    }
+
+    #[test]
+    fn disease_facts_are_strictly_vendored() {
+        let mcf7 = lookup("MCF7").unwrap();
+        assert_eq!(
+            mcf7.disease.as_deref(),
+            Some("invasive ductal breast carcinoma")
+        );
+        assert_eq!(mcf7.disease_accession.as_deref(), Some("MONDO:0004953"));
+        assert!(lookup("HEK293").unwrap().disease.is_none());
     }
 }

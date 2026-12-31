@@ -20,6 +20,12 @@ the cell type names (http://purl.obolibrary.org/obo/cl/cl-basic.obo, CC BY 4.0).
 Example:
   scripts/vendor_cell_lines.py --cellosaurus cellosaurus.txt --cl cl-basic.obo \
       --snapshot data/snapshot --output crates/pride-scp-sdrf/templates/cell_lines.json
+
+Disease augmentation is accession-only and changes only disease fields:
+  scripts/vendor_cell_lines.py --augment existing.json --cellosaurus cellosaurus.txt \
+      --mondo mondo.obo --output existing.json
+It emits a disease only when Cellosaurus DI NCIt or ORDO/Orphanet xrefs resolve
+to one MONDO term.
 """
 import argparse
 import json
@@ -54,7 +60,7 @@ def read_cellosaurus(path):
             key, value = line[:2], line[5:].rstrip("\n")
             if key == "ID":
                 entry = {"name": value, "synonyms": [], "species": [], "bto": False,
-                         "sex": "", "age": "", "category": "", "cell_type_cl": ""}
+                         "sex": "", "age": "", "category": "", "cell_type_cl": "", "disease": []}
             elif key == "AC":
                 entry["accession"] = value
             elif key == "SY":
@@ -74,6 +80,8 @@ def read_cellosaurus(path):
                 m = re.search(r"! (.+)$", value)
                 if m:
                     entry["species"].append(m.group(1).strip())
+            elif key == "DI":
+                entry["disease"].append(value.strip())
             elif line.startswith("//") and entry:
                 yield version, entry
                 entry = {}
@@ -101,6 +109,47 @@ def cl_version(path):
             if line.startswith("["):
                 break
     return ""
+
+
+def read_mondo(path):
+    """Map NCIt and ORDO xrefs to unique MONDO terms."""
+    terms, current, name, xrefs, obsolete = {}, None, None, [], False
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            if line == "[Term]\n":
+                current, name, xrefs, obsolete = None, None, [], False
+            elif line.startswith("id: MONDO:"):
+                current = line[4:].strip()
+            elif line.startswith("name:") and current:
+                name = line[5:].strip()
+            elif line.startswith("is_obsolete: true") and current:
+                obsolete = True
+            elif line.startswith("xref: ") and current:
+                if 'source="MONDO:equivalentTo"' in line:
+                    xrefs.append(line[6:].split()[0])
+            elif line.startswith("[") and current and name:
+                if not obsolete:
+                    terms[current] = (name, xrefs)
+                current, name, xrefs, obsolete = None, None, [], False
+    mapped = defaultdict(set)
+    for accession, (name, xrefs) in terms.items():
+        for xref in xrefs:
+            if xref.startswith(("NCIT:", "ORDO:", "Orphanet:")):
+                mapped[xref].add((accession, name))
+    return mapped
+
+
+def disease_fact(entry, mondo):
+    ids = {
+        identifier
+        for line in entry.get("disease", [])
+        for identifier in [(("NCIT" if m.group(1) == "NCIt" else m.group(1)) + ":" + m.group(2)) for m in [re.match(r"(NCIt|ORDO|Orphanet);\s*([^; ,]+)", line)] if m]
+    }
+    candidates = {candidate for identifier in ids for candidate in mondo.get(identifier, ())}
+    if len(candidates) == 1:
+        accession, name = next(iter(candidates))
+        return {"disease": name, "disease_accession": accession}
+    return {}
 
 
 # Lines grown from stem cells are often differentiated before the experiment,
@@ -136,11 +185,47 @@ def project_text(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cellosaurus", required=True)
-    ap.add_argument("--cl", required=True, help="Cell Ontology OBO file (cl-basic.obo), for cell type names")
-    ap.add_argument("--snapshot", required=True, help="PRIDE snapshot with projects/<PXD>.json")
+    ap.add_argument("--cl", help="Cell Ontology OBO file (cl-basic.obo), for cell type names")
+    ap.add_argument("--snapshot", help="PRIDE snapshot with projects/<PXD>.json")
     ap.add_argument("--min-projects", type=int, default=3)
     ap.add_argument("--output", required=True)
+    ap.add_argument("--augment", help="Existing JSON to augment by Cellosaurus accession")
+    ap.add_argument("--mondo", help="MONDO OBO file used for disease xrefs")
     args = ap.parse_args()
+
+    if args.augment:
+        if not args.mondo:
+            ap.error("--augment requires --mondo")
+        original = Path(args.augment).read_text()
+        data = json.loads(original)
+        entries = {e["accession"]: e for _, e in read_cellosaurus(args.cellosaurus)}
+        mondo = read_mondo(args.mondo)
+        facts = {}
+        for item in data["cell_lines"]:
+            fact = disease_fact(entries.get(item["accession"], {}), mondo)
+            if fact:
+                facts[item["accession"]] = fact
+        # Keep the input's serialization byte-identical except for inserted
+        # disease keys. Entries are located by accession, then fields are
+        # inserted before the existing species key, whose preceding comma is
+        # already present in every vendored entry.
+        import re as _re
+        for accession, fact in facts.items():
+            match = _re.search(r'"accession": "' + _re.escape(accession) + r'"', original)
+            if not match:
+                continue
+            species = original.find('"species": [', match.end())
+            if species < 0:
+                continue
+            insertion = (
+                '"disease": ' + json.dumps(fact["disease"], ensure_ascii=True) + ',\n'
+                '"disease_accession": ' + json.dumps(fact["disease_accession"], ensure_ascii=True) + ',\n'
+            )
+            original = original[:species] + insertion + original[species:]
+        Path(args.output).write_text(original)
+        return
+    if not args.cl or not args.snapshot:
+        ap.error("normal vendoring requires --cl and --snapshot")
 
     # Count, for each project, the names that occur within six words of
     # "cell"/"cells"/"cell line". Exact-case words and lower-case n-grams

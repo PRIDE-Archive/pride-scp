@@ -11,6 +11,50 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SearchParameterEvidenceKind {
     FastaDatabase,
+    SearchCleavageAgent,
+}
+
+/// Parse the staged `<PXD>.search_params.row_metadata.tsv` output. Only
+/// explicit `search_cleavage_agent` rows become claims, preserving the source
+/// file and original TSV line for provenance.
+pub fn parse_search_row_metadata_text(
+    text: &str,
+    source_path: impl Into<String>,
+) -> Vec<SearchParameterEvidenceClaim> {
+    let source_path = source_path.into();
+    let mut lines = text.lines();
+    let Some(header) = lines.next() else {
+        return Vec::new();
+    };
+    let fields: Vec<&str> = header.split('\t').collect();
+    let index = |name: &str| fields.iter().position(|field| *field == name);
+    let (Some(accession), Some(data_file), Some(field), Some(value), Some(source_file)) = (
+        index("accession"),
+        index("data_file"),
+        index("field"),
+        index("value"),
+        index("source_file"),
+    ) else {
+        return Vec::new();
+    };
+    lines
+        .enumerate()
+        .filter_map(|(offset, line)| {
+            let cells: Vec<&str> = line.split('\t').collect();
+            let get = |i: usize| cells.get(i).copied().unwrap_or("").trim();
+            if get(field) != "search_cleavage_agent" || get(value).is_empty() {
+                return None;
+            }
+            Some(SearchParameterEvidenceClaim {
+                row_key: format!("{}:{}", get(accession), get(data_file)),
+                kind: SearchParameterEvidenceKind::SearchCleavageAgent,
+                value: get(value).to_string(),
+                source_path: source_path.clone(),
+                source_line: offset + 2,
+                source_text: line.to_string(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,5 +182,21 @@ mod tests {
             "parameters.txt",
         );
         assert!(claims.is_empty());
+    }
+
+    #[test]
+    fn consumes_staged_search_cleavage_rows_with_provenance() {
+        let text = "accession\tdata_file\tfield\tvalue\tsource_file\nPXD1\ta.raw\tsearch_cleavage_agent\tNT=Trypsin;AC=MS:1001251\tsearch_mzid\nPXD1\tb.raw\tfraction_identifier\t1\tsearch_summary\n";
+        let claims = parse_search_row_metadata_text(
+            text,
+            "search_parameters/PXD1/PXD1.search_params.row_metadata.tsv",
+        );
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].row_key, "PXD1:a.raw");
+        assert_eq!(
+            claims[0].kind,
+            SearchParameterEvidenceKind::SearchCleavageAgent
+        );
+        assert_eq!(claims[0].source_line, 2);
     }
 }

@@ -33,6 +33,24 @@ RAW_HEADER = load("raw_header_instruments")
 SEARCH = load("fetch_search_parameters")
 DEPOSITOR = load("fetch_depositor_sources")
 
+def load_stage(name: str):
+    import sys
+    sys.path.insert(0, str(ROOT / "python" / "stages"))
+    spec = importlib.util.spec_from_file_location(name, ROOT / "python" / "stages" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+# Stage 03 imports requests; the CI job runs the tests with the standard
+# library only, so its tests are skipped when requests is not installed.
+try:
+    STAGE03 = load_stage("03_resolve_publication_content")
+except ModuleNotFoundError as error:
+    if error.name != "requests":
+        raise
+    STAGE03 = None
+
 
 class DepositorSourceTest(unittest.TestCase):
     def test_search_sources_use_https_pride_ranges(self):
@@ -55,6 +73,34 @@ class DepositorSourceTest(unittest.TestCase):
         pxd035400 = DEPOSITOR.curated_publication_evidence("PXD035400")
         self.assertIn("10.1073/pnas.2208457119", pxd035400)
         self.assertIn("trypsin was added", pxd035400)
+
+    def test_publication_methods_accepts_europe_pmc_reference(self):
+        project = {"references": [{"pubmedID": "123"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "PXD999999.json"
+            path.write_text(json.dumps(project), encoding="utf-8")
+            record = {"pmcid": "PMC123"}
+            with patch.object(SEARCH.depositor, "europe_pmc_records", return_value=[record]), \
+                 patch.object(SEARCH.depositor, "download", return_value=(b"samples were digested with trypsin", "ok")):
+                self.assertEqual(
+                    SEARCH.deposited_publication_enzyme_values("PXD999999", path),
+                    {"NT=Trypsin;AC=MS:1001251"},
+                )
+
+    def test_docx_text_and_document_selection(self):
+        xml = b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>First paragraph</w:t></w:r></w:p><w:p><w:r><w:t>Second paragraph</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Table cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>'
+        with io.BytesIO() as handle:
+            with zipfile.ZipFile(handle, "w") as archive:
+                archive.writestr("word/document.xml", xml)
+            self.assertEqual(DEPOSITOR.docx_text(handle.getvalue()), "First paragraph\nSecond paragraph\nTable cell")
+        files = [
+            {"fileName": "metadata/design.docx", "fileSizeBytes": 10, "publicFileLocations": [{"value": "ftp://x/docx"}]},
+            {"fileName": "metadata/report.pdf", "fileSizeBytes": 10, "publicFileLocations": [{"value": "ftp://x/pdf"}]},
+            {"fileName": "metadata/sdrf.pdf", "fileSizeBytes": 10, "publicFileLocations": [{"value": "ftp://x/sdrf"}]},
+            {"fileName": "RAW.pdf", "fileCategory": {"value": "RAW"}, "fileSizeBytes": 10, "publicFileLocations": [{"value": "ftp://x/raw"}]},
+            {"fileName": "search.pdf", "fileCategory": {"value": "SEARCH"}, "fileSizeBytes": 10, "publicFileLocations": [{"value": "ftp://x/search"}]},
+        ]
+        self.assertEqual([name for name, _ in DEPOSITOR.pride_documents(files, 20)], ["metadata/design.docx", "metadata/report.pdf"])
 
     def test_pdf_text_extracts_searchable_supplementary_methods(self):
         result = SimpleNamespace(returncode=0, stdout=b"Trypsin digestion\n", stderr=b"")
@@ -94,6 +140,22 @@ class RawHeaderInstrumentTest(unittest.TestCase):
             "NT=Orbitrap Exploris 480;AC=MS:1003028",
         )
         self.assertIsNone(RAW_HEADER.header_instrument(text, ["Q Exactive HF"], RAW_HEADER.MODEL_TERMS))
+
+    def test_instrument_serial_is_not_a_model(self):
+        # Waters MassLynx _HEADER.TXT (PXD001484) records the instrument
+        # serial, not the model. A serial must never select a model, even when
+        # the project lists one Waters model.
+        text = "$$ Acquired Date: 06-May-2012\n$$ Instrument: HAA114\n$$ MS Method: 60min_enhanced-20cps.EXP\n"
+        for project in (["Q-Tof Premier"], ["Q-Tof Ultima"], []):
+            self.assertIsNone(
+                RAW_HEADER.header_instrument(
+                    text, project, RAW_HEADER.MODEL_TERMS, allow_unlisted_exact_model=True
+                )
+            )
+        self.assertEqual(
+            RAW_HEADER.raw_files([{"fileName": "JowitaL__050412_49.raw.zip", "publicFileLocations": [{"value": "ftp://x/y.raw.zip"}]}]),
+            [],
+        )
 
     def test_exact_unlisted_model_can_be_read_as_consensus_candidate(self):
         text = RAW_HEADER.header_text(self.header("Thermo Orbitrap Fusion", "Orbitrap Fusion"))
@@ -269,6 +331,36 @@ class ArchiveMemberListingTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         with self.assertRaisesRegex(RuntimeError, "server did not honor range"):
             ARCHIVE.fetch_http(f"http://127.0.0.1:{server.server_port}/x", 0, 1, timeout=1, retries=1)
+
+    def test_short_range_body_resumes_from_received_bytes(self):
+        # PRIDE FTP under load ends 206 bodies early; the retry must ask only
+        # for the missing tail and return the exact requested bytes.
+        payload = bytes(range(256)) * 4
+        ranges = []
+
+        class Short(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                lo, hi = map(int, self.headers["Range"].split("=")[1].split("-"))
+                ranges.append((lo, hi))
+                body = payload[lo : hi + 1]
+                cut = body[: len(body) // 3] if len(ranges) == 1 else body
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {lo}-{hi}/{len(payload)}")
+                self.send_header("Content-Length", str(len(cut)))
+                self.end_headers()
+                self.wfile.write(cut)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Short)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(ARCHIVE.time, "sleep"):
+            data = ARCHIVE.fetch_http(f"http://127.0.0.1:{server.server_port}/x", 100, 600, timeout=2, retries=3)
+        self.assertEqual(data, payload[100:700])
+        self.assertEqual(ranges, [(100, 699), (300, 699)])
 
     def test_http_404_does_not_backoff_or_retry(self):
         error = ARCHIVE.urllib.error.HTTPError("http://example/x", 404, "missing", {}, None)
@@ -827,6 +919,22 @@ class DepositorRowMetadataTest(unittest.TestCase):
             {f"run_{i:02d}.c.mzXML": str((i - 1) % 2 + 1) for i in range(1, 5)},
         )
 
+    def test_cleavage_aliases_and_thermolysin_are_ontology_terms(self):
+        self.assertEqual(
+            SEARCH.enzyme_value(["Non-specific"], ""),
+            "NT=unspecific cleavage;AC=MS:1001956",
+        )
+        self.assertEqual(
+            SEARCH.enzyme_value(["Thermolysin"], ""),
+            "NT=Thermolysin;AC=MS:1003979",
+        )
+
+    def test_chymotrypsin_does_not_match_trypsin_fallback(self):
+        self.assertEqual(
+            SEARCH.enzyme_value(["Chymotrypsin"], ""),
+            "NT=Chymotrypsin;AC=MS:1001306",
+        )
+
     def test_diann_trypsin_rule_gives_cleavage_agent_for_acquisitions(self):
         with tempfile.TemporaryDirectory() as tmp:
             params = Path(tmp) / "params.tsv"
@@ -1024,6 +1132,26 @@ MQPAR = """<?xml version="1.0"?>
 </MaxQuantParams>
 """
 
+class PublicationContentTest(unittest.TestCase):
+
+    @unittest.skipIf(STAGE03 is None, "requests is not installed")
+    def test_publication_pdf_failure_falls_back_to_xml(self):
+        row = {"pdf_status": "downloaded", "pdf_path": "paper.pdf", "publication_status": "publication_found"}
+        pdf = {"publication_content_text_path": "", "publication_content_chars": "", "publication_content_error": "no backend", "publication_content_trace": "[]"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(STAGE03, "pdf_content_result", return_value=pdf), patch.object(STAGE03, "resolve_pmcid", return_value=("PMC1", [])), patch.object(STAGE03, "download_fulltext_xml", return_value=(b"xml", "xml", "")), patch.object(STAGE03, "jats_xml_to_text", return_value=("method " * 200, {})), patch.object(STAGE03, "download_pmc_html") as html:
+            result = STAGE03.resolve_content(row, content_dir=Path(tmp), user_agent="test", timeout=1, contact_email="", force=True)
+        self.assertEqual(result["publication_content_kind"], "fulltext_xml")
+        html.assert_not_called()
+
+    @unittest.skipIf(STAGE03 is None, "requests is not installed")
+    def test_publication_pdf_failure_is_returned_when_full_text_fails(self):
+        row = {"pdf_status": "downloaded", "pdf_path": "paper.pdf", "publication_status": "publication_found"}
+        pdf = {"publication_content_text_path": "", "publication_content_chars": "", "publication_content_error": "no backend", "publication_content_trace": "[]"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(STAGE03, "pdf_content_result", return_value=pdf), patch.object(STAGE03, "resolve_pmcid", return_value=("PMC1", [])), patch.object(STAGE03, "download_fulltext_xml", return_value=(None, "xml", "xml failed")), patch.object(STAGE03, "download_pmc_html", return_value=(None, "html", "html failed")):
+            result = STAGE03.resolve_content(row, content_dir=Path(tmp), user_agent="test", timeout=1, contact_email="", force=True)
+        self.assertEqual(result["publication_content_status"], "unavailable")
+        self.assertIn("no backend", result["publication_content_error"])
+
 
 class SearchParametersTest(unittest.TestCase):
     def test_archive_report_maps_explicit_fasta_to_cli_range(self):
@@ -1148,6 +1276,17 @@ class SearchParametersTest(unittest.TestCase):
             "NT=Gln->pyro-Glu;AC=UNIMOD:28;TA=Q;PP=Any N-term;MT=Variable",
         )
         self.assertIsNone(SEARCH.sdrf_term("Unknown thing (X)", False, unimod))
+
+    def test_summary_with_empty_paired_fixed_modifications_uses_variable_terms(self):
+        summary = "Raw file\tVariable modifications\na\tOxidation (M)\n"
+        self.assertEqual(SEARCH.parse_summary(summary, SEARCH.unimod_table(), ""), {"a": "NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable"})
+
+    def test_summary_without_fixed_column_uses_paired_parameters_value(self):
+        summary = "Raw file\tVariable modifications\na\tOxidation (M)\n"
+        self.assertEqual(
+            SEARCH.parse_summary(summary, SEARCH.unimod_table(), "Carbamidomethyl (C)"),
+            {"a": "NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed | NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable"},
+        )
 
     def test_mqpar_groups_and_summary_rows(self):
         unimod = SEARCH.unimod_table()
@@ -1296,6 +1435,24 @@ class SearchParametersTest(unittest.TestCase):
 
     def test_hyphenated_lys_c_is_recognized(self):
         self.assertEqual(SEARCH.enzyme_value(["Lys-C"], ""), "NT=Lys-C;AC=MS:1001309")
+        self.assertEqual(SEARCH.enzyme_value(["Thermolysin"], ""), "NT=Thermolysin;AC=MS:1003979")
+        self.assertEqual(SEARCH.enzyme_value(["Non-specific"], ""), SEARCH.UNSPECIFIC)
+
+    def test_publication_mixed_digest_keeps_both_enzymes(self):
+        values = SEARCH.publication_enzyme_values(
+            "digested overnight with endoproteinase Lys-C and the following day "
+            "with 1 ug of modified trypsin"
+        )
+        self.assertEqual(values, {"NT=Lys-C;AC=MS:1001309", "NT=Trypsin;AC=MS:1001251"})
+
+    def test_trypsinized_cell_detachment_is_not_digestion(self):
+        self.assertEqual(
+            SEARCH.publication_enzyme_values("Trypsin-EDTA was used for cell detachment; cells were trypsinized"),
+            set(),
+        )
+
+    def test_unknown_mixed_protease_does_not_emit_partial_pepsin(self):
+        self.assertEqual(SEARCH.publication_enzyme_values("pepsin/FPXIII mixed protease column"), set())
 
     def test_pepxml_conflicting_summaries_remain_unresolved(self):
         text = (
@@ -1350,6 +1507,47 @@ class SearchParametersTest(unittest.TestCase):
             text = (acc_dir / "PXD063623.referenced_protocol.txt").read_text()
         self.assertIn("Sample processing protocol: Trypsin digestion.", text)
 
+    def test_search_modifications_from_mzidentml(self):
+        unimod = SEARCH.unimod_table()
+        mods = """<ModificationParams>
+<SearchModification fixedMod="false" massDelta="15.994915" residues="M">
+<cvParam cvRef="UNIMOD" accession="UNIMOD:35" name="Oxidation"/></SearchModification>
+<SearchModification fixedMod="false" massDelta="42.010567" residues="."><SpecificityRules>
+<cvParam cvRef="PSI-MS" accession="MS:1001189" name="modification specificity peptide N-term"/></SpecificityRules>
+<cvParam cvRef="UNIMOD" accession="UNIMOD:1" name="Acetyl"/></SearchModification>
+<SearchModification fixedMod="true" massDelta="57.021465" residues="C">
+<cvParam cvRef="UNIMOD" accession="UNIMOD:4" name="Carbamidomethyl"/></SearchModification>
+</ModificationParams>"""
+        protocol = f"<SpectrumIdentificationProtocol id='p'>{mods}</SpectrumIdentificationProtocol>"
+        text = f"<MzIdentML><AnalysisProtocolCollection>{protocol}{protocol}</AnalysisProtocolCollection>"
+        expected = (
+            "NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed | NT=Acetyl;AC=UNIMOD:1;PP=Any N-term;MT=Variable"
+            " | NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable"
+        )
+        self.assertEqual(SEARCH.parse_mzid_modifications(text, unimod), expected)
+        # Attribute order varies between writers (accession before cvRef).
+        swapped = text.replace('cvRef="UNIMOD" accession="UNIMOD:4" name="Carbamidomethyl"',
+                               'accession="UNIMOD:4" cvRef="UNIMOD" name="Carbamidomethyl"')
+        self.assertEqual(SEARCH.parse_mzid_modifications(swapped, unimod), expected)
+        # Space-separated residues give one target each.
+        phospho = text.replace('residues="M">\n<cvParam cvRef="UNIMOD" accession="UNIMOD:35" name="Oxidation"/>',
+                               'residues="S T Y">\n<cvParam cvRef="UNIMOD" accession="UNIMOD:21" name="Phospho"/>')
+        self.assertIn("NT=Phospho;AC=UNIMOD:21;TA=S,T,Y;MT=Variable", SEARCH.parse_mzid_modifications(phospho, unimod))
+        # Protocols with different sets: no value.
+        other = protocol.replace('fixedMod="true"', 'fixedMod="false"')
+        differ = f"<MzIdentML><AnalysisProtocolCollection>{protocol}{other}</AnalysisProtocolCollection>"
+        self.assertIsNone(SEARCH.parse_mzid_modifications(differ, unimod))
+        # A modification without a UNIMOD term: no value.
+        unknown = text.replace('cvRef="UNIMOD" accession="UNIMOD:4" name="Carbamidomethyl"',
+                               'cvRef="PSI-MS" accession="MS:1001460" name="unknown modification"')
+        self.assertIsNone(SEARCH.parse_mzid_modifications(unknown, unimod))
+        # Observed peptide modifications after the protocol section are not search settings.
+        head = "<MzIdentML><SequenceCollection><Peptide><Modification><cvParam cvRef='UNIMOD' accession='UNIMOD:4' name='Carbamidomethyl'/>"
+        self.assertIsNone(SEARCH.parse_mzid_modifications(head, unimod))
+        # Label modifications are left out.
+        tmt = text.replace('accession="UNIMOD:4" name="Carbamidomethyl"', 'accession="UNIMOD:737" name="TMT6plex"')
+        self.assertNotIn("TMT", SEARCH.parse_mzid_modifications(tmt, unimod))
+
     def test_cleavage_agent_from_mzidentml(self):
         head = """<MzIdentML><AnalysisProtocolCollection><SpectrumIdentificationProtocol>
 <Enzymes><Enzyme id="e1" semiSpecific="false"><EnzymeName>
@@ -1368,6 +1566,10 @@ class SearchParametersTest(unittest.TestCase):
         self.assertEqual(SEARCH.parse_mzid(mascot), ("NT=Trypsin;AC=MS:1001251", ["run_01", "run_02"]))
         bare = head.replace('<cvParam cvRef="PSI-MS" accession="MS:1001313" name="Trypsin/P"/>', '<userParam name="LysC"/>')
         self.assertEqual(SEARCH.parse_mzid(bare)[0], "NT=Lys-C;AC=MS:1001309")
+        # COMET: the name only as an attribute of Enzyme, no EnzymeName.
+        comet = head.replace('<Enzyme id="e1" semiSpecific="false"><EnzymeName>\n<cvParam cvRef="PSI-MS" accession="MS:1001313" name="Trypsin/P"/></EnzymeName></Enzyme>',
+                             '<Enzyme id="ENZ_2" missedCleavages="3" name="Trypsin"><SiteRegexp>(?&lt;=[KR])(?![P])</SiteRegexp></Enzyme>')
+        self.assertEqual(SEARCH.parse_mzid(comet)[0], "NT=Trypsin;AC=MS:1001251")
         # Namespace prefixes on the protocol tags.
         prefixed = head.replace("<", "<mzid:").replace("<mzid:/", "</mzid:")
         self.assertEqual(SEARCH.parse_mzid(prefixed)[0], "NT=Trypsin;AC=MS:1001251")

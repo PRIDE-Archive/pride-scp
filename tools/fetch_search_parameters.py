@@ -145,6 +145,8 @@ MQ_ENZYMES = {
     "glu-c": "NT=glutamyl endopeptidase;AC=MS:1001917",
     "chymotrypsin": "NT=Chymotrypsin;AC=MS:1001306",
     "chymotrypsin+": "NT=Chymotrypsin;AC=MS:1001306",
+    "thermolysin": "NT=Thermolysin;AC=MS:1003979",
+    "thermolysin+": "NT=Thermolysin;AC=MS:1003979",
     "pepsina": "NT=PepsinA;AC=MS:1001311",
 }
 UNSPECIFIC = "NT=unspecific cleavage;AC=MS:1001956"
@@ -157,12 +159,18 @@ PUBLICATION_ENZYME_PATTERNS = {
     "NT=Trypsin;AC=MS:1001251": re.compile(
         r"(?is)\b(?:tryptic\s+(?:digestion|digest|cleavage)|"
         r"(?:samples?|proteins?|peptides?)\s+were\s+digested\s+with\s+trypsin|"
-        r"digested\s+with\s+trypsin|trypsin\s+digestion)\b"
+        r"digested(?:\s+\w+){0,12}\s+with\s+(?:modified\s+)?trypsin|"
+        r"trypsin\s+digestion)\b"
     ),
     "NT=Lys-C;AC=MS:1001309": re.compile(
         r"(?is)\b(?:lys[- ]?c\s+(?:digestion|digest|cleavage)|"
         r"(?:samples?|proteins?|peptides?)\s+were\s+digested\s+with\s+lys[- ]?c|"
-        r"digested\s+with\s+lys[- ]?c)\b"
+        r"digested(?:\s+\w+){0,12}\s+with\s+(?:endoproteinase\s+)?lys[- ]?c)\b"
+    ),
+    "NT=PepsinA;AC=MS:1001311": re.compile(
+        r"(?is)\b(?:pepsin\s+(?:digestion|digest|cleavage)|"
+        r"(?:samples?|proteins?|peptides?)\s+were\s+digested\s+with\s+pepsin|"
+        r"digested\s+with\s+pepsin)\b"
     ),
 }
 PUBLICATION_COMPARISON_CUE = re.compile(
@@ -384,7 +392,7 @@ def enzyme_value(names: list[str], mode: str) -> str | None:
     terms = []
     for name in names:
         raw = name.strip().lower()
-        if raw in {"no enzyme", "no-enzyme", "no_enzyme", "nonspecific", "non-specific", "non_specific", "unspecific"}:
+        if raw in {"no enzyme", "no-enzyme", "no_enzyme", "no cleavage", "no-cleavage", "nonspecific", "non-specific", "non_specific", "non specific", "unspecific", "non-specific cleavage", "non specific cleavage", "unspecific cleavage"}:
             term = UNSPECIFIC
         else:
             term = MQ_ENZYMES.get(raw)
@@ -404,7 +412,13 @@ def publication_enzyme_values(text: str) -> set[str]:
     mention of an enzyme in a reference list, search description, or mixed
     protocol is not enough to project a cleavage agent into every row.
     """
+    # A named second protease makes a partial ontology match unsafe. In
+    # particular, FPXIII/aspergillopepsin is not in our validator cache, so
+    # do not emit PepsinA alone for a mixed-protease statement.
+    if re.search(r"(?i)\b(?:fpx\s*iii|fpxiii|aspergillopepsin)\b", text):
+        return set()
     found: set[str] = set()
+    kept: list[str] = []
     for clause in re.split(r"(?<=[.;,:])\s+|\n+", text):
         # A comparison clause ("Unlike samples digested with trypsin, ...")
         # describes other samples, not the deposited ones.
@@ -421,33 +435,61 @@ def publication_enzyme_values(text: str) -> set[str]:
         if re.search(r"(?i)\bdigest", clause) and PUBLICATION_UNSUPPORTED_ENZYME.search(clause):
             return set()
         found |= hits
-    return found
+        kept.append(clause)
+    values = found
+    text = " ".join(kept)
+    # Sequential and mixture wording often names the second enzyme in the
+    # same digestion sentence without repeating "digested with". Require a
+    # digestion/proteolysis context plus a protein/peptide object, which keeps
+    # cell-detachment phrases such as "Trypsin-EDTA" and "trypsinized cells"
+    # out of the candidate set.
+    lower = text.lower()
+    digestion_context = re.search(
+        r"(?is)\b(?:digest(?:ed|ion)?|cleav(?:ed|age)|proteolys(?:ed|is))\b.{0,180}"
+        r"\b(?:protein|peptide|sample|lysate|extract)s?\b|"
+        r"\b(?:protein|peptide|sample|lysate|extract)s?\b.{0,180}"
+        r"\b(?:digest(?:ed|ion)?|cleav(?:ed|age)|proteolys(?:ed|is))\b",
+        lower,
+    ) or re.search(r"(?i)\b(?:digest(?:ed|ion)?|cleav(?:ed|age)|proteolys(?:ed|is))\b", lower)
+    if digestion_context:
+        if re.search(r"(?i)\btrypsin(?:/p)?\b", text):
+            values.add("NT=Trypsin;AC=MS:1001251")
+        if re.search(r"(?i)\b(?:endoproteinase\s+)?lys[- ]?c\b", text):
+            values.add("NT=Lys-C;AC=MS:1001309")
+        if re.search(r"(?i)\bpepsin\b", text):
+            values.add("NT=PepsinA;AC=MS:1001311")
+    return values
 
 
 def deposited_publication_enzyme_values(accession: str, project_path: Path) -> set[str]:
-    """Read curated publication/SI methods when search files lack an enzyme."""
+    """Read publication/SI methods when search files lack an enzyme.
+
+    Europe PMC lookup is deliberately bounded. References may contain either a
+    PMID or DOI, and the returned PMCID is then used to fetch only the article
+    XML. Supplementary archives are left to fetch_depositor_sources, avoiding a
+    multi-hundred-megabyte download in this fast search-source pass.
+    """
     values = publication_enzyme_values(depositor.curated_publication_evidence(accession))
-    if values or accession.upper() not in PUBLICATION_SUPPLEMENT_ACCESSIONS:
+    if values:
         return values
     try:
         project = json.loads(project_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return values
-    for record in depositor.europe_pmc_records(project.get("references") or []):
+    for record in depositor.europe_pmc_records(project.get("references") or [])[:4]:
         pmcid = record.get("pmcid") or ""
         if not pmcid:
             continue
         full_text, _status = depositor.download(
-            f"{depositor.EUROPE_PMC}/{pmcid}/fullTextXML", 20 << 20, timeout=60
+            f"{depositor.EUROPE_PMC}/{pmcid}/fullTextXML", 20 << 20,
+            timeout=30, retries=1, deadline=45
         )
         if full_text:
             values.update(publication_enzyme_values(full_text.decode("utf-8", "replace")))
             if values:
                 break
-        members, _status = depositor.supplement_tables(pmcid, 300 << 20, 32 << 20)
-        for name, body in members:
-            if name.lower().endswith(".pdf.txt"):
-                values.update(publication_enzyme_values(body.decode("utf-8", "replace")))
+        # Supplementary files are fetched by fetch_depositor_sources. Do not
+        # turn a missing full-text XML into an unbounded archive operation here.
     return values
 
 
@@ -661,6 +703,12 @@ def parse_mzid(text: str) -> tuple[str | None, list[str]]:
                     users.append(name.group(1))
             if len(users) == 1 and users[0].strip().lower() in MQ_ENZYMES:
                 term = MQ_ENZYMES[users[0].strip().lower()]
+        if term is None and not re.search(r"<(?:\w+:)?EnzymeName\b", enzyme):
+            # COMET and some converters write the name only as an attribute:
+            # <Enzyme id="ENZ_2" missedCleavages="3" name="Trypsin">.
+            attr = re.match(r'<(?:\w+:)?Enzyme\b[^>]*\bname="([^"]+)"', enzyme)
+            if attr and attr.group(1).strip().lower() in MQ_ENZYMES:
+                term = MQ_ENZYMES[attr.group(1).strip().lower()]
         if term not in terms:
             terms.append(term)
     no_enzyme = re.compile(r'(?is)<(?:\w+:)?EnzymeName\b.*?</(?:\w+:)?EnzymeName>')
@@ -677,6 +725,82 @@ def parse_mzid(text: str) -> tuple[str | None, list[str]]:
         return terms[0], spectra
     trypsin = next((t for t in terms if t and t.startswith("NT=Trypsin")), None)
     return trypsin, spectra
+
+
+def parse_mzid_modifications(text: str, unimod) -> str | None:
+    """Joined SDRF modification terms of the search, from the
+    ``ModificationParams`` of the mzIdentML protocol section, or None.
+
+    Each ``SearchModification`` gives one term: the UNIMOD ``cvParam`` gives
+    the name and accession, ``residues`` the targets (``.`` is any residue),
+    ``SpecificityRules`` the position and ``fixedMod`` the type. Label names
+    are left out (as in ``modification_set``). Fail closed: no protocol
+    section, a modification without a UNIMOD term, or protocols with
+    different sets give None. Observed peptide modifications outside the
+    protocol section are not search settings and are not read.
+    """
+    end = re.search(r"</(?:\w+:)?AnalysisProtocolCollection>", text)
+    if not end:
+        return None
+    protocol = text[: end.start()]
+    positions = {
+        "MS:1001189": "Any N-term",
+        "MS:1001190": "Any C-term",
+        "MS:1002057": "Protein N-term",
+        "MS:1002058": "Protein C-term",
+    }
+    names = {accession: name for accession, name in unimod.values()}
+    sets: set[str | None] = set()
+    for block in re.findall(
+        r"(?s)<(?:\w+:)?SpectrumIdentificationProtocol\b.*?</(?:\w+:)?SpectrumIdentificationProtocol>", protocol
+    ):
+        params = re.search(r"(?s)<(?:\w+:)?ModificationParams>(.*?)</(?:\w+:)?ModificationParams>", block)
+        if not params:
+            sets.add(None)
+            continue
+        terms: set[tuple[bool, str]] = set()
+        bad = False
+        for mod in re.findall(r"(?s)<(?:\w+:)?SearchModification\b.*?</(?:\w+:)?SearchModification>", params.group(1)):
+            head = re.match(r"<(?:\w+:)?SearchModification\b([^>]*)>", mod).group(1)
+            fixed = re.search(r'fixedMod="(true|false)"', head)
+            unimod_param = None
+            for tag in re.findall(r"<(?:\w+:)?cvParam\b[^>]*>", mod):
+                attrs = dict(re.findall(r'(\w+)="([^"]*)"', tag))
+                if attrs.get("cvRef", "").upper() == "UNIMOD" and re.fullmatch(r"UNIMOD:\d+", attrs.get("accession", "")):
+                    unimod_param = (attrs["accession"], html.unescape(attrs.get("name", "")))
+                    break
+            if not fixed or not unimod_param:
+                bad = True
+                break
+            accession, name = unimod_param
+            name = names.get(accession, name)
+            if LABEL_NAME.match(name):
+                continue
+            residues = re.search(r'residues="([^"]*)"', head)
+            # ``residues`` is a space-separated list (``S T Y``); ``.`` is any residue.
+            sites = [c for c in re.sub(r"\s+", "", residues.group(1) if residues else "") if c != "."]
+            targets = ",".join(sites)
+            rule = re.search(r"(?s)<(?:\w+:)?SpecificityRules>(.*?)</(?:\w+:)?SpecificityRules>", mod)
+            position = None
+            if rule:
+                found = [positions.get(a) for a in re.findall(r'accession="(MS:\d+)"', rule.group(1))]
+                if len(found) != 1 or found[0] is None:
+                    bad = True
+                    break
+                position = found[0]
+            if not targets and not position:
+                bad = True
+                break
+            is_fixed = fixed.group(1) == "true"
+            term = f"NT={name};AC={accession}"
+            if targets:
+                term += f";TA={targets}"
+            if position:
+                term += f";PP={position}"
+            term += ";MT=Fixed" if is_fixed else ";MT=Variable"
+            terms.add((not is_fixed, term))
+        sets.add(None if bad or not terms else " | ".join(t for _, t in sorted(terms)))
+    return next(iter(sets)) if len(sets) == 1 else None
 
 
 def mzid_organism(text: str, organisms: list[tuple[str, str, str]]) -> str | None:
@@ -1044,20 +1168,27 @@ def typo_stem_match(source_stem: str, data_stem: str) -> bool:
     )
 
 
-def parse_summary(text: str, unimod) -> dict[str, str | None]:
-    """Raw file (lowercase) -> joined terms, from MaxQuant summary.txt."""
+def parse_summary(text: str, unimod, fixed_modifications: str | None = None) -> dict[str, str | None]:
+    """Raw file (lowercase) -> joined terms, from MaxQuant summary.txt.
+
+    If the summary omits its fixed-modification column, use a paired
+    parameters.txt value only when the caller found that pairing unambiguously.
+    """
     reader = csv.DictReader(io.StringIO(text), delimiter="\t")
     out: dict[str, str | None] = {}
-    if not reader.fieldnames or not {"Raw file", "Fixed modifications", "Variable modifications"} <= set(reader.fieldnames):
+    if not reader.fieldnames or not {"Raw file", "Variable modifications"} <= set(reader.fieldnames):
+        return out
+    has_fixed_column = "Fixed modifications" in reader.fieldnames
+    if not has_fixed_column and fixed_modifications is None:
         return out
     for row in reader:
         raw = (row.get("Raw file") or "").strip()
         if not raw or raw.lower() == "total":
             continue
-        fixed = split_names(row.get("Fixed modifications") or "")
+        fixed = split_names(row.get("Fixed modifications") or "") if has_fixed_column else split_names(fixed_modifications or "")
         # Many MaxQuant versions leave this column empty although the search
         # had fixed modifications (they are in mqpar.xml): no value.
-        if not fixed:
+        if not fixed and not (not has_fixed_column and fixed_modifications == ""):
             out[raw.lower()] = None
             continue
         out[raw.lower()] = modification_set(
@@ -1403,8 +1534,8 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
     for name in known.values():
         if DATA_EXT.search(name):
             by_stem.setdefault(DATA_EXT.sub("", Path(name).name).lower(), []).append(name)
-    # Per source kind (0: mqpar.xml, 1: summary.txt): data file -> {value: source}.
-    by_kind: list[dict[str, dict[str, str]]] = [{}, {}]
+    # Per source kind (0: mqpar.xml, 1: summary.txt, 2: mzIdentML): data file -> {value: source}.
+    by_kind: list[dict[str, dict[str, str]]] = [{}, {}, {}]
     fractions: dict[str, dict[str, str]] = {}
     mqpar_fraction_values: dict[str, dict[str, str]] = {}
     summary_fraction_values: dict[str, dict[str, str]] = {}
@@ -1432,6 +1563,28 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
         manifest_urls = {r.get("file", ""): r.get("url", "") for r in manifest_rows}
         manifest_members = {r.get("file", ""): r.get("member", "") or "" for r in manifest_rows}
         truncated_search_members = any(r.get("status", "").startswith("truncated:") for r in manifest_rows)
+
+    fixed_modifications_by_summary: dict[str, str] = {}
+    for parameter in manifest_sources(acc_dir / "sources"):
+        if not parameter.name.lower().endswith("parameters.txt"):
+            continue
+        url = manifest_urls.get(parameter.name, "")
+        summaries = [p for p in manifest_sources(acc_dir / "sources") if p.name.lower().endswith("summary.txt") and manifest_urls.get(p.name, "") == url]
+        member = manifest_members.get(parameter.name, "")
+        twin = re.sub(r"(?i)parameters\.txt$", "summary.txt", member) if member else ""
+        paired = [p for p in summaries if twin and manifest_members.get(p.name, "") == twin]
+        parameters_here = [p for p in manifest_sources(acc_dir / "sources") if p.name.lower().endswith("parameters.txt") and manifest_urls.get(p.name, "") == url]
+        if not paired and len(summaries) == 1 and len(parameters_here) == 1:
+            paired = summaries
+        if len(paired) != 1:
+            continue
+        fixed_line = None
+        for line in parameter.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("Fixed modifications\t"):
+                fixed_line = line.split("\t", 1)[1]
+                break
+        if fixed_line is not None:
+            fixed_modifications_by_summary[paired[0].name] = fixed_line
 
     # fetch_depositor_sources writes converted publication and supplementary
     # methods text beside the search sources. Read only those evidence files,
@@ -1483,6 +1636,15 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
             enzyme, spectra = parse_mzid(text)
             stems = mzid_source_stems(path.name, spectra, by_stem)
             add_enzymes(2, {stem: enzyme for stem in stems} or {"": enzyme}, path.name)
+            # Search modifications: lowest priority (after mqpar.xml and
+            # summary.txt). Without a protocol section (a truncated head) the
+            # file gives no evidence either way.
+            if re.search(r"</(?:\w+:)?AnalysisProtocolCollection>", text):
+                modifications = parse_mzid_modifications(text, unimod)
+                all_sets.add(modifications)
+                for stem in stems:
+                    for data_file in by_stem.get(stem, []):
+                        by_kind[2].setdefault(data_file, {})[modifications or ""] = path.name
             if organisms:
                 matched = mzid_organism(text, organisms)
                 if matched:
@@ -1512,7 +1674,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
                 for data_file in by_stem.get(stem, []):
                     fractions.setdefault(data_file, {})[value] = path.name
         elif lower.endswith("summary.txt"):
-            kind, per_file = 1, parse_summary(text, unimod)
+            kind, per_file = 1, parse_summary(text, unimod, fixed_modifications_by_summary.get(path.name))
             add_enzymes(1, parse_summary_enzymes(text), path.name)
             for stem, value in parse_summary_fraction_values(text).items():
                 summary_fraction_values.setdefault(stem, {})[value] = path.name
@@ -1696,7 +1858,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
         for data_file in by_stem[candidates[0]]:
             fractions.setdefault(data_file, {})[value] = f"{source} (bounded raw-name correction)"
     # mqpar.xml has priority: it has the fixed modifications of each group.
-    values = {**by_kind[1], **by_kind[0]}
+    values = {**by_kind[2], **by_kind[1], **by_kind[0]}
     if not values and len(all_sets) == 1 and None not in all_sets:
         only = next(iter(all_sets))
         for names in by_stem.values():

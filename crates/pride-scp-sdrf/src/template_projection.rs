@@ -132,6 +132,31 @@ fn cv_names(project: &Value, key: &str) -> Vec<String> {
     out
 }
 
+/// Repository protocol text that says nothing ("Not available", empty).
+fn protocol_missing(text: &str) -> bool {
+    let t = text.trim().trim_end_matches('.').to_ascii_lowercase();
+    t.is_empty() || t == "not available" || t == "n/a" || t == "na"
+}
+
+/// When the repository record has no protocols (MassIVE records often say
+/// "Not available"), the methods documents that the depositor uploaded
+/// (`<PXD>.deposited_document.evidence.txt`, written by
+/// `tools/fetch_depositor_sources.py` from deposited .docx/.pdf files) are the
+/// protocol text: PXD053127 `Experiment Design.docx` names trypsin, HCD, the
+/// instruments and the search modifications; PXD040313 `MetaData.pdf` names
+/// the TMTpro labels, modifications and tolerances. Every text rule then reads
+/// them as it reads a protocol. A record with its own protocols keeps them.
+pub(crate) fn use_deposited_documents_as_protocol(facts: &mut ProjectFacts, documents: &str) {
+    if documents.trim().is_empty()
+        || !protocol_missing(&facts.sample_protocol)
+        || !protocol_missing(&facts.data_protocol)
+    {
+        return;
+    }
+    facts.sample_protocol = documents.to_string();
+    facts.data_protocol = String::new();
+}
+
 pub(crate) fn project_facts(project: &Value) -> ProjectFacts {
     let text = |key: &str| {
         project
@@ -240,13 +265,187 @@ fn is_unresolved(value: &str) -> bool {
     v.is_empty() || v == "not available"
 }
 
-/// Organism name without the NEWT common-name suffix: `Homo sapiens (human)`.
-pub(crate) fn organism_name(fact: &str) -> String {
-    let name = name_of(fact);
-    match name.find(" (") {
-        Some(i) => name[..i].trim().to_string(),
-        None => name.to_string(),
+/// Canonical organism label for the validator. PRIDE occasionally serializes
+/// organism CV terms as `NT=...;AC=NCBITaxon:...`, or uses a strain/common
+/// synonym that is not present in the validator vocabulary. Prefer the
+/// accession's accepted label for the small set of stable NCBI aliases we
+/// encounter, otherwise use the scientific NT/name and drop strain suffixes.
+pub(crate) fn canonical_organism_label(fact: &str) -> String {
+    let raw_fact = fact.trim();
+    let raw = raw_fact.split('|').next().unwrap_or(raw_fact).trim();
+    let mut name = raw.to_string();
+    let mut accession = raw_fact
+        .split('|')
+        .nth(1)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    for part in raw.split(';') {
+        if let Some(value) = part.strip_prefix("NT=") {
+            name = value.trim().to_string();
+        } else if let Some(value) = part.strip_prefix("AC=") {
+            accession = value.trim().to_ascii_lowercase();
+        }
     }
+    let accession_label = accession
+        .strip_prefix("ncbitaxon:")
+        .and_then(validator_cache_label);
+    // The current validator cache omits these species entries, while their
+    // accepted nearest genus ancestors remain present (NCBITaxon:5475,
+    // NCBITaxon:2093). Keep the fallback explicit and auditable rather than
+    // emitting a strain or structured NT/AC value that the validator rejects.
+    let accession_fallback = match accession.strip_prefix("ncbitaxon:") {
+        Some("5478") => Some("candida"),
+        Some("2104" | "272634") => Some("mycoplasma"),
+        _ => None,
+    };
+    let name_fallback = match name.to_ascii_lowercase().as_str() {
+        "candida glabrata" | "candida glabrata (yeast) (torulopsis glabrata)" => Some("candida"),
+        "mycoplasma pneumoniae" => Some("mycoplasma"),
+        _ => None,
+    };
+    // Even when the incoming NT/AC pair already names the cache primary label,
+    // emit the plain primary label. The validator matches labels, not PRIDE's
+    // structured `NT=...;AC=...` serialization.
+    let mut name = accession_label
+        .or_else(|| accession_fallback.map(str::to_string))
+        .or_else(|| name_fallback.map(str::to_string))
+        .or_else(|| taxdump_label(&name))
+        .unwrap_or_else(|| name.as_str().to_string())
+        .trim()
+        .to_string();
+    while let Some(open) = name.rfind(" (") {
+        if name.ends_with(')') {
+            let prefix = name[..open].trim();
+            let mut words = prefix.split_whitespace();
+            if words
+                .next()
+                .is_some_and(|w| w.chars().next().is_some_and(char::is_uppercase))
+                && words
+                    .next()
+                    .is_some_and(|w| w.chars().next().is_some_and(char::is_lowercase))
+            {
+                name = prefix.to_string();
+                continue;
+            }
+        }
+        break;
+    }
+    if name.eq_ignore_ascii_case("Mycobacterium smegmatis") && accession.is_empty() {
+        "mycolicibacterium smegmatis mc2 155".into()
+    } else if name.eq_ignore_ascii_case("Sphingomonas wittichii") {
+        "rhizorhabdus wittichii".into()
+    } else if name.eq_ignore_ascii_case("Pisum sativum") {
+        // NCBI taxdump synonym fallback when the external validator cache is
+        // unavailable during local replay.
+        "Lathyrus oleraceus".into()
+    } else if name.eq_ignore_ascii_case("Canis familiaris") {
+        "Canis lupus familiaris".into()
+    } else if name.eq_ignore_ascii_case("Rhizobium meliloti") {
+        "Sinorhizobium meliloti".into()
+    } else if name.eq_ignore_ascii_case("Mycoplasma hyopneumoniae") {
+        // The maintained validator ontology exposes the accepted genus rank,
+        // not this strain/species label. Use the nearest accepted NCBITaxon
+        // rank rather than emitting an invalid species string.
+        "Mycoplasma".into()
+    } else {
+        name
+    }
+}
+
+fn taxdump_label(name: &str) -> Option<String> {
+    use std::sync::OnceLock;
+    static NAMES: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let path = std::path::Path::new("ncbi_taxdump/names.dmp");
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Default::default();
+        };
+        text.lines()
+            .filter_map(|line| {
+                let mut fields = line.split("\t|\t");
+                let id = fields.next()?.trim().to_string();
+                let label = fields.next()?.trim().to_ascii_lowercase();
+                let class = fields.next()?.trim();
+                (class == "scientific name" || class == "synonym" || class == "equivalent name")
+                    .then_some((label, id))
+            })
+            .collect()
+    });
+    let key = name
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase();
+    let taxid = names.get(&key)?;
+    validator_cache_label(taxid)
+}
+
+fn validator_cache_label(accession: &str) -> Option<String> {
+    let accession = accession
+        .strip_prefix("NCBITaxon:")
+        .unwrap_or(accession)
+        .to_ascii_lowercase();
+    if let Some(label) = generated_taxid_label(&accession) {
+        return Some(label);
+    }
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        let path = std::env::var_os("NCBITAXON_VALIDATOR_CACHE")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                let local = std::path::PathBuf::from("validator_cache_ncbitaxon.tsv");
+                local.exists().then_some(local)
+            })
+            .or_else(|| {
+                let shared = std::path::PathBuf::from(
+                    "/nfs/research/juan/singj/validator_cache_ncbitaxon.tsv",
+                );
+                shared.exists().then_some(shared)
+            });
+        let Some(path) = path else {
+            return std::collections::HashMap::new();
+        };
+        std::fs::read_to_string(path)
+            .ok()
+            .map(|text| {
+                text.lines()
+                    .filter_map(|line| {
+                        let (ac, label) = line.split_once('\t')?;
+                        let ac = ac
+                            .strip_prefix("NCBITaxon:")
+                            .unwrap_or(ac)
+                            .to_ascii_lowercase();
+                        Some((ac, label.trim().to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    cache
+        .get(&accession)
+        .or_else(|| cache.get(&format!("ncbitaxon:{accession}")))
+        .cloned()
+}
+
+fn generated_taxid_label(accession: &str) -> Option<String> {
+    static MAP: std::sync::OnceLock<std::collections::HashMap<&'static str, &'static str>> =
+        std::sync::OnceLock::new();
+    let map = MAP.get_or_init(|| {
+        include_str!("../data/organism_taxid_map.tsv")
+            .lines()
+            .filter_map(|line| {
+                let (taxid, label) = line.split_once('\t')?;
+                (!taxid.starts_with('#')).then_some((taxid, label))
+            })
+            .collect()
+    });
+    map.get(accession).map(|label| (*label).to_string())
+}
+
+/// Organism name without a strain/common-name suffix, in canonical form.
+pub(crate) fn organism_name(fact: &str) -> String {
+    canonical_organism_label(fact)
 }
 
 /// Resolve the primary sample organism when PRIDE also lists an infection
@@ -546,9 +745,10 @@ fn explicit_run_label_values(
             "characteristics[biological replicate]"
         } else if column.contains("technical replicate") || column.contains("technical_replicate") {
             "comment[technical replicate]"
-        } else if column == "label"
+        } else if ((column == "label"
             || column.contains("sample label")
-            || column.contains("sample_label")
+            || column.contains("sample_label"))
+            && is_run_label_value(value))
             || (column == "condition" && is_acquisition_label_value(value))
         {
             "comment[label]"
@@ -913,26 +1113,14 @@ fn tmt_fixed_modifications(lower: &str) -> Vec<(Modification, String)> {
     terms.into_iter().map(|m| (m, snippet.clone())).collect()
 }
 
-/// PRIDE `identifiedPTMStrings` accessions with a known Unimod equivalent.
-fn ptm_modification(fact: &str) -> Option<Modification> {
-    let accession = fact.split('|').nth(1).unwrap_or_default().trim();
-    let name = name_of(fact).to_ascii_lowercase();
-    match accession {
-        "MOD:00397" | "MOD:01060" | "UNIMOD:4" => Some(CARBAMIDOMETHYL),
-        "MOD:00425" | "MOD:00719" | "UNIMOD:35" => Some(OXIDATION),
-        "MOD:00394" | "UNIMOD:1" => Some(ACETYL_NTERM),
-        "MOD:00696" | "UNIMOD:21" => Some(PHOSPHO),
-        "MOD:00400" | "UNIMOD:7" => Some(DEAMIDATED),
-        "MOD:00040" | "UNIMOD:28" => Some(PYRO_GLU),
-        "UNIMOD:27" => Some(GLU_PYRO_GLU),
-        _ if name == "oxidation" => Some(OXIDATION),
-        _ => None,
-    }
-}
-
-/// Modifications named in the protocol text (the search settings). The PRIDE
-/// identified-PTM list is used only when the text names none: it lists PTMs
-/// found in the results, which can differ from the searched set.
+/// Modifications named in the protocol text (the search settings). The
+/// repository identified-PTM list (`identifiedPTMStrings`) is not used: it
+/// lists PTMs found in the results, not the searched set, and gives neither
+/// fixed/variable nor the target residues. PXD006796 (MassIVE) lists
+/// Oxidation, Phospho and Deamidated, while its deposited MaxQuant search had
+/// Carbamidomethyl (C) fixed and Oxidation (M), Acetyl (Protein N-term),
+/// Deamidation (NQ) and Phospho (STY) variable. Without text or deposited
+/// search settings the cells stay "not available".
 fn dataset_modifications(facts: &ProjectFacts) -> (Vec<Modification>, Vec<String>) {
     let mut mods: Vec<Modification> = Vec::new();
     let mut sources = Vec::new();
@@ -943,17 +1131,87 @@ fn dataset_modifications(facts: &ProjectFacts) -> (Vec<Modification>, Vec<String
             mods.push(m);
         }
     }
-    if mods.is_empty() {
-        for fact in &facts.ptms {
-            if let Some(m) = ptm_modification(fact) {
-                if !mods.contains(&m) {
-                    sources.push(format!("project.identifiedPTMStrings '{}'", name_of(fact)));
-                    mods.push(m);
-                }
+    mods.sort_by_key(|m| (!m.fixed, m.name));
+    (mods, sources)
+}
+
+/// Search modifications from the search-setting sentences of the linked
+/// publication or deposited methods documents, used only when the protocol
+/// text names none. MassIVE records have no protocol fields, so without this
+/// every MassIVE dataset got "not available" although the paper stated the
+/// search (PXD034274: "Cysteine carbamidomethylation was selected as a fixed
+/// modification, oxidation of methionine was selected as a variable
+/// modification").
+///
+/// Only sentences that name a modification setting are read ("modification"
+/// with fixed, static, variable, dynamic or differential), not the whole
+/// paper: "fatty acid oxidation" in a results section is not a search
+/// setting. Fail closed (no terms) when:
+/// - a sentence states a fixed (or variable) setting but no fixed (or
+///   variable) term is recognised, for example "NEM on cysteines and
+///   oxidation on methionine were set as fixed and variable modifications"
+///   (N-ethylmaleimide is not a pattern, so the set would be incomplete);
+/// - more than one distinct sentence states a fixed setting, or more than one
+///   states a variable setting: the paper describes more than one search.
+fn publication_search_modifications(
+    evidence: &[crate::EvidenceItem],
+) -> (Vec<Modification>, Vec<String>) {
+    let setting =
+        Regex::new(r"\b(fixed|static|variable|dynamic|differential)\b").expect("static pattern");
+    let fixed_re = Regex::new(r"\b(fixed|static)\b").expect("static pattern");
+    let variable_re = Regex::new(r"\b(variable|dynamic|differential)\b").expect("static pattern");
+    let mut sentences: BTreeSet<String> = BTreeSet::new();
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    for item in evidence {
+        let source = format!("{} {}", item.source_kind, item.source_label).to_ascii_lowercase();
+        let is_method_source = ["manuscript", "publication", "fulltext", "supplement", "methods", "deposited_document"]
+            .iter()
+            .any(|marker| source.contains(marker))
+            // Verbatim text only: derived claims and semantic summaries are
+            // not search-setting sentences.
+            && !["semantic", "claim", "agent", "existing"]
+                .iter()
+                .any(|marker| item.source_kind.to_ascii_lowercase().contains(marker));
+        if !is_method_source {
+            continue;
+        }
+        let text = item.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for sentence in text.split(". ") {
+            let lower = sentence.to_ascii_lowercase();
+            if lower.contains("modification") && setting.is_match(&lower) {
+                sentences.insert(lower);
+                ids.insert(item.id.clone());
             }
         }
     }
+    let fixed_sentences = sentences.iter().filter(|s| fixed_re.is_match(s)).count();
+    let variable_sentences = sentences.iter().filter(|s| variable_re.is_match(s)).count();
+    if sentences.is_empty() || fixed_sentences > 1 || variable_sentences > 1 {
+        return (Vec::new(), Vec::new());
+    }
+    let joined = sentences.into_iter().collect::<Vec<_>>().join(". ");
+    let mut mods: Vec<Modification> = Vec::new();
+    let mut snippets = Vec::new();
+    for (m, snippet) in text_modifications(&joined) {
+        if !mods.contains(&m) {
+            snippets.push(snippet.trim().to_string());
+            mods.push(m);
+        }
+    }
+    let has_fixed = mods.iter().any(|m| m.fixed);
+    let has_variable = mods.iter().any(|m| !m.fixed);
+    if mods.is_empty()
+        || (fixed_sentences > 0 && !has_fixed)
+        || (variable_sentences > 0 && !has_variable)
+    {
+        return (Vec::new(), Vec::new());
+    }
     mods.sort_by_key(|m| (!m.fixed, m.name));
+    let ids = ids.into_iter().collect::<Vec<_>>().join(", ");
+    let sources = snippets
+        .into_iter()
+        .map(|s| format!("publication search settings ({ids}) '...{s}...'"))
+        .collect();
     (mods, sources)
 }
 
@@ -1273,6 +1531,59 @@ fn file_stem(file: &str) -> &str {
     file
 }
 
+/// Acquisition stem of a lower-case file name and whether the file is the
+/// vendor acquisition (`x.raw`, `x.raw.zip`, `x.wiff`, `x.d.zip`) rather than a
+/// converted open-format copy (`x.mzml`, `x.mzml.gz`, `x.mgf`). Other files
+/// have no acquisition stem.
+/// The acquisition a deposited file holds: its stem, whether it is a vendor
+/// file (rather than a conversion) and whether it is wrapped in an archive.
+fn acquisition_stem(lower: &str) -> Option<(&str, bool, bool)> {
+    let (name, archived) = [".zip", ".gz", ".bz2", ".xz", ".7z"]
+        .iter()
+        .find_map(|ext| lower.strip_suffix(ext))
+        .map_or((lower, false), |name| (name, true));
+    for (exts, vendor) in [
+        (&[".raw", ".wiff2", ".wiff", ".d", ".baf"][..], true),
+        (&[".mzml", ".mzxml", ".mgf", ".mzdata"][..], false),
+    ] {
+        if let Some(stem) = exts.iter().find_map(|ext| name.strip_suffix(ext)) {
+            return Some((stem, vendor, archived));
+        }
+    }
+    None
+}
+
+/// One acquisition deposited twice is one assay row. The vendor file is the
+/// row (`x.mzML` beside `x.raw` is a converted copy), unless the vendor file
+/// is only deposited inside an archive: an archive holds runs rather than
+/// being one, so `x.mzML` beside `x.raw.zip` keeps the open conversion.
+fn converted_copy_of_listed_vendor_file(lower: &str, listed: &BTreeSet<String>) -> bool {
+    let Some((stem, vendor, archived)) = acquisition_stem(lower) else {
+        return false;
+    };
+    listed.iter().any(|other| {
+        other != lower
+            && acquisition_stem(other).is_some_and(|(s, other_vendor, other_archived)| {
+                s == stem
+                    && if archived != other_archived {
+                        archived
+                    } else {
+                        other_vendor && !vendor
+                    }
+            })
+    })
+}
+
+/// SCIEX companion components (`x.wiff.scan`, `x.wiff.mtd`) of a listed
+/// primary acquisition file are part of that acquisition, not runs.
+fn companion_of_listed_file(lower: &str, listed: &BTreeSet<String>) -> bool {
+    [".scan", ".mtd"].iter().any(|ext| {
+        lower
+            .strip_suffix(ext)
+            .is_some_and(|primary| listed.contains(primary))
+    })
+}
+
 /// A PEAK aggregate is not an acquisition row when the project also deposits
 /// several RAW fraction or RunN members with the same stem (`sample.mzML`
 /// beside `sample_F1.raw` or `sample_Run1.raw`, ...). RunN aggregates are only
@@ -1527,6 +1838,18 @@ fn normalized_label(value: &str) -> Option<&'static str> {
 
 fn is_acquisition_label_value(value: &str) -> bool {
     Regex::new(r"(?i)^(?:tmt(?:pro)?\d+|itraq\d+|label[- ]free(?: sample| quantification)?|lfq)$")
+        .unwrap()
+        .is_match(value.trim())
+}
+
+/// A depositor run-label value that names a label (label free, a TMT/iTRAQ
+/// channel, a SILAC state). Depositor "Sample Label" columns often hold sample
+/// codes (`0-T1-V1`), which are not `comment[label]` values.
+fn is_run_label_value(value: &str) -> bool {
+    is_acquisition_label_value(value)
+        || Regex::new(
+            r"(?i)^(?:(?:tmt(?:pro)?|itraq|silac)(?:[-_ ]?\d+[-_ ]?plex)?|tmt(?:pro)?[-_ ]?\d{3}[nc]?|itraq[-_ ]?\d{3}|(?:silac[-_ ])?(?:light|medium|heavy)|\d{3}[nc])$",
+        )
         .unwrap()
         .is_match(value.trim())
 }
@@ -1912,7 +2235,40 @@ fn instrument_vendor(name: &str) -> Option<&'static str> {
     (hits.len() == 1).then(|| hits[0])
 }
 
-/// The one PRIDE instrument of the vendor whose format the data file has,
+/// Match a distinctive instrument model token in a deposited filename when
+/// converted vendor files do not retain a RAW header. Only one declared model
+/// may match, and generic tokens are ignored.
+pub(crate) fn filename_instrument(instruments: &[String], data_file: &str) -> Option<String> {
+    let file = data_file
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(data_file)
+        .to_ascii_lowercase();
+    let tokens = [
+        ("impact", "impact"),
+        ("maxis", "maxis"),
+        ("amazon", "amazon"),
+        ("fusion", "fusion"),
+        ("eclipse", "eclipse"),
+        ("exploris", "exploris"),
+        ("exactive", "exactive"),
+        ("astral", "astral"),
+        ("tripletof", "tripletof"),
+        ("qexactive", "qexactive"),
+    ];
+    let hits = instruments
+        .iter()
+        .filter_map(|instrument| {
+            let name = name_of(instrument).to_ascii_lowercase();
+            tokens
+                .iter()
+                .find(|(_, token)| name.contains(token) && file.contains(token))
+                .and_then(|_| instrument_term(instrument))
+        })
+        .collect::<BTreeSet<_>>();
+    (hits.len() == 1).then(|| hits.into_iter().next().unwrap())
+}
+
 /// when the project lists two or more instruments. A `.wiff` file comes from
 /// a SCIEX instrument, `.baf`/`.tdf` from Bruker, `.d` from Bruker unless an
 /// Agilent instrument is listed, and `.raw` from Thermo unless a Waters
@@ -1923,8 +2279,8 @@ fn instrument_vendor(name: &str) -> Option<&'static str> {
 /// for example a TripleTOF on `.raw` files); of the files whose curated
 /// instrument has the file's vendor, the rule gives the curated instrument
 /// in 0.95 (5453/5752).
-fn vendor_instrument(instruments: &[String], data_file: &str) -> Option<String> {
-    if instruments.len() < 2 {
+pub(crate) fn vendor_instrument(instruments: &[String], data_file: &str) -> Option<String> {
+    if instruments.is_empty() {
         return None;
     }
     let declared: Vec<(&str, &String)> = instruments
@@ -1933,7 +2289,15 @@ fn vendor_instrument(instruments: &[String], data_file: &str) -> Option<String> 
         .filter_map(|i| instrument_vendor(name_of(i)).map(|v| (v, i)))
         .collect();
     let has = |v: &str| declared.iter().any(|(d, _)| *d == v);
-    let file = data_file.to_ascii_lowercase();
+    let file = data_file
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(data_file)
+        .to_ascii_lowercase();
+    let file = file
+        .strip_suffix(".gz")
+        .or_else(|| file.strip_suffix(".zip"))
+        .unwrap_or(&file);
     let vendor =
         if file.ends_with(".wiff") || file.ends_with(".wiff2") || file.ends_with(".wiff.scan") {
             "sciex"
@@ -1941,9 +2305,12 @@ fn vendor_instrument(instruments: &[String], data_file: &str) -> Option<String> 
             "bruker"
         } else if file.ends_with(".d") || file.ends_with(".d.zip") {
             if has("agilent") {
+                "agilent"
+            } else if has("bruker") {
+                "bruker"
+            } else {
                 return None;
             }
-            "bruker"
         } else if file.ends_with(".raw") {
             if has("waters") {
                 return None;
@@ -3161,7 +3528,10 @@ pub(crate) fn no_label_reagent(facts: &ProjectFacts, files: &[String]) -> bool {
     .collect::<Vec<_>>()
     .join(" ");
     let turbo_tmt = Regex::new(r"(?i)\bturbo\s*-?\s*tmt\b").unwrap();
-    let prose = turbo_tmt.replace_all(&prose, " ");
+    let prose = turbo_tmt.replace_all(&prose, " ").into_owned();
+    let isotope_search_param =
+        Regex::new(r"(?i)\b(?:13c|15n|18o)\s*[:=]\s*[-+]?\d+(?:\.\d+)?\b").unwrap();
+    let prose = isotope_search_param.replace_all(&prose, " ").into_owned();
     if explicit_isotope_label(&prose) {
         return false;
     }
@@ -3228,8 +3598,52 @@ fn protocol_enzyme(
     facts: &ProjectFacts,
     evidence: &[crate::EvidenceItem],
 ) -> Option<(String, String)> {
+    let unknown_mixed_protease = evidence.iter().any(|item| {
+        let lower = item.text.to_ascii_lowercase();
+        let digestion_context =
+            lower.contains("digest") || lower.contains("cleav") || lower.contains("proteol");
+        let unknown_protease = lower.contains("fpxiii")
+            || lower.contains("fpx iii")
+            || lower.contains("protease type xiii")
+            || lower.contains("aspergillopepsin")
+            || lower.contains("nepenthesin")
+            || lower.contains("rhizopuspepsin");
+        digestion_context && unknown_protease
+    });
+    if unknown_mixed_protease {
+        return None;
+    }
     let own = format!("{}\n{}", facts.sample_protocol, facts.data_protocol);
-    let enzymes = named_enzymes(&own);
+    // Some methods write the first and second digestion steps in prose that
+    // does not repeat the exact "digested with" construction. Preserve both
+    // source-backed enzymes as repeated SDRF cleavage columns.
+    let own_lower = own.to_ascii_lowercase();
+    if (own_lower.contains("digest")
+        || own_lower.contains("cleav")
+        || own_lower.contains("proteol"))
+        && (own_lower.contains("fpxiii")
+            || own_lower.contains("fpx iii")
+            || own_lower.contains("aspergillopepsin"))
+    {
+        return None;
+    }
+    if (own_lower.contains("digest")
+        || own_lower.contains("cleav")
+        || own_lower.contains("proteol"))
+        && own_lower.contains("lys-c")
+        && own_lower.contains("trypsin")
+    {
+        return Some((
+            "NT=Lys-C;AC=MS:1001309 | NT=Trypsin;AC=MS:1001251".to_string(),
+            "the protocol describes a sequential or mixed Lys-C and trypsin digestion".to_string(),
+        ));
+    }
+    let contextual_own = digestion_context(&own);
+    let enzymes = if contextual_own.is_empty() {
+        named_enzymes(&own)
+    } else {
+        named_enzymes(&contextual_own)
+    };
     if !enzymes.is_empty() {
         if enzymes.len() == 1 {
             if let Some(term) = enzymes.first().filter(|t| !t.is_empty()) {
@@ -3324,6 +3738,15 @@ fn protocol_enzyme(
         }
         sources.insert(item.id.clone());
     }
+    if manuscript_terms.contains("NT=Lys-C;AC=MS:1001309") && manuscript_terms.contains(TRYPSIN) {
+        return Some((
+            "NT=Lys-C;AC=MS:1001309 | NT=Trypsin;AC=MS:1001251".to_string(),
+            format!(
+                "method evidence items {:?} describe a sequential or mixed Lys-C and trypsin digestion",
+                sources
+            ),
+        ));
+    }
     if manuscript_terms.len() == 1 {
         return manuscript_terms
             .into_iter()
@@ -3347,7 +3770,10 @@ const TRYPSIN: &str = "NT=Trypsin;AC=MS:1001251";
 const ENZYMES: &[(&str, &str)] = &[
     // `[RK]|{P}` is the X!Tandem/GPM cleavage rule of trypsin (after R or K,
     // not before P).
-    (r"\btrypsin\b|\btryptic\b|\[(?:rk|kr)\]\|\{p\}", TRYPSIN),
+    (
+        r"\btrypsin\b|\btryptic\b|\btryplys[- ]?c\b|\[(?:rk|kr)\]\|\{p\}",
+        TRYPSIN,
+    ),
     (
         r"\blys[- ]?c\b|lysyl endopeptidase",
         "NT=Lys-C;AC=MS:1001309",
@@ -3364,6 +3790,11 @@ const ENZYMES: &[(&str, &str)] = &[
     (r"\barg[- ]?c\b", "NT=Arg-C;AC=MS:1001303"),
     (r"\blys[- ]?n\b", "NT=Lys-N;AC=MS:1003093"),
     (r"\bpepsin\b", "NT=PepsinA;AC=MS:1001311"),
+    (r"\bthermolysin\b", "NT=Thermolysin;AC=MS:1001307"),
+    (
+        r"\b(?:non[- ]?specific|nonspecific|unspecific|no[- ]?enzyme|no[- ]?cleavage)\b",
+        "NT=unspecific cleavage;AC=MS:1001956",
+    ),
     (r"\belastase\b", ""),
     (r"\bproteinase k\b", ""),
 ];
@@ -3384,6 +3815,30 @@ fn named_enzymes(text: &str) -> Vec<&'static str> {
         .filter(|(re, _)| Regex::new(re).unwrap().is_match(&text))
         .map(|(_, term)| *term)
         .collect()
+}
+
+fn digestion_context(text: &str) -> String {
+    let with_enzyme = Regex::new(r"\bwith\s+(?:the\s+)?[a-z]").unwrap();
+    text.split(|c| matches!(c, '.' | '!' | '?' | ';' | '\n'))
+        .filter(|sentence| {
+            let lower = sentence.to_ascii_lowercase();
+            let unrelated = lower.contains("assay")
+                || lower.contains("inhibitor")
+                || lower.contains("antichymotrypsin")
+                || lower.contains("chymotrypsinogen")
+                || lower.contains("coupled")
+                || lower.contains("ppiase")
+                || lower.contains("pias e");
+            if unrelated {
+                return false;
+            }
+            lower.contains("digest")
+                || lower.contains("cleav")
+                || lower.contains("proteol")
+                || with_enzyme.is_match(&lower)
+        })
+        .collect::<Vec<_>>()
+        .join(". ")
 }
 
 /// The term when `text` names exactly one enzyme with a term.
@@ -3515,7 +3970,9 @@ pub(crate) fn project_to_templates(
     let reg = registry();
     let facts = &ctx.facts;
     let mut issues = Vec::new();
-    // SCIEX `.wiff.scan` files are part of the `.wiff` acquisition, not runs.
+    // SCIEX `.wiff.scan`/`.wiff.mtd` files are part of the `.wiff`
+    // acquisition, and a converted copy beside its vendor file is the same
+    // acquisition: neither is a run.
     let data_col = headers.iter().position(|h| h == "comment[data file]");
     let injection_tech_reps = mentions_technical_replicates(&evidence.template_context.facts);
     let technical_replicate_mentioned =
@@ -3542,9 +3999,8 @@ pub(crate) fn project_to_templates(
                 (!peak_has_raw_replacement
                     || injection_tech_reps
                     || !is_peak_fraction_aggregate(&r[j], &evidence.raw_files, injection_tech_reps))
-                    && !lower
-                        .strip_suffix(".scan")
-                        .is_some_and(|primary| listed.contains(primary))
+                    && !companion_of_listed_file(&lower, &listed)
+                    && !converted_copy_of_listed_vendor_file(&lower, &listed)
             })
         })
         .cloned()
@@ -3554,7 +4010,7 @@ pub(crate) fn project_to_templates(
             "comment[data file]",
             "template_companion_rows_removed",
             format!(
-                "{} rows of companion files (.wiff.scan) removed; the .wiff row describes the run",
+                "{} rows of companion files (.wiff.scan/.wiff.mtd) or converted copies of a listed vendor file removed; the vendor file row describes the run",
                 listed.len() - rows.len()
             ),
         ));
@@ -3577,7 +4033,14 @@ pub(crate) fn project_to_templates(
         clear_contradicted_label_free(headers, &mut project_rows, &label_chemistry, &mut issues);
     }
     let columns = reg.columns_for(&ctx.templates);
-    let (mods, mod_sources) = dataset_modifications(facts);
+    let (mods, mod_sources) = {
+        let protocol = dataset_modifications(facts);
+        if protocol.0.is_empty() {
+            publication_search_modifications(&evidence.evidence)
+        } else {
+            protocol
+        }
+    };
     let search_mods = search_modifications(&evidence.metadata_scaffold.row_values);
     let search_mod_fallback = {
         let distinct: BTreeSet<Vec<String>> = search_mods
@@ -3715,7 +4178,32 @@ pub(crate) fn project_to_templates(
     let tech_reps = injection_tech_reps;
     let acquisition =
         acquisition_from_text(facts).or_else(|| acquisition_from_evidence(&evidence.evidence));
-    let enzyme = protocol_enzyme(facts, &evidence.evidence);
+    let unknown_mixed_protease = evidence.evidence.iter().any(|item| {
+        let lower = item.text.to_ascii_lowercase();
+        (lower.contains("digest") || lower.contains("cleav") || lower.contains("proteol"))
+            && (lower.contains("fpxiii")
+                || lower.contains("fpx iii")
+                || lower.contains("aspergillopepsin"))
+    });
+    let enzyme = (!unknown_mixed_protease)
+        .then(|| protocol_enzyme(facts, &evidence.evidence))
+        .flatten();
+    // Repeated columns: one cleavage agent column per enzyme of a multi-enzyme
+    // protocol digestion (`Lys-C | Trypsin`); one cell holds one term.
+    let enzyme_terms: Vec<String> = enzyme
+        .as_ref()
+        .map(|(value, _)| value.split(" | ").map(|t| t.trim().to_string()).collect())
+        .unwrap_or_default();
+    if enzyme_terms.len() > 1 {
+        if let Some(p) = ordered
+            .iter()
+            .position(|h| h == "comment[cleavage agent details]")
+        {
+            for _ in 1..enzyme_terms.len() {
+                ordered.insert(p, "comment[cleavage agent details]".into());
+            }
+        }
+    }
     let files: Vec<String> = data_col
         .map(|j| project_rows.iter().map(|r| r[j].clone()).collect())
         .unwrap_or_default();
@@ -3997,8 +4485,31 @@ pub(crate) fn project_to_templates(
         };
         let mut out = Vec::with_capacity(ordered.len());
         let mut mod_k = 0usize;
+        let mut cleavage_k = 0usize;
+        // The row's first cleavage cell, from a depositor table or the search
+        // settings, when it names one enzyme that the multi-enzyme protocol
+        // does not: then the protocol set does not describe this row.
+        let row_specific_enzyme = table_value(&data_file, "cleavage_agent")
+            .or_else(|| table_value(&data_file, "search_cleavage_agent"))
+            .map(|(v, _)| v.clone());
+        let protocol_set_applies = enzyme_terms.len() > 1
+            && row_specific_enzyme.as_deref().is_none_or(|v| {
+                let name = |t: &str| {
+                    t.trim_start_matches("NT=")
+                        .split(';')
+                        .next()
+                        .unwrap_or_default()
+                        .trim_end_matches("/P")
+                        .to_ascii_lowercase()
+                };
+                enzyme_terms.iter().any(|t| name(t) == name(v))
+            });
         let mut template_k = 0usize;
         for name in &ordered {
+            let this_cleavage_k = cleavage_k;
+            if name == "comment[cleavage agent details]" {
+                cleavage_k += 1;
+            }
             let existing = source_index(name)
                 .map(|j| row[j].clone())
                 .unwrap_or_else(|| "not available".to_string());
@@ -4044,7 +4555,12 @@ pub(crate) fn project_to_templates(
                 }
                 "characteristics[organism]" => {
                     let row_value = table_value(&data_file, "organism")
-                        .map(|(v, source)| (v.clone(), format!("depositor table {source}")))
+                        .map(|(v, source)| {
+                            (
+                                canonical_organism_label(v),
+                                format!("depositor table {source}"),
+                            )
+                        })
                         .or_else(|| filename_organism(&data_file, facts))
                         .or_else(|| {
                             run_label_organism
@@ -4106,6 +4622,11 @@ pub(crate) fn project_to_templates(
                         set(v.clone(), source.clone());
                     } else if let Some((v, source)) = &instrument {
                         set(v.clone(), source.to_string());
+                    } else if let Some(v) = filename_instrument(&facts.instruments, &data_file) {
+                        set(
+                            v,
+                            "unique declared instrument selected by filename token".into(),
+                        );
                     } else if let Some(v) = vendor_instrument(&facts.instruments, &data_file) {
                         set(
                             v,
@@ -4126,6 +4647,19 @@ pub(crate) fn project_to_templates(
                     } else if let Some(c) = cell_line {
                         set(c.accession.clone(), cell_line_source.clone());
                     }
+                }
+                // Multi-enzyme protocol digestion: the k-th repeated column
+                // holds the k-th enzyme, also over a single search enzyme that
+                // is one of them (a Lys-C + trypsin digest searched as trypsin).
+                "comment[cleavage agent details]" if protocol_set_applies => {
+                    let (_, source) = enzyme.as_ref().expect("protocol_set_applies");
+                    set(enzyme_terms[this_cleavage_k].clone(), source.clone());
+                }
+                "comment[cleavage agent details]" if this_cleavage_k > 0 => {
+                    set(
+                        "not available".into(),
+                        "no row-specific second enzyme".into(),
+                    );
                 }
                 // A depositor table that names the cleavage agent of this data
                 // file (`Alpha lytic protease` for 8 of 40 PXD044747 runs whose
@@ -4166,6 +4700,11 @@ pub(crate) fn project_to_templates(
                 "characteristics[cell type]" if is_missing(&existing) => {
                     if let Some(v) = cell_line.and_then(|c| c.cell_type.clone()) {
                         set(v, format!("{cell_line_source}: cell type"));
+                    }
+                }
+                "characteristics[disease]" if is_missing(&existing) => {
+                    if let Some(v) = cell_line.and_then(|c| c.disease.clone()) {
+                        set(v, format!("{cell_line_source}: disease"));
                     }
                 }
                 "comment[dissociation method]" if is_missing(&existing) => {
@@ -4850,6 +5389,26 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn canonical_organism_labels_keep_current_production_fallbacks() {
+        assert_eq!(
+            canonical_organism_label("Rhizorhabdus wittichii"),
+            "Rhizorhabdus wittichii"
+        );
+        assert_eq!(
+            canonical_organism_label("Mycoplasma hyopneumoniae|NEWT:2099"),
+            "Mycoplasma"
+        );
+    }
+
+    #[test]
+    fn canonical_organism_drops_structured_nt_ac_serialization() {
+        let value = canonical_organism_label("NT=Homo sapiens;AC=NCBITaxon:9606");
+        assert!(!value.contains("NT="));
+        assert!(!value.contains("AC="));
+        assert_eq!(value, "Homo sapiens");
+    }
+
+    #[test]
     fn mixed_sample_names() {
         assert!(mixed_sample_name("run_Hela200_Ecoli20_frac03.raw"));
         assert!(mixed_sample_name("HYE110_run_007.wiff"));
@@ -4876,6 +5435,53 @@ mod tests {
         );
         assert!(filename_organism("human_mouse_mix.raw", &facts).is_none());
         assert!(filename_organism("sample_01.raw", &facts).is_none());
+    }
+
+    #[test]
+    fn publication_search_sentences_fill_modifications_fail_closed() {
+        let item = |id: &str, text: &str| crate::EvidenceItem {
+            id: id.into(),
+            source_kind: "publication_text".into(),
+            source_label: "publication_fulltext.txt".into(),
+            text: text.into(),
+        };
+        // PXD034274: one search sentence names the fixed and variable terms;
+        // "fatty acid oxidation" in a results sentence is not read.
+        let ev = vec![item(
+            "E1",
+            "Spectra were searched with FragPipe. Cysteine carbamidomethylation was selected as a fixed modification, oxidation of methionine was selected as a variable modification, and tolerances were 20 ppm. Proteins of fatty acid oxidation increased.",
+        )];
+        let (mods, sources) = publication_search_modifications(&ev);
+        assert_eq!(mods, vec![CARBAMIDOMETHYL, OXIDATION]);
+        assert!(sources[0].contains("E1"));
+        // PXD035356: fixed and variable settings in two sentences.
+        let ev = vec![item(
+            "E2",
+            "Carbamidomethylation of Cys (C*) was considered as a fixed modification. The permissible variable modifications were methionine oxidation (Mox) and acetylation of the N-terminus of the protein (N-Acyl).",
+        )];
+        let (mods, _) = publication_search_modifications(&ev);
+        assert_eq!(mods, vec![CARBAMIDOMETHYL, ACETYL_NTERM, OXIDATION]);
+        // PXD051988: the fixed reagent (NEM) is not a pattern, so the set
+        // would be incomplete: no terms.
+        let ev = vec![item(
+            "E3",
+            "NEM on cysteines and oxidation on methionine were set as fixed and variable modifications, respectively.",
+        )];
+        assert!(publication_search_modifications(&ev).0.is_empty());
+        // Two searches (a second phospho search): no terms.
+        let ev = vec![item(
+            "E4",
+            "Carbamidomethyl (C) was a fixed modification and oxidation (M) a variable modification. For the phosphoproteome, carbamidomethyl (C) was a fixed modification and phospho (STY) and oxidation (M) were variable modifications.",
+        )];
+        assert!(publication_search_modifications(&ev).0.is_empty());
+        // Repository record text is not a methods source.
+        let ev = vec![crate::EvidenceItem {
+            id: "E5".into(),
+            source_kind: "repository_record".into(),
+            source_label: "massive.json".into(),
+            text: "Carbamidomethyl was set as a fixed modification.".into(),
+        }];
+        assert!(publication_search_modifications(&ev).0.is_empty());
     }
 
     #[test]
@@ -5254,6 +5860,40 @@ mod tests {
     }
 
     #[test]
+    fn sample_label_columns_with_sample_codes_are_not_labels() {
+        // PXD039932 Table EV10 "Sample Label" holds sample codes, not labels.
+        let labels = vec![
+            crate::design_legend::RunLabel {
+                data_file: "C1_DL_Feb_4h_0T1V1.raw".into(),
+                column: "supp.xlsx||Sample Label".into(),
+                value: "0-T1-V1".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "tmt_1.raw".into(),
+                column: "Sample Label".into(),
+                value: "TMT10plex".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "silac_1.raw".into(),
+                column: "Label".into(),
+                value: "heavy".into(),
+            },
+        ];
+        let files = ["C1_DL_Feb_4h_0T1V1.raw", "tmt_1.raw", "silac_1.raw"]
+            .map(String::from)
+            .to_vec();
+        let values = explicit_run_label_values(&labels, &files);
+        let label = |f: &str| {
+            values
+                .get(&(f.to_ascii_lowercase(), "comment[label]".into()))
+                .map(|v| v.0.clone())
+        };
+        assert_eq!(label("C1_DL_Feb_4h_0T1V1.raw"), None);
+        assert_eq!(label("tmt_1.raw").as_deref(), Some("TMT10plex"));
+        assert_eq!(label("silac_1.raw").as_deref(), Some("heavy"));
+    }
+
+    #[test]
     fn treatment_only_run_tables_mark_unlabeled_files_as_label_free() {
         let labels = vec![
             crate::design_legend::RunLabel {
@@ -5357,6 +5997,31 @@ mod tests {
     }
 
     #[test]
+    fn deposited_documents_stand_in_for_missing_protocols() {
+        let project = json!({
+            "sampleProcessingProtocol": "Not available",
+            "dataProcessingProtocol": "Not available",
+            "instruments": [{"name": "Orbitrap Fusion"}, {"name": "Orbitrap Exploris 480"}]
+        });
+        let doc = "Deposited document Experiment Design.docx:\nions were then isolated in the quadrupole mass filter, \
+                   fragmented within the HCD (higher-energy collisional dissociation) cell. \
+                   Cysteine carbamidomethylation was set as a fixed modification, and methionine \
+                   oxidation was set as a variable modification.";
+        let mut facts = project_facts(&project);
+        // Without the document the mixed instruments give no dissociation.
+        assert!(dissociation(&facts).is_none());
+        use_deposited_documents_as_protocol(&mut facts, doc);
+        assert!(dissociation(&facts).unwrap().0.contains("MS:1000422"));
+        let (mods, _) = dataset_modifications(&facts);
+        let names: Vec<_> = mods.iter().map(|m| m.name).collect();
+        assert_eq!(names, vec!["Carbamidomethyl", "Oxidation"]);
+        // A record with its own protocol keeps it.
+        let mut own = project_facts(&json!({"sampleProcessingProtocol": "Lys-C digestion."}));
+        use_deposited_documents_as_protocol(&mut own, doc);
+        assert_eq!(own.sample_protocol, "Lys-C digestion.");
+    }
+
+    #[test]
     fn facts_and_modifications_from_project() {
         let project = json!({
             "organisms": [{"name": "Homo sapiens (human)", "accession": "NEWT:9606"}],
@@ -5379,9 +6044,9 @@ mod tests {
             data_protocol: String::new(),
             ..facts.clone()
         };
+        // Without protocol text the identified-PTM list is not a search setting.
         let (mods, _) = dataset_modifications(&no_text);
-        let names: Vec<_> = mods.iter().map(|m| m.name).collect();
-        assert_eq!(names, vec!["Carbamidomethyl", "Oxidation"]);
+        assert!(mods.is_empty());
         assert_eq!(
             CARBAMIDOMETHYL.serialize(),
             "NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed"
@@ -5928,6 +6593,25 @@ mod tests {
     }
 
     #[test]
+    fn canonical_organism_names_handle_raw_terms_synonyms_and_strains() {
+        assert_eq!(
+            organism_name("NT=Pisum sativum;AC=NCBITaxon:3888"),
+            "Lathyrus oleraceus"
+        );
+        assert_eq!(
+            organism_name("NT=Canis familiaris;AC=NCBITaxon:9615"),
+            "Canis lupus familiaris"
+        );
+        assert_eq!(
+            organism_name("Mycoplasma hyopneumoniae (strain 232)"),
+            "Mycoplasma"
+        );
+        assert_eq!(
+            organism_name("Mus musculus|NCBITaxon:10090"),
+            "Mus musculus"
+        );
+    }
+    #[test]
     fn fractionation_label_and_instrument_rules() {
         let sub = ProjectFacts {
             sample_protocol: "envelope and stroma subfractions were purified".into(),
@@ -5964,6 +6648,11 @@ mod tests {
         assert_eq!(declared_fraction_count(&counted), Some(20));
         let files = vec!["WT_1.raw".to_string()];
         assert!(no_label_reagent(&sub, &files));
+        let search_isotope = ProjectFacts {
+            data_protocol: "Mascot search parameters: 13C: 1, 15N: 0, 18O: 0".into(),
+            ..Default::default()
+        };
+        assert!(no_label_reagent(&search_isotope, &files));
         let mods = ProjectFacts {
             title: "Histone modifications during mitosis".into(),
             description: "Label-free and multiplexed analysis of heavy chains".into(),
@@ -6172,6 +6861,23 @@ mod tests {
             ..Default::default()
         };
         assert!(protocol_enzyme(&elastase, &[]).is_none());
+        let fpxiii = ProjectFacts {
+            sample_protocol: "digested with pepsin and FPXIII protease".into(),
+            ..Default::default()
+        };
+        assert!(protocol_enzyme(&fpxiii, &[]).is_none());
+        let publication_fpxiii = crate::EvidenceItem {
+            id: "methods-fpxiii".into(),
+            source_kind: "manuscript_fulltext_methods".into(),
+            source_label: "publication_methods".into(),
+            text: "The protein was digested online by a pepsin/FPXIII mixed protease column."
+                .into(),
+        };
+        let pepsin_protocol = ProjectFacts {
+            sample_protocol: "digested with pepsin".into(),
+            ..Default::default()
+        };
+        assert!(protocol_enzyme(&pepsin_protocol, &[publication_fpxiii]).is_none());
         let chymotrypsin = ProjectFacts {
             sample_protocol: "digested with chymotrypsin".into(),
             ..Default::default()
@@ -7046,6 +7752,23 @@ mod tests {
     }
 
     #[test]
+    fn filename_instrument_matches_converted_vendor_tokens() {
+        let listed = vec![
+            "Bruker Daltonics amaZon series|MS:1000230".to_string(),
+            "maXis|MS:1002205".to_string(),
+            "impact|MS:1000499".to_string(),
+        ];
+        assert_eq!(
+            filename_instrument(&listed, "RAW2009-26-11_amaZonVps26.zip").as_deref(),
+            Some("NT=Bruker Daltonics amaZon series;AC=MS:1000230")
+        );
+        assert_eq!(
+            filename_instrument(&listed, "RAW2009-26-11_MaxisVps35.zip").as_deref(),
+            Some("NT=maXis;AC=MS:1002205")
+        );
+        assert_eq!(filename_instrument(&listed, "sample.zip"), None);
+    }
+    #[test]
     fn vendor_instrument_needs_one_listed_instrument_of_the_file_vendor() {
         let listed = vec![
             "TripleTOF 5600|MS:1000932".to_string(),
@@ -7056,11 +7779,18 @@ mod tests {
             Some("NT=TripleTOF 5600;AC=MS:1000932")
         );
         assert_eq!(
-            vendor_instrument(&listed, "a.raw").as_deref(),
+            vendor_instrument(&listed, "nested/run/a.wiff.zip").as_deref(),
+            Some("NT=TripleTOF 5600;AC=MS:1000932")
+        );
+        assert_eq!(
+            vendor_instrument(&listed, "nested/run/a.raw.gz").as_deref(),
             Some("NT=TSQ Quantum;AC=MS:1000199")
         );
         assert_eq!(vendor_instrument(&listed, "a.mzML"), None);
-        assert_eq!(vendor_instrument(&listed[..1], "a.wiff"), None);
+        assert_eq!(
+            vendor_instrument(&listed[..1], "a.wiff"),
+            Some("NT=TripleTOF 5600;AC=MS:1000932".to_string())
+        );
         // Two Thermo instruments: no value for .raw files.
         let thermo = vec![
             "Orbitrap Fusion|MS:1002416".to_string(),
@@ -7836,6 +8566,168 @@ mod tests {
             unlabeled.iter().all(|v| v.contains("label free sample")),
             "{unlabeled:?}"
         );
+    }
+
+    /// comment[data file] values that survive a projection over `files`.
+    fn projected_files(files: &[&str]) -> Vec<String> {
+        let ctx = TemplateContext {
+            mode: "ms-proteomics".into(),
+            templates: vec!["ms-proteomics".into()],
+            facts: ProjectFacts::default(),
+            ..Default::default()
+        };
+        let rows: Vec<Vec<String>> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| vec![format!("source_{i}"), (*f).to_string()])
+            .collect();
+        let dataset = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: Default::default(),
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: ctx,
+        };
+        let headers = vec!["source name".into(), "comment[data file]".into()];
+        let (out_headers, out_rows, _) = project_to_templates(&headers, &rows, &dataset);
+        let col = out_headers
+            .iter()
+            .position(|h| h == "comment[data file]")
+            .expect("data file column");
+        out_rows.iter().map(|r| r[col].clone()).collect()
+    }
+
+    /// comment[cleavage agent details] cells of a projection over one RAW
+    /// file whose sample protocol is `protocol`, with optional row values.
+    fn projected_cleavage(
+        protocol: &str,
+        row_values: Vec<crate::DepositorRowValue>,
+    ) -> Vec<String> {
+        let ctx = TemplateContext {
+            mode: "ms-proteomics".into(),
+            templates: vec!["ms-proteomics".into()],
+            facts: ProjectFacts {
+                sample_protocol: protocol.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let dataset = DatasetEvidence {
+            accession: "PXD000001".into(),
+            project_json_path: String::new(),
+            files_json_path: String::new(),
+            existing_sdrf_path: String::new(),
+            raw_files: Vec::new(),
+            study_design: Default::default(),
+            metadata_scaffold: crate::DeterministicMetadataScaffold {
+                row_values,
+                ..Default::default()
+            },
+            evidence: Vec::new(),
+            manuscript_sources: Vec::new(),
+            annotation_sources: Vec::new(),
+            prideqc_runtime: None,
+            template_context: ctx,
+        };
+        let headers = vec![
+            "source name".into(),
+            "comment[data file]".into(),
+            "comment[cleavage agent details]".into(),
+        ];
+        let rows = vec![vec!["s1".into(), "a.raw".into(), "not available".into()]];
+        let (out_headers, out_rows, _) = project_to_templates(&headers, &rows, &dataset);
+        out_headers
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| *h == "comment[cleavage agent details]")
+            .map(|(j, _)| out_rows[0][j].clone())
+            .collect()
+    }
+
+    #[test]
+    fn multi_enzyme_protocol_gets_one_cleavage_column_per_enzyme() {
+        // PXD001612 (sdrf-annotated-datasets #7876 review).
+        let both = "Proteins were digested in solution with endoproteinase Lys-C and immobilized trypsin beads (Promega).";
+        assert_eq!(
+            projected_cleavage(both, Vec::new()),
+            vec!["NT=Lys-C;AC=MS:1001309", "NT=Trypsin;AC=MS:1001251"]
+        );
+        // A search enzyme that is one of the protocol enzymes does not reduce
+        // the physical digestion to that enzyme.
+        let searched_as_trypsin = vec![crate::DepositorRowValue {
+            data_file: "a.raw".into(),
+            field: "search_cleavage_agent".into(),
+            value: "NT=Trypsin;AC=MS:1001251".into(),
+            source: "search.xml".into(),
+        }];
+        assert_eq!(
+            projected_cleavage(both, searched_as_trypsin),
+            vec!["NT=Lys-C;AC=MS:1001309", "NT=Trypsin;AC=MS:1001251"]
+        );
+        // Still works: one enzyme gives one column.
+        assert_eq!(
+            projected_cleavage("Proteins were digested with trypsin overnight.", Vec::new()),
+            vec!["NT=Trypsin;AC=MS:1001251"]
+        );
+        // A row-specific search enzyme outside the protocol set keeps its own
+        // value and no invented second enzyme.
+        let chymo = vec![crate::DepositorRowValue {
+            data_file: "a.raw".into(),
+            field: "search_cleavage_agent".into(),
+            value: "NT=Chymotrypsin;AC=MS:1001306".into(),
+            source: "search.xml".into(),
+        }];
+        assert_eq!(
+            projected_cleavage(both, chymo),
+            vec!["NT=Chymotrypsin;AC=MS:1001306", "not available"]
+        );
+    }
+
+    #[test]
+    fn converted_copies_and_wiff_companions_are_not_runs() {
+        // PXD005869: each acquisition is deposited as `.mzML` and, the Waters
+        // run directory being zipped, as `.raw.zip`. The archive is not a run
+        // file, so the open conversion is the row.
+        assert_eq!(
+            projected_files(&[
+                "HeLa_05_01.mzML",
+                "HeLa_05_01.raw.zip",
+                "HeLa_05_02.mzML",
+                "HeLa_05_02.raw.zip",
+            ]),
+            vec!["HeLa_05_01.mzML", "HeLa_05_02.mzML"]
+        );
+        // PXD006061: an unarchived vendor file is the row, not its conversion.
+        assert_eq!(
+            projected_files(&["Peak1.mzXML", "Peak1.raw", "Peak2.raw.zip", "Peak2.raw"]),
+            vec!["Peak1.raw", "Peak2.raw"]
+        );
+        // PXD001795: `.wiff.mtd` (and `.wiff.scan`) belong to the `.wiff` run.
+        assert_eq!(
+            projected_files(&[
+                "AtPM1-53.wiff",
+                "AtPM1-53.wiff.mtd",
+                "AtPM1-53.wiff.scan",
+                "AtPM2-51-53.wiff",
+                "AtPM2-51-53.wiff.mtd",
+            ]),
+            vec!["AtPM1-53.wiff", "AtPM2-51-53.wiff"]
+        );
+        // Still works: converted files without a vendor file of the same stem,
+        // and vendor files with different stems, are all runs.
+        assert_eq!(
+            projected_files(&["A.mzML", "B.raw", "B_2.mzML", "C.mzML.gz"]),
+            vec!["A.mzML", "B.raw", "B_2.mzML", "C.mzML.gz"]
+        );
+        // A companion whose primary is not listed is kept for validation to report.
+        assert_eq!(projected_files(&["Z.wiff.mtd"]), vec!["Z.wiff.mtd"]);
     }
 
     /// comment[label] values of a projection over `files`.
