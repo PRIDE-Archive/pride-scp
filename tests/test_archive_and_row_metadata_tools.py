@@ -1498,6 +1498,43 @@ class SearchParametersTest(unittest.TestCase):
             text = (acc_dir / "PXD063623.referenced_protocol.txt").read_text()
         self.assertIn("Sample processing protocol: Trypsin digestion.", text)
 
+    def test_search_modifications_from_mzidentml(self):
+        unimod = SEARCH.unimod_table()
+        mods = """<ModificationParams>
+<SearchModification fixedMod="false" massDelta="15.994915" residues="M">
+<cvParam cvRef="UNIMOD" accession="UNIMOD:35" name="Oxidation"/></SearchModification>
+<SearchModification fixedMod="false" massDelta="42.010567" residues="."><SpecificityRules>
+<cvParam cvRef="PSI-MS" accession="MS:1001189" name="modification specificity peptide N-term"/></SpecificityRules>
+<cvParam cvRef="UNIMOD" accession="UNIMOD:1" name="Acetyl"/></SearchModification>
+<SearchModification fixedMod="true" massDelta="57.021465" residues="C">
+<cvParam cvRef="UNIMOD" accession="UNIMOD:4" name="Carbamidomethyl"/></SearchModification>
+</ModificationParams>"""
+        protocol = f"<SpectrumIdentificationProtocol id='p'>{mods}</SpectrumIdentificationProtocol>"
+        text = f"<MzIdentML><AnalysisProtocolCollection>{protocol}{protocol}</AnalysisProtocolCollection>"
+        expected = (
+            "NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;MT=Fixed | NT=Acetyl;AC=UNIMOD:1;PP=Any N-term;MT=Variable"
+            " | NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable"
+        )
+        self.assertEqual(SEARCH.parse_mzid_modifications(text, unimod), expected)
+        # Space-separated residues give one target each.
+        phospho = text.replace('residues="M">\n<cvParam cvRef="UNIMOD" accession="UNIMOD:35" name="Oxidation"/>',
+                               'residues="S T Y">\n<cvParam cvRef="UNIMOD" accession="UNIMOD:21" name="Phospho"/>')
+        self.assertIn("NT=Phospho;AC=UNIMOD:21;TA=S,T,Y;MT=Variable", SEARCH.parse_mzid_modifications(phospho, unimod))
+        # Protocols with different sets: no value.
+        other = protocol.replace('fixedMod="true"', 'fixedMod="false"')
+        differ = f"<MzIdentML><AnalysisProtocolCollection>{protocol}{other}</AnalysisProtocolCollection>"
+        self.assertIsNone(SEARCH.parse_mzid_modifications(differ, unimod))
+        # A modification without a UNIMOD term: no value.
+        unknown = text.replace('cvRef="UNIMOD" accession="UNIMOD:4" name="Carbamidomethyl"',
+                               'cvRef="PSI-MS" accession="MS:1001460" name="unknown modification"')
+        self.assertIsNone(SEARCH.parse_mzid_modifications(unknown, unimod))
+        # Observed peptide modifications after the protocol section are not search settings.
+        head = "<MzIdentML><SequenceCollection><Peptide><Modification><cvParam cvRef='UNIMOD' accession='UNIMOD:4' name='Carbamidomethyl'/>"
+        self.assertIsNone(SEARCH.parse_mzid_modifications(head, unimod))
+        # Label modifications are left out.
+        tmt = text.replace('accession="UNIMOD:4" name="Carbamidomethyl"', 'accession="UNIMOD:737" name="TMT6plex"')
+        self.assertNotIn("TMT", SEARCH.parse_mzid_modifications(tmt, unimod))
+
     def test_cleavage_agent_from_mzidentml(self):
         head = """<MzIdentML><AnalysisProtocolCollection><SpectrumIdentificationProtocol>
 <Enzymes><Enzyme id="e1" semiSpecific="false"><EnzymeName>

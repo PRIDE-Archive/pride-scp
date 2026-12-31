@@ -721,6 +721,77 @@ def parse_mzid(text: str) -> tuple[str | None, list[str]]:
     return trypsin, spectra
 
 
+def parse_mzid_modifications(text: str, unimod) -> str | None:
+    """Joined SDRF modification terms of the search, from the
+    ``ModificationParams`` of the mzIdentML protocol section, or None.
+
+    Each ``SearchModification`` gives one term: the UNIMOD ``cvParam`` gives
+    the name and accession, ``residues`` the targets (``.`` is any residue),
+    ``SpecificityRules`` the position and ``fixedMod`` the type. Label names
+    are left out (as in ``modification_set``). Fail closed: no protocol
+    section, a modification without a UNIMOD term, or protocols with
+    different sets give None. Observed peptide modifications outside the
+    protocol section are not search settings and are not read.
+    """
+    end = re.search(r"</(?:\w+:)?AnalysisProtocolCollection>", text)
+    if not end:
+        return None
+    protocol = text[: end.start()]
+    positions = {
+        "MS:1001189": "Any N-term",
+        "MS:1001190": "Any C-term",
+        "MS:1002057": "Protein N-term",
+        "MS:1002058": "Protein C-term",
+    }
+    names = {accession: name for accession, name in unimod.values()}
+    sets: set[str | None] = set()
+    for block in re.findall(
+        r"(?s)<(?:\w+:)?SpectrumIdentificationProtocol\b.*?</(?:\w+:)?SpectrumIdentificationProtocol>", protocol
+    ):
+        params = re.search(r"(?s)<(?:\w+:)?ModificationParams>(.*?)</(?:\w+:)?ModificationParams>", block)
+        if not params:
+            sets.add(None)
+            continue
+        terms: set[tuple[bool, str]] = set()
+        bad = False
+        for mod in re.findall(r"(?s)<(?:\w+:)?SearchModification\b.*?</(?:\w+:)?SearchModification>", params.group(1)):
+            head = re.match(r"<(?:\w+:)?SearchModification\b([^>]*)>", mod).group(1)
+            fixed = re.search(r'fixedMod="(true|false)"', head)
+            unimod_param = re.search(r'<(?:\w+:)?cvParam\b[^>]*cvRef="UNIMOD"[^>]*accession="(UNIMOD:\d+)"[^>]*name="([^"]+)"', mod)
+            if not fixed or not unimod_param:
+                bad = True
+                break
+            accession, name = unimod_param.groups()
+            name = names.get(accession, name)
+            if LABEL_NAME.match(name):
+                continue
+            residues = re.search(r'residues="([^"]*)"', head)
+            # ``residues`` is a space-separated list (``S T Y``); ``.`` is any residue.
+            sites = [c for c in re.sub(r"\s+", "", residues.group(1) if residues else "") if c != "."]
+            targets = ",".join(sites)
+            rule = re.search(r"(?s)<(?:\w+:)?SpecificityRules>(.*?)</(?:\w+:)?SpecificityRules>", mod)
+            position = None
+            if rule:
+                found = [positions.get(a) for a in re.findall(r'accession="(MS:\d+)"', rule.group(1))]
+                if len(found) != 1 or found[0] is None:
+                    bad = True
+                    break
+                position = found[0]
+            if not targets and not position:
+                bad = True
+                break
+            is_fixed = fixed.group(1) == "true"
+            term = f"NT={name};AC={accession}"
+            if targets:
+                term += f";TA={targets}"
+            if position:
+                term += f";PP={position}"
+            term += ";MT=Fixed" if is_fixed else ";MT=Variable"
+            terms.add((not is_fixed, term))
+        sets.add(None if bad or not terms else " | ".join(t for _, t in sorted(terms)))
+    return next(iter(sets)) if len(sets) == 1 else None
+
+
 def mzid_organism(text: str, organisms: list[tuple[str, str, str]]) -> str | None:
     """Return one dominant declared organism from mzIdentML DBSequence text.
 
@@ -1452,8 +1523,8 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
     for name in known.values():
         if DATA_EXT.search(name):
             by_stem.setdefault(DATA_EXT.sub("", Path(name).name).lower(), []).append(name)
-    # Per source kind (0: mqpar.xml, 1: summary.txt): data file -> {value: source}.
-    by_kind: list[dict[str, dict[str, str]]] = [{}, {}]
+    # Per source kind (0: mqpar.xml, 1: summary.txt, 2: mzIdentML): data file -> {value: source}.
+    by_kind: list[dict[str, dict[str, str]]] = [{}, {}, {}]
     fractions: dict[str, dict[str, str]] = {}
     mqpar_fraction_values: dict[str, dict[str, str]] = {}
     summary_fraction_values: dict[str, dict[str, str]] = {}
@@ -1554,6 +1625,15 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
             enzyme, spectra = parse_mzid(text)
             stems = mzid_source_stems(path.name, spectra, by_stem)
             add_enzymes(2, {stem: enzyme for stem in stems} or {"": enzyme}, path.name)
+            # Search modifications: lowest priority (after mqpar.xml and
+            # summary.txt). Without a protocol section (a truncated head) the
+            # file gives no evidence either way.
+            if re.search(r"</(?:\w+:)?AnalysisProtocolCollection>", text):
+                modifications = parse_mzid_modifications(text, unimod)
+                all_sets.add(modifications)
+                for stem in stems:
+                    for data_file in by_stem.get(stem, []):
+                        by_kind[2].setdefault(data_file, {})[modifications or ""] = path.name
             if organisms:
                 matched = mzid_organism(text, organisms)
                 if matched:
@@ -1767,7 +1847,7 @@ def extract_accession(accession: str, files_path: Path, acc_dir: Path, project_p
         for data_file in by_stem[candidates[0]]:
             fractions.setdefault(data_file, {})[value] = f"{source} (bounded raw-name correction)"
     # mqpar.xml has priority: it has the fixed modifications of each group.
-    values = {**by_kind[1], **by_kind[0]}
+    values = {**by_kind[2], **by_kind[1], **by_kind[0]}
     if not values and len(all_sets) == 1 and None not in all_sets:
         only = next(iter(all_sets))
         for names in by_stem.values():
