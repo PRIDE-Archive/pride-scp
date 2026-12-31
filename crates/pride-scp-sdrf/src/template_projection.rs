@@ -745,9 +745,10 @@ fn explicit_run_label_values(
             "characteristics[biological replicate]"
         } else if column.contains("technical replicate") || column.contains("technical_replicate") {
             "comment[technical replicate]"
-        } else if column == "label"
+        } else if ((column == "label"
             || column.contains("sample label")
-            || column.contains("sample_label")
+            || column.contains("sample_label"))
+            && is_run_label_value(value))
             || (column == "condition" && is_acquisition_label_value(value))
         {
             "comment[label]"
@@ -1757,6 +1758,18 @@ fn normalized_label(value: &str) -> Option<&'static str> {
 
 fn is_acquisition_label_value(value: &str) -> bool {
     Regex::new(r"(?i)^(?:tmt(?:pro)?\d+|itraq\d+|label[- ]free(?: sample| quantification)?|lfq)$")
+        .unwrap()
+        .is_match(value.trim())
+}
+
+/// A depositor run-label value that names a label (label free, a TMT/iTRAQ
+/// channel, a SILAC state). Depositor "Sample Label" columns often hold sample
+/// codes (`0-T1-V1`), which are not `comment[label]` values.
+fn is_run_label_value(value: &str) -> bool {
+    is_acquisition_label_value(value)
+        || Regex::new(
+            r"(?i)^(?:(?:tmt(?:pro)?|itraq|silac)(?:[-_ ]?\d+[-_ ]?plex)?|tmt(?:pro)?[-_ ]?\d{3}[nc]?|itraq[-_ ]?\d{3}|(?:silac[-_ ])?(?:light|medium|heavy)|\d{3}[nc])$",
+        )
         .unwrap()
         .is_match(value.trim())
 }
@@ -5710,6 +5723,40 @@ mod tests {
         );
         assert!(!values.contains_key(&("run_2.raw".into(), "comment[label]".into())));
         assert!(!values.contains_key(&("run_3.raw".into(), "comment[label]".into())));
+    }
+
+    #[test]
+    fn sample_label_columns_with_sample_codes_are_not_labels() {
+        // PXD039932 Table EV10 "Sample Label" holds sample codes, not labels.
+        let labels = vec![
+            crate::design_legend::RunLabel {
+                data_file: "C1_DL_Feb_4h_0T1V1.raw".into(),
+                column: "supp.xlsx||Sample Label".into(),
+                value: "0-T1-V1".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "tmt_1.raw".into(),
+                column: "Sample Label".into(),
+                value: "TMT10plex".into(),
+            },
+            crate::design_legend::RunLabel {
+                data_file: "silac_1.raw".into(),
+                column: "Label".into(),
+                value: "heavy".into(),
+            },
+        ];
+        let files = ["C1_DL_Feb_4h_0T1V1.raw", "tmt_1.raw", "silac_1.raw"]
+            .map(String::from)
+            .to_vec();
+        let values = explicit_run_label_values(&labels, &files);
+        let label = |f: &str| {
+            values
+                .get(&(f.to_ascii_lowercase(), "comment[label]".into()))
+                .map(|v| v.0.clone())
+        };
+        assert_eq!(label("C1_DL_Feb_4h_0T1V1.raw"), None);
+        assert_eq!(label("tmt_1.raw").as_deref(), Some("TMT10plex"));
+        assert_eq!(label("silac_1.raw").as_deref(), Some("heavy"));
     }
 
     #[test]

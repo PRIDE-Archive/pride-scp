@@ -4178,7 +4178,8 @@ fn metadata_scaffold_insert(
 }
 
 fn normalize_project_organism(value: String) -> String {
-    let mut trimmed = value.trim().to_string();
+    let mut trimmed = culture_collection_equivalence_species(value.trim())
+        .unwrap_or_else(|| value.trim().to_string());
     loop {
         let Some(open) = trimmed.rfind(" (") else {
             break;
@@ -4203,6 +4204,30 @@ fn normalize_project_organism(value: String) -> String {
         }
     }
     trimmed
+}
+
+/// NCBI type-strain names list culture-collection equivalents with ` = `
+/// (`Vibrio natriegens NBRC 15636 = ATCC 14048 = DSM 759`). SDRF parsers read
+/// `=` as key-value syntax, so such a name cannot be an SDRF value. The species
+/// it names (with a stated `subsp.`) is used instead.
+fn culture_collection_equivalence_species(value: &str) -> Option<String> {
+    let (head, _) = value.split_once(" = ")?;
+    let words = head.split_whitespace().collect::<Vec<_>>();
+    let [genus, species, rest @ ..] = words.as_slice() else {
+        return None;
+    };
+    let genus_ok = genus.chars().next().is_some_and(char::is_alphabetic)
+        && genus.chars().skip(1).all(|c| c.is_ascii_lowercase());
+    let species_ok = species.chars().all(|c| c.is_ascii_lowercase() || c == '-');
+    if !genus_ok || !species_ok {
+        return None;
+    }
+    Some(match rest {
+        ["subsp.", sub, ..] if sub.chars().all(|c| c.is_ascii_lowercase() || c == '-') => {
+            format!("{genus} {species} subsp. {sub}")
+        }
+        _ => format!("{genus} {species}"),
+    })
 }
 
 /// Kingdom-level or broader taxa (`Bacteria`, NCBITaxon:2) that submitters
@@ -20230,13 +20255,49 @@ fn write_sdrf(path: &Path, headers: &[String], rows: &[Vec<String>]) -> Result<(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
+    let rows = plain_dia_under_dia_template(headers, rows);
     let mut writer = WriterBuilder::new().delimiter(b'\t').from_path(path)?;
     writer.write_record(headers)?;
-    for row in rows {
+    for row in rows.iter() {
         writer.write_record(row)?;
     }
     writer.flush()?;
     Ok(())
+}
+
+/// The `dia-acquisition` 1.1.0 template of released sdrf-pipelines (0.1.6,
+/// the validator in the pride-scp image) allows only the plain value
+/// `Data-independent acquisition`; 2.0.0 accepts it too. A draft that declares
+/// the template is written with that form instead of the NT/AC form.
+fn plain_dia_under_dia_template<'a>(
+    headers: &[String],
+    rows: &'a [Vec<String>],
+) -> std::borrow::Cow<'a, [Vec<String>]> {
+    let declares_dia = rows.first().is_some_and(|row| {
+        headers.iter().zip(row).any(|(h, v)| {
+            h == "comment[sdrf template]" && v.trim().starts_with("NT=dia-acquisition;")
+        })
+    });
+    let acq = headers
+        .iter()
+        .position(|h| h == "comment[proteomics data acquisition method]");
+    let (true, Some(acq)) = (declares_dia, acq) else {
+        return std::borrow::Cow::Borrowed(rows);
+    };
+    let dia_nt = |v: &str| {
+        v.trim()
+            .eq_ignore_ascii_case("NT=data-independent acquisition;AC=PRIDE:0000450")
+    };
+    if !rows.iter().any(|r| r.get(acq).is_some_and(|v| dia_nt(v))) {
+        return std::borrow::Cow::Borrowed(rows);
+    }
+    let mut out = rows.to_vec();
+    for row in out.iter_mut() {
+        if row.get(acq).is_some_and(|v| dia_nt(v)) {
+            row[acq] = "Data-independent acquisition".into();
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 fn write_review(path: &Path, issues: &[ValidationIssue]) -> Result<()> {
@@ -25791,6 +25852,66 @@ mod tests {
             "Danio rerio"
         );
         assert_eq!(
+            normalize_project_organism(
+                "Vibrio natriegens NBRC 15636 = ATCC 14048 = DSM 759".into()
+            ),
+            "Vibrio natriegens"
+        );
+        assert_eq!(
+            normalize_project_organism("Synechococcus elongatus PCC 7942 = FACHB-805".into()),
+            "Synechococcus elongatus"
+        );
+        assert_eq!(
+            normalize_project_organism(
+                "Mycobacteroides abscessus subsp. massiliense CCUG 48898 = JCM 15300".into()
+            ),
+            "Mycobacteroides abscessus subsp. massiliense"
+        );
+        // No equivalence list: unchanged.
+        assert_eq!(
+            normalize_project_organism("synechococcus elongatus pcc 7942 = fachb-805".into()),
+            "synechococcus elongatus"
+        );
+        assert_eq!(
+            normalize_project_organism("Pseudomonas aeruginosa PAO1".into()),
+            "Pseudomonas aeruginosa PAO1"
+        );
+        // write_sdrf: plain DIA value under the dia-acquisition template only.
+        let headers: Vec<String> = [
+            "source name",
+            "comment[proteomics data acquisition method]",
+            "comment[sdrf template]",
+            "comment[sdrf template]",
+        ]
+        .map(String::from)
+        .to_vec();
+        let nt = "NT=data-independent acquisition;AC=PRIDE:0000450";
+        let rows = vec![[
+            "s1",
+            nt,
+            "NT=ms-proteomics;VV=v2.0.0",
+            "NT=dia-acquisition;VV=v1.1.0",
+        ]
+        .map(String::from)
+        .to_vec()];
+        assert_eq!(
+            plain_dia_under_dia_template(&headers, &rows)[0][1],
+            "Data-independent acquisition"
+        );
+        let rows = vec![[
+            "s1",
+            nt,
+            "NT=ms-proteomics;VV=v2.0.0",
+            "NT=vertebrates;VV=v1.1.0",
+        ]
+        .map(String::from)
+        .to_vec()];
+        assert_eq!(plain_dia_under_dia_template(&headers, &rows)[0][1], nt);
+        assert_eq!(
+            normalize_project_organism("Danio rerio (zebrafish) (brachydanio rerio)".into()),
+            "Danio rerio"
+        );
+        assert_eq!(
             normalize_project_organism("Rhizobium meliloti".into()),
             "Rhizobium meliloti"
         );
@@ -28974,6 +29095,21 @@ mod v18_generalization_tests {
             single_declared_specific_organism(&evidence.evidence).map(|x| x.0),
             Some("Caulobacter crescentus".into())
         );
+        // NCBI culture-collection equivalence names (`=`) resolve to the species.
+        let evidence = organism_evidence(
+            &[
+                "Vibrio natriegens NBRC 15636 = ATCC 14048 = DSM 759",
+                "Bacteria",
+            ],
+            &[],
+        );
+        assert_eq!(
+            single_declared_specific_organism(&evidence.evidence).map(|x| x.0),
+            Some("Vibrio natriegens".into())
+        );
+        let (headers, mut rows) = organism_rows(&["Se_WT_1.raw"]);
+        apply_declared_taxon_row_identity(&headers, &mut rows, &evidence);
+        assert!(!rows[0][1].contains('='), "{}", rows[0][1]);
         // Two specific organisms stay unresolved; a lone placeholder is kept.
         let evidence = organism_evidence(
             &["Rattus norvegicus (rat)", "Rat cytomegalovirus all-03"],
