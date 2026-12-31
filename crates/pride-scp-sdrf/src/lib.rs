@@ -6528,6 +6528,36 @@ fn evidence_has_parallel_digest(evidence: &[EvidenceItem]) -> bool {
     })
 }
 
+/// Sentences that use a protease outside the proteomics digestion: solubilising decellularised
+/// ECM for hydrogels ("lyophilized nECM ... digested with 1 mg/mL pepsin ... until visible ECM
+/// particles disappeared", PXD047560), dissociating tissue or detaching cultured cells
+/// ("trypsin-EDTA", "trypsinized", collagenase). Such a sentence does not name the enzyme that
+/// produced the measured peptides, so it is removed before enzyme terms are read.
+fn strip_non_proteomic_protease_sentences(hay: &str) -> std::borrow::Cow<'_, str> {
+    let context = Regex::new(
+        r"(?i)\b(?:hydrogel|bioink|pre-?gel|tissue dissociation|dissociated (?:tissue|cells)|single[- ]cell suspension|cell detachment|detach(?:ed)? (?:the )?cells|trypsin[- /]edta|trypsini[sz](?:ed|ation)|cells? (?:were )?passag(?:e|ed|ing)|collagenase|dispase|until (?:visible|complete) [a-z ]{0,30}(?:disappear|dissol))",
+    )
+    .expect("static non-proteomic protease context regex");
+    if !context.is_match(hay) {
+        return std::borrow::Cow::Borrowed(hay);
+    }
+    let mut kept = String::with_capacity(hay.len());
+    let mut start = 0;
+    let bytes = hay.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        let end_of_sentence = matches!(b, b'.' | b'!' | b'?' | b'\n')
+            && bytes.get(i + 1).map_or(true, |n| n.is_ascii_whitespace());
+        if end_of_sentence || i + 1 == bytes.len() {
+            let sentence = &hay[start..=i];
+            if !context.is_match(sentence) {
+                kept.push_str(sentence);
+            }
+            start = i + 1;
+        }
+    }
+    std::borrow::Cow::Owned(kept)
+}
+
 fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<String>)> {
     if let Some(explicit) = infer_explicit_validator_cleavage(evidence) {
         return Some(explicit);
@@ -6543,6 +6573,7 @@ fn infer_source_cleavage(evidence: &[EvidenceItem]) -> Option<(String, Vec<Strin
         if hay.contains("enzyme specificity") || hay.contains("semi-arg-c") {
             continue;
         }
+        let hay = strip_non_proteomic_protease_sentences(&hay);
         let found = source_cleavage_terms(&hay);
         if found.is_empty() {
             continue;
@@ -24267,6 +24298,41 @@ mod tests {
         assert_eq!(
             publication_packet_field_value(&evidence, "organism_part").map(|(value, _)| value),
             Some("breast".into())
+        );
+    }
+
+    #[test]
+    fn protease_used_to_solubilise_ecm_or_detach_cells_is_not_the_digestion_enzyme() {
+        // PXD047560: pepsin solubilised decellularised ECM for hydrogels; the proteomics samples
+        // were digested on S-Trap columns, with no enzyme named.
+        let ecm = EvidenceItem {
+            id: "E0001".into(),
+            source_kind: "publication".into(),
+            source_label: "manuscript:methods".into(),
+            text: "For subsequent experiments, lyophilized nECM and tECM were ground and then enzymatically digested with 1 mg/mL pepsin (Sigma-Aldrich) in 0.01N HCl (Sigma-Aldrich) for 2 days at room temperature until visible ECM particles disappeared. Pooled ECM proteins were digested with the S-Trap mini devices using the manufacturer's protocol.".into(),
+        };
+        assert_eq!(infer_source_cleavage(&[ecm]), None);
+        let detach = EvidenceItem {
+            id: "E0002".into(),
+            source_kind: "publication".into(),
+            source_label: "manuscript:methods".into(),
+            text: "Cells were detached with trypsin-EDTA and washed twice in PBS. Proteins were digested overnight with Lys-C.".into(),
+        };
+        assert_eq!(
+            infer_source_cleavage(&[detach]).map(|(v, _)| v),
+            Some("Lys-C".to_string())
+        );
+        // matrisome proteomics: ECM proteins digested with trypsin is a real digestion statement
+        let matrisome = EvidenceItem {
+            id: "E0003".into(),
+            source_kind: "publication".into(),
+            source_label: "manuscript:methods".into(),
+            text: "Decellularized ECM proteins were digested with trypsin overnight at 37 C."
+                .into(),
+        };
+        assert_eq!(
+            infer_source_cleavage(&[matrisome]).map(|(v, _)| v),
+            Some("trypsin".to_string())
         );
     }
 
