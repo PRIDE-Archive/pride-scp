@@ -42,7 +42,14 @@ def load_stage(name: str):
     spec.loader.exec_module(module)
     return module
 
-STAGE03 = load_stage("03_resolve_publication_content")
+# Stage 03 imports requests; the CI job runs the tests with the standard
+# library only, so its tests are skipped when requests is not installed.
+try:
+    STAGE03 = load_stage("03_resolve_publication_content")
+except ModuleNotFoundError as error:
+    if error.name != "requests":
+        raise
+    STAGE03 = None
 
 
 class DepositorSourceTest(unittest.TestCase):
@@ -1127,6 +1134,7 @@ MQPAR = """<?xml version="1.0"?>
 
 class PublicationContentTest(unittest.TestCase):
 
+    @unittest.skipIf(STAGE03 is None, "requests is not installed")
     def test_publication_pdf_failure_falls_back_to_xml(self):
         row = {"pdf_status": "downloaded", "pdf_path": "paper.pdf", "publication_status": "publication_found"}
         pdf = {"publication_content_text_path": "", "publication_content_chars": "", "publication_content_error": "no backend", "publication_content_trace": "[]"}
@@ -1135,6 +1143,7 @@ class PublicationContentTest(unittest.TestCase):
         self.assertEqual(result["publication_content_kind"], "fulltext_xml")
         html.assert_not_called()
 
+    @unittest.skipIf(STAGE03 is None, "requests is not installed")
     def test_publication_pdf_failure_is_returned_when_full_text_fails(self):
         row = {"pdf_status": "downloaded", "pdf_path": "paper.pdf", "publication_status": "publication_found"}
         pdf = {"publication_content_text_path": "", "publication_content_chars": "", "publication_content_error": "no backend", "publication_content_trace": "[]"}
