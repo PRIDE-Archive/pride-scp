@@ -703,6 +703,12 @@ def parse_mzid(text: str) -> tuple[str | None, list[str]]:
                     users.append(name.group(1))
             if len(users) == 1 and users[0].strip().lower() in MQ_ENZYMES:
                 term = MQ_ENZYMES[users[0].strip().lower()]
+        if term is None and not re.search(r"<(?:\w+:)?EnzymeName\b", enzyme):
+            # COMET and some converters write the name only as an attribute:
+            # <Enzyme id="ENZ_2" missedCleavages="3" name="Trypsin">.
+            attr = re.match(r'<(?:\w+:)?Enzyme\b[^>]*\bname="([^"]+)"', enzyme)
+            if attr and attr.group(1).strip().lower() in MQ_ENZYMES:
+                term = MQ_ENZYMES[attr.group(1).strip().lower()]
         if term not in terms:
             terms.append(term)
     no_enzyme = re.compile(r'(?is)<(?:\w+:)?EnzymeName\b.*?</(?:\w+:)?EnzymeName>')

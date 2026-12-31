@@ -1557,6 +1557,10 @@ class SearchParametersTest(unittest.TestCase):
         self.assertEqual(SEARCH.parse_mzid(mascot), ("NT=Trypsin;AC=MS:1001251", ["run_01", "run_02"]))
         bare = head.replace('<cvParam cvRef="PSI-MS" accession="MS:1001313" name="Trypsin/P"/>', '<userParam name="LysC"/>')
         self.assertEqual(SEARCH.parse_mzid(bare)[0], "NT=Lys-C;AC=MS:1001309")
+        # COMET: the name only as an attribute of Enzyme, no EnzymeName.
+        comet = head.replace('<Enzyme id="e1" semiSpecific="false"><EnzymeName>\n<cvParam cvRef="PSI-MS" accession="MS:1001313" name="Trypsin/P"/></EnzymeName></Enzyme>',
+                             '<Enzyme id="ENZ_2" missedCleavages="3" name="Trypsin"><SiteRegexp>(?&lt;=[KR])(?![P])</SiteRegexp></Enzyme>')
+        self.assertEqual(SEARCH.parse_mzid(comet)[0], "NT=Trypsin;AC=MS:1001251")
         # Namespace prefixes on the protocol tags.
         prefixed = head.replace("<", "<mzid:").replace("<mzid:/", "</mzid:")
         self.assertEqual(SEARCH.parse_mzid(prefixed)[0], "NT=Trypsin;AC=MS:1001251")
