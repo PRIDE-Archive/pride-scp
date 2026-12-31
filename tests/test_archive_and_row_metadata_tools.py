@@ -1516,6 +1516,10 @@ class SearchParametersTest(unittest.TestCase):
             " | NT=Oxidation;AC=UNIMOD:35;TA=M;MT=Variable"
         )
         self.assertEqual(SEARCH.parse_mzid_modifications(text, unimod), expected)
+        # Attribute order varies between writers (accession before cvRef).
+        swapped = text.replace('cvRef="UNIMOD" accession="UNIMOD:4" name="Carbamidomethyl"',
+                               'accession="UNIMOD:4" cvRef="UNIMOD" name="Carbamidomethyl"')
+        self.assertEqual(SEARCH.parse_mzid_modifications(swapped, unimod), expected)
         # Space-separated residues give one target each.
         phospho = text.replace('residues="M">\n<cvParam cvRef="UNIMOD" accession="UNIMOD:35" name="Oxidation"/>',
                                'residues="S T Y">\n<cvParam cvRef="UNIMOD" accession="UNIMOD:21" name="Phospho"/>')

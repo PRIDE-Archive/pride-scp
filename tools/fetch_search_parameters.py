@@ -757,11 +757,16 @@ def parse_mzid_modifications(text: str, unimod) -> str | None:
         for mod in re.findall(r"(?s)<(?:\w+:)?SearchModification\b.*?</(?:\w+:)?SearchModification>", params.group(1)):
             head = re.match(r"<(?:\w+:)?SearchModification\b([^>]*)>", mod).group(1)
             fixed = re.search(r'fixedMod="(true|false)"', head)
-            unimod_param = re.search(r'<(?:\w+:)?cvParam\b[^>]*cvRef="UNIMOD"[^>]*accession="(UNIMOD:\d+)"[^>]*name="([^"]+)"', mod)
+            unimod_param = None
+            for tag in re.findall(r"<(?:\w+:)?cvParam\b[^>]*>", mod):
+                attrs = dict(re.findall(r'(\w+)="([^"]*)"', tag))
+                if attrs.get("cvRef", "").upper() == "UNIMOD" and re.fullmatch(r"UNIMOD:\d+", attrs.get("accession", "")):
+                    unimod_param = (attrs["accession"], html.unescape(attrs.get("name", "")))
+                    break
             if not fixed or not unimod_param:
                 bad = True
                 break
-            accession, name = unimod_param.groups()
+            accession, name = unimod_param
             name = names.get(accession, name)
             if LABEL_NAME.match(name):
                 continue
