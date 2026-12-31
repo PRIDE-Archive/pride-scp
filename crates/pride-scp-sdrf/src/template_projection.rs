@@ -1135,6 +1135,86 @@ fn dataset_modifications(facts: &ProjectFacts) -> (Vec<Modification>, Vec<String
     (mods, sources)
 }
 
+/// Search modifications from the search-setting sentences of the linked
+/// publication or deposited methods documents, used only when the protocol
+/// text names none. MassIVE records have no protocol fields, so without this
+/// every MassIVE dataset got "not available" although the paper stated the
+/// search (PXD034274: "Cysteine carbamidomethylation was selected as a fixed
+/// modification, oxidation of methionine was selected as a variable
+/// modification").
+///
+/// Only sentences that name a modification setting are read ("modification"
+/// with fixed, static, variable, dynamic or differential), not the whole
+/// paper: "fatty acid oxidation" in a results section is not a search
+/// setting. Fail closed (no terms) when:
+/// - a sentence states a fixed (or variable) setting but no fixed (or
+///   variable) term is recognised, for example "NEM on cysteines and
+///   oxidation on methionine were set as fixed and variable modifications"
+///   (N-ethylmaleimide is not a pattern, so the set would be incomplete);
+/// - more than one distinct sentence states a fixed setting, or more than one
+///   states a variable setting: the paper describes more than one search.
+fn publication_search_modifications(
+    evidence: &[crate::EvidenceItem],
+) -> (Vec<Modification>, Vec<String>) {
+    let setting =
+        Regex::new(r"\b(fixed|static|variable|dynamic|differential)\b").expect("static pattern");
+    let fixed_re = Regex::new(r"\b(fixed|static)\b").expect("static pattern");
+    let variable_re = Regex::new(r"\b(variable|dynamic|differential)\b").expect("static pattern");
+    let mut sentences: BTreeSet<String> = BTreeSet::new();
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    for item in evidence {
+        let source = format!("{} {}", item.source_kind, item.source_label).to_ascii_lowercase();
+        let is_method_source = ["manuscript", "publication", "fulltext", "supplement", "methods", "deposited_document"]
+            .iter()
+            .any(|marker| source.contains(marker))
+            // Verbatim text only: derived claims and semantic summaries are
+            // not search-setting sentences.
+            && !["semantic", "claim", "agent", "existing"]
+                .iter()
+                .any(|marker| item.source_kind.to_ascii_lowercase().contains(marker));
+        if !is_method_source {
+            continue;
+        }
+        let text = item.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for sentence in text.split(". ") {
+            let lower = sentence.to_ascii_lowercase();
+            if lower.contains("modification") && setting.is_match(&lower) {
+                sentences.insert(lower);
+                ids.insert(item.id.clone());
+            }
+        }
+    }
+    let fixed_sentences = sentences.iter().filter(|s| fixed_re.is_match(s)).count();
+    let variable_sentences = sentences.iter().filter(|s| variable_re.is_match(s)).count();
+    if sentences.is_empty() || fixed_sentences > 1 || variable_sentences > 1 {
+        return (Vec::new(), Vec::new());
+    }
+    let joined = sentences.into_iter().collect::<Vec<_>>().join(". ");
+    let mut mods: Vec<Modification> = Vec::new();
+    let mut snippets = Vec::new();
+    for (m, snippet) in text_modifications(&joined) {
+        if !mods.contains(&m) {
+            snippets.push(snippet.trim().to_string());
+            mods.push(m);
+        }
+    }
+    let has_fixed = mods.iter().any(|m| m.fixed);
+    let has_variable = mods.iter().any(|m| !m.fixed);
+    if mods.is_empty()
+        || (fixed_sentences > 0 && !has_fixed)
+        || (variable_sentences > 0 && !has_variable)
+    {
+        return (Vec::new(), Vec::new());
+    }
+    mods.sort_by_key(|m| (!m.fixed, m.name));
+    let ids = ids.into_iter().collect::<Vec<_>>().join(", ");
+    let sources = snippets
+        .into_iter()
+        .map(|s| format!("publication search settings ({ids}) '...{s}...'"))
+        .collect();
+    (mods, sources)
+}
+
 /// Modification parameters of each data file (lowercase) from the search
 /// engine settings that the depositor uploaded: the `search_modifications`
 /// row values of `tools/fetch_search_parameters.py`, one SDRF term per
@@ -3953,7 +4033,14 @@ pub(crate) fn project_to_templates(
         clear_contradicted_label_free(headers, &mut project_rows, &label_chemistry, &mut issues);
     }
     let columns = reg.columns_for(&ctx.templates);
-    let (mods, mod_sources) = dataset_modifications(facts);
+    let (mods, mod_sources) = {
+        let protocol = dataset_modifications(facts);
+        if protocol.0.is_empty() {
+            publication_search_modifications(&evidence.evidence)
+        } else {
+            protocol
+        }
+    };
     let search_mods = search_modifications(&evidence.metadata_scaffold.row_values);
     let search_mod_fallback = {
         let distinct: BTreeSet<Vec<String>> = search_mods
@@ -5348,6 +5435,53 @@ mod tests {
         );
         assert!(filename_organism("human_mouse_mix.raw", &facts).is_none());
         assert!(filename_organism("sample_01.raw", &facts).is_none());
+    }
+
+    #[test]
+    fn publication_search_sentences_fill_modifications_fail_closed() {
+        let item = |id: &str, text: &str| crate::EvidenceItem {
+            id: id.into(),
+            source_kind: "publication_text".into(),
+            source_label: "publication_fulltext.txt".into(),
+            text: text.into(),
+        };
+        // PXD034274: one search sentence names the fixed and variable terms;
+        // "fatty acid oxidation" in a results sentence is not read.
+        let ev = vec![item(
+            "E1",
+            "Spectra were searched with FragPipe. Cysteine carbamidomethylation was selected as a fixed modification, oxidation of methionine was selected as a variable modification, and tolerances were 20 ppm. Proteins of fatty acid oxidation increased.",
+        )];
+        let (mods, sources) = publication_search_modifications(&ev);
+        assert_eq!(mods, vec![CARBAMIDOMETHYL, OXIDATION]);
+        assert!(sources[0].contains("E1"));
+        // PXD035356: fixed and variable settings in two sentences.
+        let ev = vec![item(
+            "E2",
+            "Carbamidomethylation of Cys (C*) was considered as a fixed modification. The permissible variable modifications were methionine oxidation (Mox) and acetylation of the N-terminus of the protein (N-Acyl).",
+        )];
+        let (mods, _) = publication_search_modifications(&ev);
+        assert_eq!(mods, vec![CARBAMIDOMETHYL, ACETYL_NTERM, OXIDATION]);
+        // PXD051988: the fixed reagent (NEM) is not a pattern, so the set
+        // would be incomplete: no terms.
+        let ev = vec![item(
+            "E3",
+            "NEM on cysteines and oxidation on methionine were set as fixed and variable modifications, respectively.",
+        )];
+        assert!(publication_search_modifications(&ev).0.is_empty());
+        // Two searches (a second phospho search): no terms.
+        let ev = vec![item(
+            "E4",
+            "Carbamidomethyl (C) was a fixed modification and oxidation (M) a variable modification. For the phosphoproteome, carbamidomethyl (C) was a fixed modification and phospho (STY) and oxidation (M) were variable modifications.",
+        )];
+        assert!(publication_search_modifications(&ev).0.is_empty());
+        // Repository record text is not a methods source.
+        let ev = vec![crate::EvidenceItem {
+            id: "E5".into(),
+            source_kind: "repository_record".into(),
+            source_label: "massive.json".into(),
+            text: "Carbamidomethyl was set as a fixed modification.".into(),
+        }];
+        assert!(publication_search_modifications(&ev).0.is_empty());
     }
 
     #[test]
